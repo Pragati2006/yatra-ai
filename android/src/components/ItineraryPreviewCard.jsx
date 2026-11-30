@@ -11,6 +11,7 @@ import {
   CheckIcon,
 } from './Icons';
 import { upsertItinerary } from '../services/api';
+import { useLanguage } from '../i18n/LanguageContext';
 
 /**
  * android/src/components/ItineraryPreviewCard.jsx
@@ -34,6 +35,7 @@ function ItineraryPreviewCard({
   onViewFullItinerary,
   onProceedBooking,
 }) {
+  const { t } = useLanguage();
   const [savedFlag, setSavedFlag] = useState(false);
   const prof = recommendation?.profile || {};
   const destination =
@@ -217,7 +219,7 @@ function ItineraryPreviewCard({
           activeOpacity={0.85}
           accessibilityLabel="View Full Itinerary"
         >
-          <Text style={styles.primaryBtnText}>View Full Itinerary</Text>
+          <Text style={styles.primaryBtnText}>{t('chat.viewFullItinerary', 'View Full Itinerary')}</Text>
           <ArrowRightIcon size={16} color="#FFFFFF" strokeWidth={2.5} />
         </TouchableOpacity>
 
@@ -228,7 +230,7 @@ function ItineraryPreviewCard({
           accessibilityLabel="Proceed with Booking"
         >
           <TicketIcon size={15} color={colors.royalPlum} strokeWidth={2.2} />
-          <Text style={styles.secondaryBtnText}>Proceed with Booking</Text>
+          <Text style={styles.secondaryBtnText}>{t('nav.booking', 'Proceed with Booking')}</Text>
         </TouchableOpacity>
 
         <TouchableOpacity
@@ -264,7 +266,7 @@ function ItineraryPreviewCard({
         >
           <CheckIcon size={15} color={savedFlag ? '#065F46' : colors.royalPlum} strokeWidth={2.2} />
           <Text style={[styles.secondaryBtnText, savedFlag && { color: '#065F46' }]}>
-            {savedFlag ? 'Saved to Itineraries' : 'Save Itinerary'}
+            {savedFlag ? t('chat.savedItinerary', 'Saved to Itineraries') : t('chat.saveItinerary', 'Save Itinerary')}
           </Text>
         </TouchableOpacity>
       </View>

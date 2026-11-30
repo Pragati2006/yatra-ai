@@ -2,8 +2,10 @@ import React, { useState } from 'react';
 import { AlertTriangle, CheckCircle2, Ticket, Download, Printer, RefreshCw, ArrowRight, Loader2 } from 'lucide-react';
 import { generatePilgrimPassPDF, downloadPilgrimPassPDF } from '../utils/pdfGenerator';
 import { fetchBookingPdf } from '../services/api';
+import { useLanguage } from '../i18n/LanguageContext';
 
 export default function BookingConfirmation({ confirmationData, bookingSummary, onReturnHome, onStartNewBooking }) {
+  const { t } = useLanguage();
   // Safety Invariant: Do not generate or display a successful pass for failed, incomplete or expired workflows
   if (!confirmationData || !confirmationData.booking_id) {
     return (
@@ -408,12 +410,12 @@ export default function BookingConfirmation({ confirmationData, bookingSummary, 
           {downloading ? (
             <>
               <Loader2 size={14} className="animate-spin" />
-              <span>Downloading Pass...</span>
+              <span>{t('common.loading', 'Downloading Pass...')}</span>
             </>
           ) : (
             <>
               <Download size={14} />
-              <span>Download Pass (PDF)</span>
+              <span>{t('booking.downloadPdf', 'Download Pass (PDF)')}</span>
             </>
           )}
         </button>

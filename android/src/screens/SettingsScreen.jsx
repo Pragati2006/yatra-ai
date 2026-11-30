@@ -31,38 +31,41 @@ import {
   logoutUser,
   getStoredAuthToken,
 } from '../services/api';
-import AsyncStorage from '@react-native-async-storage/async-storage';
 import { getStoredUser, clearAllStorage } from '../utils/storage';
+import { useLanguage } from '../i18n/LanguageContext';
+import { SUPPORTED_UI_LANGUAGES, AI_CHAT_LANGUAGES } from '../i18n/translations';
 
 export default function SettingsScreen({ navigation }) {
   const insets = useSafeAreaInsets();
+  const {
+    appLanguage,
+    shortLang,
+    voiceLanguage,
+    chatLanguagePref,
+    textAlign,
+    rowDirection,
+    setAppLanguage,
+    setVoiceLanguage,
+    setChatLanguagePref,
+    t,
+  } = useLanguage();
   const [backendUrl, setBackendUrl] = useState('');
   const [healthStatus, setHealthStatus] = useState(null);
   const [checking, setChecking] = useState(false);
   const [modalVisible, setModalVisible] = useState(false);
   const [hasAuthToken, setHasAuthToken] = useState(false);
   const [user, setUser] = useState(null);
-  const [selectedLanguage, setSelectedLanguage] = useState('English');
-  const [voiceLanguage, setVoiceLanguage] = useState('English (IN)');
 
   useEffect(() => {
     loadSettings();
-    AsyncStorage.getItem('yatra_app_lang').then((val) => {
-      if (val) setSelectedLanguage(val);
-    }).catch(() => {});
-    AsyncStorage.getItem('yatra_voice_lang').then((val) => {
-      if (val) setVoiceLanguage(val);
-    }).catch(() => {});
   }, []);
 
-  const handleSelectLanguage = (lang) => {
-    setSelectedLanguage(lang);
-    AsyncStorage.setItem('yatra_app_lang', lang).catch(() => {});
+  const handleSelectLanguage = (langCode) => {
+    setAppLanguage(langCode);
   };
 
   const handleSelectVoiceLanguage = (v) => {
     setVoiceLanguage(v);
-    AsyncStorage.setItem('yatra_voice_lang', v).catch(() => {});
   };
 
   const loadSettings = async () => {
@@ -132,8 +135,8 @@ export default function SettingsScreen({ navigation }) {
   return (
     <View style={styles.container}>
       <Header
-        title="Settings & System"
-        subtitle="Account, Preferences & Security"
+        title={t('settings.title', 'Settings & System')}
+        subtitle={t('settings.accountSection', 'Account, Preferences & Security')}
         showBack={true}
         onBackPress={() => navigation.navigate('Assistant')}
       />
@@ -147,31 +150,31 @@ export default function SettingsScreen({ navigation }) {
       >
         {/* A & B: ACCOUNT & AUTHENTICATION */}
         <View style={styles.sectionCard}>
-          <View style={styles.sectionHeaderRow}>
+          <View style={[styles.sectionHeaderRow, { flexDirection: rowDirection }]}>
             <UserIcon size={18} color={colors.primary} />
-            <Text style={styles.sectionHeader}>Account & Authentication</Text>
+            <Text style={[styles.sectionHeader, { textAlign }]}>{t('settings.accountSection', 'Account & Authentication')}</Text>
           </View>
-          <Text style={styles.sectionSubtitle}>
-            Manage your devotee session credentials and cloud sync.
+          <Text style={[styles.sectionSubtitle, { textAlign }]}>
+            {t('settings.accountDesc', 'Manage your devotee session credentials and cloud sync.')}
           </Text>
 
-          <View style={styles.infoRow}>
-            <Text style={styles.infoLabel}>Account Status:</Text>
+          <View style={[styles.infoRow, { flexDirection: rowDirection }]}>
+            <Text style={styles.infoLabel}>{t('settings.currentStatus', 'Account Status:')}</Text>
             <Text style={styles.infoValue}>
-              {hasAuthToken ? 'Authenticated Devotee' : 'Guest Mode (No Token)'}
+              {hasAuthToken ? t('auth.verifiedBadge', 'Authenticated Devotee') : t('common.guestMode', 'Guest Mode (No Token)')}
             </Text>
           </View>
 
           {user && (
-            <View style={styles.infoRow}>
-              <Text style={styles.infoLabel}>Registered User:</Text>
+            <View style={[styles.infoRow, { flexDirection: rowDirection }]}>
+              <Text style={styles.infoLabel}>{t('auth.emailLabel', 'Registered User:')}</Text>
               <Text style={styles.infoValue}>{user.email || user.name || 'Devotee'}</Text>
             </View>
           )}
 
           {hasAuthToken ? (
             <TouchableOpacity style={styles.logoutBtn} onPress={handleLogout} activeOpacity={0.8}>
-              <Text style={styles.logoutBtnText}>Sign Out Devotee</Text>
+              <Text style={styles.logoutBtnText}>{t('common.signOut', 'Sign Out Devotee')}</Text>
             </TouchableOpacity>
           ) : (
             <TouchableOpacity
@@ -179,69 +182,91 @@ export default function SettingsScreen({ navigation }) {
               onPress={() => navigation.navigate('Auth')}
               activeOpacity={0.8}
             >
-              <Text style={styles.authActionBtnText}>Sign In with Email OTP</Text>
+              <Text style={styles.authActionBtnText}>{t('common.signInRegister', 'Sign In with Email OTP')}</Text>
             </TouchableOpacity>
           )}
         </View>
 
         {/* C & D: PREFERENCES */}
         <View style={styles.sectionCard}>
-          <View style={styles.sectionHeaderRow}>
+          <View style={[styles.sectionHeaderRow, { flexDirection: rowDirection }]}>
             <GlobeIcon size={18} color={colors.primary} />
-            <Text style={styles.sectionHeader}>Language & Display</Text>
+            <Text style={[styles.sectionHeader, { textAlign }]}>{t('settings.languageSection', 'Language & Display')}</Text>
           </View>
-          <Text style={styles.sectionSubtitle}>
-            Interface presentation and regional settings.
+          <Text style={[styles.sectionSubtitle, { textAlign }]}>
+            {t('settings.languageDesc', 'Interface presentation and regional settings.')}
           </Text>
 
           <View style={styles.preferenceRow}>
-            <Text style={styles.infoLabel}>App Language:</Text>
-            <View style={styles.pillRow}>
-              {['English', 'Hindi', 'Punjabi', 'Urdu'].map((lang) => (
+            <Text style={[styles.infoLabel, { textAlign }]}>{t('settings.appLanguageLabel', 'App Language:')}</Text>
+            <View style={[styles.pillRow, { flexDirection: rowDirection }]}>
+              {SUPPORTED_UI_LANGUAGES.map((lang) => (
                 <TouchableOpacity
-                  key={lang}
-                  style={[styles.smallPill, selectedLanguage === lang && styles.smallPillActive]}
-                  onPress={() => handleSelectLanguage(lang)}
+                  key={lang.code}
+                  style={[styles.smallPill, appLanguage === lang.code && styles.smallPillActive]}
+                  onPress={() => handleSelectLanguage(lang.code)}
                 >
                   <Text
-                    style={[styles.smallPillText, selectedLanguage === lang && styles.smallPillTextActive]}
+                    style={[styles.smallPillText, appLanguage === lang.code && styles.smallPillTextActive]}
                   >
-                    {lang}
+                    {lang.nativeLabel}
                   </Text>
                 </TouchableOpacity>
               ))}
             </View>
           </View>
 
-          <View style={[styles.infoRow, { marginTop: spacing.sm }]}>
-            <Text style={styles.infoLabel}>Visual Theme:</Text>
+          <View style={[styles.preferenceRow, { marginTop: spacing.sm }]}>
+            <Text style={[styles.infoLabel, { textAlign }]}>{t('settings.aiChatLanguageLabel', 'AI Conversation Language:')}</Text>
+            <View style={[styles.pillRow, { flexDirection: rowDirection }]}>
+              {AI_CHAT_LANGUAGES.map((lang) => (
+                <TouchableOpacity
+                  key={lang.code}
+                  style={[styles.smallPill, chatLanguagePref === lang.code && styles.smallPillActive]}
+                  onPress={() => setChatLanguagePref(lang.code)}
+                >
+                  <Text
+                    style={[styles.smallPillText, chatLanguagePref === lang.code && styles.smallPillTextActive]}
+                  >
+                    {lang.nativeLabel}
+                  </Text>
+                </TouchableOpacity>
+              ))}
+            </View>
+            <Text style={[styles.sectionSubtitle, { marginTop: 4, marginBottom: 0, textAlign }]}>
+              {t('settings.aiChatLanguageHelp', 'Auto-Detect matches your typed or spoken language independently of UI language.')}
+            </Text>
+          </View>
+
+          <View style={[styles.infoRow, { marginTop: spacing.sm, flexDirection: rowDirection }]}>
+            <Text style={styles.infoLabel}>{t('settings.visualThemeLabel', 'Visual Theme:')}</Text>
             <Text style={styles.infoValue}>Sacred Burgundy & Warm Ivory</Text>
           </View>
         </View>
 
         {/* E: VOICE SETTINGS */}
         <View style={styles.sectionCard}>
-          <View style={styles.sectionHeaderRow}>
+          <View style={[styles.sectionHeaderRow, { flexDirection: rowDirection }]}>
             <MicIcon size={18} color={colors.primary} />
-            <Text style={styles.sectionHeader}>Voice Input Settings</Text>
+            <Text style={[styles.sectionHeader, { textAlign }]}>{t('settings.voiceSection', 'Voice Input Settings')}</Text>
           </View>
-          <Text style={styles.sectionSubtitle}>
-            Speech typing configuration and platform audio capabilities.
+          <Text style={[styles.sectionSubtitle, { textAlign }]}>
+            {t('settings.voiceDefaultLang', 'Speech typing configuration and platform audio capabilities.')}
           </Text>
 
           <View style={styles.preferenceRow}>
-            <Text style={styles.infoLabel}>Voice Language:</Text>
-            <View style={styles.pillRow}>
-              {['English (IN)', 'Hindi', 'Punjabi', 'Urdu'].map((v) => (
+            <Text style={[styles.infoLabel, { textAlign }]}>{t('chat.voiceLangLabel', 'Voice Language:')}</Text>
+            <View style={[styles.pillRow, { flexDirection: rowDirection }]}>
+              {SUPPORTED_UI_LANGUAGES.map((lang) => (
                 <TouchableOpacity
-                  key={v}
-                  style={[styles.smallPill, voiceLanguage === v && styles.smallPillActive]}
-                  onPress={() => handleSelectVoiceLanguage(v)}
+                  key={lang.code}
+                  style={[styles.smallPill, voiceLanguage === lang.code && styles.smallPillActive]}
+                  onPress={() => handleSelectVoiceLanguage(lang.code)}
                 >
                   <Text
-                    style={[styles.smallPillText, voiceLanguage === v && styles.smallPillTextActive]}
+                    style={[styles.smallPillText, voiceLanguage === lang.code && styles.smallPillTextActive]}
                   >
-                    {v}
+                    {lang.nativeLabel} ({lang.code})
                   </Text>
                 </TouchableOpacity>
               ))}
@@ -249,8 +274,8 @@ export default function SettingsScreen({ navigation }) {
           </View>
 
           <View style={styles.platformNoticeBox}>
-            <Text style={styles.platformNoticeText}>
-              Platform Speech Engine: In Expo Go, voice input is powered by your Android system keyboard (Gboard / Samsung Voice Typing) with offline language packs.
+            <Text style={[styles.platformNoticeText, { textAlign }]}>
+              {t('settings.voiceDescAndroid', 'Platform Speech Engine: In Expo Go, voice input is powered by your Android system keyboard (Gboard / Samsung Voice Typing) with offline language packs.')}
             </Text>
           </View>
         </View>
@@ -338,15 +363,15 @@ export default function SettingsScreen({ navigation }) {
 
           <TouchableOpacity style={styles.dangerBtn} onPress={handleClearCache} activeOpacity={0.8}>
             <TrashIcon size={14} color="#C0392B" />
-            <Text style={styles.dangerBtnText}>Clear Storage & Reset Tokens</Text>
+            <Text style={styles.dangerBtnText}>{t('settings.clearCache', 'Clear Storage & Reset Tokens')}</Text>
           </TouchableOpacity>
         </View>
 
         {/* H: ABOUT YATRA AI */}
         <View style={styles.sectionCard}>
-          <View style={styles.sectionHeaderRow}>
+          <View style={[styles.sectionHeaderRow, { flexDirection: rowDirection }]}>
             <InfoIcon size={18} color={colors.primary} />
-            <Text style={styles.sectionHeader}>About Yatra AI</Text>
+            <Text style={[styles.sectionHeader, { textAlign }]}>{t('settings.aboutSection', 'About Yatra AI')}</Text>
           </View>
 
           <View style={styles.infoRow}>

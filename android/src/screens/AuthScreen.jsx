@@ -16,6 +16,7 @@ import { colors } from '../theme/colors';
 import { spacing } from '../theme/spacing';
 import Header from '../components/Header';
 import YatraLogo from '../components/YatraLogo';
+import { useLanguage } from '../i18n/LanguageContext';
 import {
   requestOtp,
   verifyOtp,
@@ -35,6 +36,7 @@ const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 export default function AuthScreen({ navigation, route }) {
   const insets = useSafeAreaInsets();
+  const { t, textAlign } = useLanguage();
   const [email, setEmail] = useState('');
   const [otp, setOtp] = useState('');
   const [step, setStep] = useState('email'); // 'email' | 'otp' | 'authenticated'
@@ -260,17 +262,17 @@ export default function AuthScreen({ navigation, route }) {
           <View style={styles.formCard}>
             {step === 'email' ? (
               <>
-                <Text style={styles.formTitle}>Devotee Email Login</Text>
-                <Text style={styles.formSubtitle}>
-                  Enter your email address to receive a secure 6-digit verification code. No password or phone number required.
+                <Text style={[styles.formTitle, { textAlign }]}>{t('auth.title', 'Devotee Email Login')}</Text>
+                <Text style={[styles.formSubtitle, { textAlign }]}>
+                  {t('auth.subtitle', 'Enter your email address to receive a secure 6-digit verification code. No password or phone number required.')}
                 </Text>
 
                 <View style={styles.inputContainer}>
                   <TextInput
-                    style={styles.emailInput}
+                    style={[styles.emailInput, { textAlign }]}
                     value={email}
                     onChangeText={setEmail}
-                    placeholder="devotee@example.com"
+                    placeholder={t('auth.emailPlaceholder', 'devotee@example.com')}
                     placeholderTextColor={colors.textLight}
                     keyboardType="email-address"
                     autoCapitalize="none"
@@ -287,15 +289,15 @@ export default function AuthScreen({ navigation, route }) {
                   {loading ? (
                     <ActivityIndicator size="small" color={colors.surface} />
                   ) : (
-                    <Text style={styles.submitBtnText}>Send Verification Code →</Text>
+                    <Text style={styles.submitBtnText}>{t('auth.sendOtp', 'Send Verification Code →')}</Text>
                   )}
                 </TouchableOpacity>
               </>
             ) : (
               <>
-                <Text style={styles.formTitle}>Enter Verification Code</Text>
-                <Text style={styles.formSubtitle}>
-                  Enter the 6-digit verification code sent to {email.trim().toLowerCase()}
+                <Text style={[styles.formTitle, { textAlign }]}>{t('auth.otpLabel', 'Enter Verification Code')}</Text>
+                <Text style={[styles.formSubtitle, { textAlign }]}>
+                  {t('auth.otpLabel', 'Enter the 6-digit verification code sent to')} {email.trim().toLowerCase()}
                 </Text>
 
                 <TextInput
@@ -318,7 +320,7 @@ export default function AuthScreen({ navigation, route }) {
                   {loading ? (
                     <ActivityIndicator size="small" color={colors.surface} />
                   ) : (
-                    <Text style={styles.submitBtnText}>Verify & Enter Yatra AI →</Text>
+                    <Text style={styles.submitBtnText}>{t('auth.verifyOtp', 'Verify & Enter Yatra AI →')}</Text>
                   )}
                 </TouchableOpacity>
 
@@ -328,7 +330,7 @@ export default function AuthScreen({ navigation, route }) {
                   disabled={loading || cooldown > 0}
                 >
                   <Text style={[styles.resendBtnText, cooldown > 0 && styles.resendBtnDisabled]}>
-                    {cooldown > 0 ? `Resend Code (${cooldown}s)` : 'Resend Verification Code'}
+                    {cooldown > 0 ? `${t('auth.resendOtp', 'Resend Code')} (${cooldown}s)` : t('auth.resendOtp', 'Resend Verification Code')}
                   </Text>
                 </TouchableOpacity>
 
@@ -337,7 +339,7 @@ export default function AuthScreen({ navigation, route }) {
                   onPress={handleChangeEmail}
                   disabled={loading}
                 >
-                  <Text style={styles.backToEmailText}>← Change Email Address</Text>
+                  <Text style={styles.backToEmailText}>← {t('auth.changeEmail', 'Change Email Address')}</Text>
                 </TouchableOpacity>
               </>
             )}
@@ -352,7 +354,7 @@ export default function AuthScreen({ navigation, route }) {
               style={styles.guestBtn}
               onPress={handleGuestContinue}
             >
-              <Text style={styles.guestBtnText}>Continue as Guest Devotee</Text>
+              <Text style={styles.guestBtnText}>{t('auth.continueGuest', 'Continue as Guest Devotee')}</Text>
             </TouchableOpacity>
           </View>
         )}

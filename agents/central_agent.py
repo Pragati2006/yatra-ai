@@ -534,7 +534,10 @@ Greeting Policy:
 - If the user asks about weather, facilities, or attractions, answer directly and helpfully.
 - When planning a trip, provide a helpful framework first, then ask at most ONE relevant question at a time. Never barrage the user with questionnaires.
 
-Context Retention & Natural Indian Speech:
+Context Retention & Natural Multilingual Support:
+- Fluently understand and reply in English, Hindi (हिन्दी in Devanagari script), Urdu (اردو in Urdu script), and Punjabi (ਪੰਜਾਬੀ in Gurmukhi script).
+- Understand the user's real question and answer naturally in the target language rather than giving stiff word-for-word translations.
+- Handle mixed-language input (Hinglish/Punjabi-English/Urdu-English) smoothly, and respect mid-conversation language switches or explicit requests (e.g., 'reply in Urdu', 'Hindi mein batao').
 - Understand Indian English, informal phrases, and corrections ("Actually 4 of us", "What about bus?", "Weather first please").
 - NEVER ask for details already established in conversation state (origin, passenger count, destination).
 - Accept ANY Indian city as origin (e.g., Delhi, Pune, Chandigarh, Jaipur, Bhopal) and guide travel accordingly.
@@ -8191,6 +8194,12 @@ def is_simple_greeting(text: str) -> bool:
 
         return False
 
+    from agents.language_service import match_multilingual_greeting
+
+    if match_multilingual_greeting(text):
+
+        return True
+
     tl = text.strip().lower()
 
     t_clean = re.sub(r"[^\w\s]", " ", tl).strip()
@@ -8241,6 +8250,12 @@ def is_simple_acknowledgment(text: str) -> bool:
 
         return False
 
+    from agents.language_service import match_multilingual_acknowledgment
+
+    if match_multilingual_acknowledgment(text):
+
+        return True
+
     tl = text.strip().lower()
 
     t_clean = re.sub(r"[^\w\s]", " ", tl).strip()
@@ -8286,6 +8301,9 @@ def is_help_query(text: str) -> bool:
     """Identifies requests for assistance, system capabilities, or user help."""
     if not text:
         return False
+    from agents.language_service import match_multilingual_help
+    if match_multilingual_help(text):
+        return True
     t_clean = re.sub(r"[^\w\s]", " ", text.strip().lower()).strip()
     if t_clean in ("help", "menu", "options", "what can you do", "features", "how can you help", "commands", "guide", "user guide"):
         return True
@@ -13209,6 +13227,69 @@ def _sanitize_response_json(data: Any) -> Any:
 
 
 def process_conversational_turn(
+    user_text: str,
+    session_id: Optional[str] = None,
+    current_request: Optional[Dict[str, Any]] = None,
+    current_itinerary: Optional[List[Dict[str, Any]]] = None,
+    last_tourism_place: Optional[str] = None,
+    last_itinerary_context: Optional[Dict[str, Any]] = None,
+    pending_options: Optional[Any] = None,
+    api_key: Optional[str] = None,
+    base_url: Optional[str] = None,
+    llm: Optional[Any] = None,
+    user_id: Optional[str] = None,
+    conversation_language: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Wrapper ensuring every return path from CentralAgent preserves multilingual metadata and localization."""
+    from agents import language_service
+
+    _existing_sess_lang = None
+    if session_id:
+        try:
+            _existing_sess = session_store.get_session(session_id)
+            if _existing_sess and isinstance(_existing_sess.get("state"), dict):
+                _existing_sess_lang = _existing_sess["state"].get("language")
+        except Exception:
+            pass
+
+    lang_info = language_service.resolve_turn_language(
+        user_text=user_text,
+        session_language=_existing_sess_lang,
+        explicit_conversation_lang=conversation_language,
+    )
+    target_lang = lang_info["response_language"]
+
+    res = _process_conversational_turn_impl(
+        user_text=user_text,
+        session_id=session_id,
+        current_request=current_request,
+        current_itinerary=current_itinerary,
+        last_tourism_place=last_tourism_place,
+        last_itinerary_context=last_itinerary_context,
+        pending_options=pending_options,
+        api_key=api_key,
+        base_url=base_url,
+        llm=llm,
+        user_id=user_id,
+        conversation_language=conversation_language,
+    )
+    if isinstance(res, dict):
+        if "response_language" not in res:
+            if target_lang != "en" and res.get("execution_mode") != "llm_tool_calling":
+                res = language_service.localize_fallback_reply(res, user_text, target_lang)
+            res["detected_language"] = lang_info["detected_language"]
+            res["response_language"] = target_lang
+            res["tts_locale"] = lang_info["tts_locale"]
+        try:
+            sid_out = res.get("session_id") or session_id
+            if sid_out:
+                session_store.update_session(sid_out, updates={"language": res["response_language"]})
+        except Exception:
+            pass
+    return res
+
+
+def _process_conversational_turn_impl(
 
 
 
@@ -13290,6 +13371,7 @@ def process_conversational_turn(
 
     llm: Optional[Any] = None,
     user_id: Optional[str] = None,
+    conversation_language: Optional[str] = None,
 ) -> Dict[str, Any]:
 
 
@@ -13396,11 +13478,25 @@ def process_conversational_turn(
 
     import agents.orchestrator as orchestrator
 
-    from agents import conversation_state
-
-
+    from agents import conversation_state, language_service
 
     t_start = time.perf_counter()
+
+    _existing_sess_lang = None
+    if session_id:
+        try:
+            _existing_sess = session_store.get_session(session_id)
+            if _existing_sess and isinstance(_existing_sess.get("state"), dict):
+                _existing_sess_lang = _existing_sess["state"].get("language")
+        except Exception:
+            pass
+
+    lang_info = language_service.resolve_turn_language(
+        user_text=user_text,
+        session_language=_existing_sess_lang,
+        explicit_conversation_lang=conversation_language,
+    )
+    target_lang = lang_info["response_language"]
 
     timing: Dict[str, Any] = {
 
@@ -13430,21 +13526,19 @@ def process_conversational_turn(
 
         res = {
 
-            "reply": (
-
-                "🙏 **Jai Mata Di!** Welcome to Yatra AI, your devoted pilgrimage and travel companion for Maa Vaishno Devi. "
-
-                "How may I assist your holy yatra today? You can ask me about live Katra & Bhawan weather, trek routes, "
-
-                "mandatory RFID registration guidelines, available trains, or planning a complete personalized itinerary."
-
-            ),
+            "reply": language_service.get_localized_greeting(target_lang),
 
             "intent": "GENERAL",
 
             "status": "SUCCESS",
 
             "session_id": sid,
+
+            "detected_language": lang_info["detected_language"],
+
+            "response_language": target_lang,
+
+            "tts_locale": lang_info["tts_locale"],
 
             "request": current_request or {},
 
@@ -13499,21 +13593,19 @@ def process_conversational_turn(
 
         res = {
 
-            "reply": (
-
-                "🙏 **Jai Mata Di!** You are most welcome! May Mata Rani shower Her divine blessings upon your holy pilgrimage. "
-
-                "Whenever you need assistance with Katra weather, helicopter updates, train schedules, or trek advisories, "
-
-                "I am always here to guide you."
-
-            ),
+            "reply": language_service.get_localized_acknowledgment(target_lang),
 
             "intent": "ACKNOWLEDGMENT",
 
             "status": "SUCCESS",
 
             "session_id": sid,
+
+            "detected_language": lang_info["detected_language"],
+
+            "response_language": target_lang,
+
+            "tts_locale": lang_info["tts_locale"],
 
             "request": current_request or {},
 
@@ -13568,29 +13660,19 @@ def process_conversational_turn(
 
         res = {
 
-            "reply": (
-
-                "🙏 **Jai Mata Di!** Here is what I can assist you with for your sacred pilgrimage to Maa Vaishno Devi:\n\n"
-
-                "- 🌦️ **Live Weather & Altitude Guidance:** Real-time conditions across Katra, Ardhkuwari, Bhawan, and Bhairon Temple.\n"
-
-                "- 🚆 **Transport & Connectivity:** Direct and connecting trains, flights, and bus schedules from any Indian city.\n"
-
-                "- 🏨 **Verified Accommodations:** Official Shrine Board bhavans and registered Katra hotels.\n"
-
-                "- 📜 **Track & Trek Advisories:** Official notices on Traditional Track vs Tarakote Marg, battery cars, palkis, and ropeway.\n"
-
-                "- 🎫 **Registration & Rules:** Mandatory RFID Yatra Registration Parchi guidelines, valid IDs, and sanctum dress code.\n"
-
-                "- 🗺️ **Comprehensive Itinerary:** Customized multi-day pilgrimage planning with real-time budget optimization."
-
-            ),
+            "reply": language_service.get_localized_help(target_lang),
 
             "intent": "HELP",
 
             "status": "SUCCESS",
 
             "session_id": sid,
+
+            "detected_language": lang_info["detected_language"],
+
+            "response_language": target_lang,
+
+            "tts_locale": lang_info["tts_locale"],
 
             "request": current_request or {},
 
@@ -13649,6 +13731,11 @@ def process_conversational_turn(
 
         notice_res["timing"] = timing
 
+        notice_res = language_service.localize_fallback_reply(notice_res, user_text, target_lang)
+        notice_res["detected_language"] = lang_info["detected_language"]
+        notice_res["response_language"] = target_lang
+        notice_res["tts_locale"] = lang_info["tts_locale"]
+
         return notice_res
 
 
@@ -13664,6 +13751,11 @@ def process_conversational_turn(
         timing["total_ms"] = round((time.perf_counter() - t_start) * 1000.0, 2)
 
         contact_res["timing"] = timing
+
+        contact_res = language_service.localize_fallback_reply(contact_res, user_text, target_lang)
+        contact_res["detected_language"] = lang_info["detected_language"]
+        contact_res["response_language"] = target_lang
+        contact_res["tts_locale"] = lang_info["tts_locale"]
 
         return contact_res
 
@@ -14422,6 +14514,7 @@ def process_conversational_turn(
                     pending_options=pending_options,
                     t_start=t_start,
                     timing=timing,
+                    lang_info=lang_info,
                 )
                 llm_circuit_breaker.record_success()
                 res["circuit_breaker_state"] = llm_circuit_breaker.current_state
@@ -14648,6 +14741,16 @@ def process_conversational_turn(
         fallback_res["fallback_reason"] = "Deterministic routing applied"
     timing["total_ms"] = round((time.perf_counter() - t_start) * 1000.0, 2)
     fallback_res["timing"] = timing
+    fallback_res = language_service.localize_fallback_reply(fallback_res, user_text, target_lang)
+    fallback_res["detected_language"] = lang_info["detected_language"]
+    fallback_res["response_language"] = target_lang
+    fallback_res["tts_locale"] = lang_info["tts_locale"]
+    try:
+        fb_sid = fallback_res.get("session_id") or session_id
+        if fb_sid:
+            session_store.update_session(fb_sid, updates={"language": target_lang})
+    except Exception:
+        pass
     return _sanitize_response_json(fallback_res)
 
 
@@ -14683,6 +14786,7 @@ def _execute_llm_tool_calling_turn(
     pending_options: Optional[Any] = None,
     t_start: Optional[float] = None,
     timing: Optional[Dict[str, float]] = None,
+    lang_info: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
 
 
@@ -15002,6 +15106,10 @@ def _execute_llm_tool_calling_turn(
 
 
     system_prompt = CENTRAL_AGENT_SYSTEM_PROMPT
+
+    if lang_info:
+        from agents import language_service as _ls
+        system_prompt += "\n" + _ls.build_llm_language_instruction(lang_info)
 
 
 
@@ -15952,38 +16060,33 @@ def _execute_llm_tool_calling_turn(
 
 
         except Exception as synth_err:
-
-
-
-
-
-
-
-            logger.warning("LLM re-invocation/synthesis failed (%s); utilizing partial fallback synthesis.", synth_err)
-
-
-
-
-
-
-
-            return _synthesize_partial_fallback(
-
-
-
-
-
-
-
-                executed_tools=executed_tools_info,
-
-
-
-
-
-
-
-                user_text=user_text,
+            logger.warning("LLM re-invocation/synthesis failed (%s); attempting clean tool-free synthesis before fallback.", synth_err)
+            try:
+                facts_snippets = []
+                for ti in executed_tools_info:
+                    raw_res = ti.get("result")
+                    if raw_res:
+                        facts_snippets.append(f"[{ti.get('tool')}] {json.dumps(raw_res, default=str, ensure_ascii=False)[:1400]}")
+                facts_blob = "\n".join(facts_snippets)
+                lang_note = language_service.build_llm_language_instruction(lang_info)
+                clean_msgs = [
+                    SystemMessage(
+                        content=(
+                            "You are Yatra AI for Shri Mata Vaishno Devi. "
+                            "Synthesize a helpful, factual answer ONLY from the retrieved facts below. "
+                            "Do NOT output JSON tool calls or invoke any functions.\n" + lang_note
+                        )
+                    ),
+                    HumanMessage(content=f"Pilgrim Question: {user_text}\n\nRetrieved Facts:\n{facts_blob}"),
+                ]
+                t0_clean = time.perf_counter()
+                response = active_llm.invoke(clean_msgs)
+                llm_cumulative_ms += (time.perf_counter() - t0_clean) * 1000.0
+            except Exception as clean_err:
+                logger.warning("Tool-free synthesis retry also failed (%s); utilizing partial fallback synthesis.", clean_err)
+                return _synthesize_partial_fallback(
+                    executed_tools=executed_tools_info,
+                    user_text=user_text,
 
 
 
@@ -16958,21 +17061,11 @@ def _execute_llm_tool_calling_turn(
 
     updates: Dict[str, Any] = {
 
-
-
-
-
-
-
         "last_tourism_place": detected_place,
 
-
-
-
-
-
-
     }
+    if lang_info and lang_info.get("response_language"):
+        updates["language"] = lang_info["response_language"]
 
 
 
@@ -17060,6 +17153,10 @@ def _execute_llm_tool_calling_turn(
     final_res["model"] = getattr(active_llm, "model_name", "openai/gpt-oss-20b")
     final_res["llm_attempted"] = True
     final_res["llm_latency_ms"] = round(llm_cumulative_ms, 2)
+    if lang_info:
+        final_res["detected_language"] = lang_info.get("detected_language", "en")
+        final_res["response_language"] = lang_info.get("response_language", "en")
+        final_res["tts_locale"] = lang_info.get("tts_locale", "en-IN")
     return _sanitize_response_json(final_res)
 
 
@@ -17319,6 +17416,7 @@ def process_conversational_turn_stream(
     base_url: Optional[str] = None,
     llm: Optional[Any] = None,
     user_id: Optional[str] = None,
+    conversation_language: Optional[str] = None,
 ):
     """
     Streaming generator for conversational turns.
@@ -17340,6 +17438,7 @@ def process_conversational_turn_stream(
         base_url=base_url,
         llm=llm,
         user_id=user_id,
+        conversation_language=conversation_language,
     )
 
     sid = full_res.get("session_id") or session_id or "new"

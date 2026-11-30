@@ -21,6 +21,7 @@ import SidebarDrawer from '../components/SidebarDrawer';
 import YatraLogo from '../components/YatraLogo';
 import * as Speech from 'expo-speech';
 import { chatManager } from '../services/chatManager';
+import { useLanguage } from '../i18n/LanguageContext';
 import {
   sendChatMessage,
   checkBackendHealth,
@@ -54,6 +55,7 @@ const INITIAL_WELCOME_MESSAGE = {
 };
 
 export default function ChatScreen({ navigation, route }) {
+  const { t, chatLanguagePref, textAlign, rowDirection, shortLang } = useLanguage();
   const [messages, setMessages] = useState(() => chatManager.getState().messages);
   const [loading, setLoading] = useState(() => chatManager.getState().isGenerating);
   const [backendUrl, setBackendUrl] = useState('');
@@ -189,6 +191,13 @@ export default function ChatScreen({ navigation, route }) {
     }
   };
 
+  const localizedQuickSuggestions = [
+    t('welcome.prompt1', 'Current weather at Bhawan'),
+    t('welcome.prompt2', 'Helicopter from Katra to Sanjichhat'),
+    t('welcome.prompt3', 'How to book Yatra Parchi online?'),
+    t('welcome.prompt4', 'Plan a 3-day Katra trip from Delhi'),
+  ];
+
   const handleSend = async (text) => {
     if (!text || !text.trim()) return;
 
@@ -198,7 +207,7 @@ export default function ChatScreen({ navigation, route }) {
       // ignore
     }
 
-    await chatManager.sendMessage(text);
+    await chatManager.sendMessage(text, chatLanguagePref);
   };
 
   const handleBookingHandoff = (bookingData) => {
@@ -240,7 +249,7 @@ export default function ChatScreen({ navigation, route }) {
       {/* 1. Minimal Header with Hamburger Menu */}
       <Header
         title="Yatra AI"
-        subtitle="Pilgrimage & Tourism Assistant"
+        subtitle={t('header.brandSubtitle', 'Pilgrimage & Tourism Assistant')}
         isConnected={isConnected}
         user={user}
         onMenuPress={() => setDrawerOpen(true)}
@@ -282,26 +291,26 @@ export default function ChatScreen({ navigation, route }) {
             </View>
 
             <View style={styles.greetingBadge}>
-              <Text style={styles.greetingBadgeText}>🙏 JAI MATA DI</Text>
+              <Text style={styles.greetingBadgeText}>{t('welcome.badge', '🙏 JAI MATA DI')}</Text>
             </View>
 
-            <Text style={styles.welcomePrompt}>Where would you like to go?</Text>
+            <Text style={[styles.welcomePrompt, { textAlign }]}>{t('welcome.title', 'Where would you like to go?')}</Text>
 
-            <Text style={styles.welcomeSupportingText}>
-              Your journey, thoughtfully planned. Pilgrimage guidance, multi-operator transport, live weather & shrine accommodations across Jammu & Kashmir.
+            <Text style={[styles.welcomeSupportingText, { textAlign }]}>
+              {t('welcome.subtitle', 'Your journey, thoughtfully planned. Pilgrimage guidance, multi-operator transport, live weather & shrine accommodations across Jammu & Kashmir.')}
             </Text>
 
             <View style={styles.suggestionsContainer}>
-              <Text style={styles.suggestionsTitle}>SUGGESTED CONSULTATIONS</Text>
-              <View style={styles.suggestionsWrapper}>
-                {QUICK_SUGGESTIONS.map((item, idx) => (
+              <Text style={styles.suggestionsTitle}>{t('nav.yatraServices', 'SUGGESTED CONSULTATIONS')}</Text>
+              <View style={[styles.suggestionsWrapper, { flexDirection: rowDirection }]}>
+                {localizedQuickSuggestions.map((item, idx) => (
                   <TouchableOpacity
                     key={`hero-sugg-${idx}`}
                     style={styles.suggestionPill}
                     onPress={() => handleSend(item)}
                     activeOpacity={0.7}
                   >
-                    <Text style={styles.suggestionPillText}>{item}</Text>
+                    <Text style={[styles.suggestionPillText, { textAlign }]}>{item}</Text>
                   </TouchableOpacity>
                 ))}
               </View>
@@ -331,9 +340,9 @@ export default function ChatScreen({ navigation, route }) {
           keyboardShouldPersistTaps="handled"
           ListFooterComponent={
             loading ? (
-              <View style={styles.loadingContainer}>
+              <View style={[styles.loadingContainer, { flexDirection: rowDirection }]}>
                 <ActivityIndicator size="small" color={colors.primary} />
-                <Text style={styles.loadingText}>Mata Rani Sahayata... consulting Yatra AI</Text>
+                <Text style={styles.loadingText}>{t('chat.thinking', 'Mata Rani Sahayata... consulting Yatra AI')}</Text>
               </View>
             ) : null
           }
@@ -345,7 +354,7 @@ export default function ChatScreen({ navigation, route }) {
         onSend={handleSend}
         disabled={loading}
         isLoading={loading}
-        suggestions={hasUserMessage && messages.length <= 4 ? QUICK_SUGGESTIONS : []}
+        suggestions={hasUserMessage && messages.length <= 4 ? localizedQuickSuggestions : []}
       />
 
       {/* 5. Collapsible Side Navigation Drawer */}

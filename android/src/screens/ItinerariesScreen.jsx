@@ -36,6 +36,7 @@ import {
   acceptItineraryInvite,
   getAuthMe,
 } from '../services/api';
+import { useLanguage } from '../i18n/LanguageContext';
 
 function RoleChip({ role }) {
   const r = String(role || 'VIEWER').toUpperCase();
@@ -50,6 +51,7 @@ function RoleChip({ role }) {
 
 export default function ItinerariesScreen({ navigation }) {
   const insets = useSafeAreaInsets();
+  const { t, textAlign } = useLanguage();
   const [user, setUser] = useState(null);
   const [items, setItems] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -208,7 +210,7 @@ export default function ItinerariesScreen({ navigation }) {
   return (
     <View style={styles.screen}>
       <Header
-        title="My Itineraries"
+        title={t('itineraries.title', 'My Itineraries')}
         subtitle="Saved Plans, Editing & Group Sharing"
         showBack={true}
         onBackPress={() => (navigation.canGoBack() ? navigation.goBack() : navigation.navigate('Assistant'))}
@@ -222,12 +224,12 @@ export default function ItinerariesScreen({ navigation }) {
         {!user && !loading ? (
           <View style={styles.emptyCard}>
             <MapIcon size={34} color={colors.royalPlum} />
-            <Text style={styles.emptyTitle}>Sign in to manage &amp; share itineraries</Text>
-            <Text style={styles.emptySub}>
-              Authenticate via Email OTP to save trips, customize individual days, and join shared family yatra links.
+            <Text style={[styles.emptyTitle, { textAlign }]}>{t('itineraries.emptyGuestTitle', 'Sign in to manage & share itineraries')}</Text>
+            <Text style={[styles.emptySub, { textAlign }]}>
+              {t('itineraries.subtitle', 'Authenticate via Email OTP to save trips, customize individual days, and join shared family yatra links.')}
             </Text>
             <TouchableOpacity style={styles.primaryBtn} onPress={() => navigation.navigate('Auth')}>
-              <Text style={styles.primaryBtnText}>Sign In with Email OTP</Text>
+              <Text style={styles.primaryBtnText}>{t('common.signInRegister', 'Sign In with Email OTP')}</Text>
             </TouchableOpacity>
           </View>
         ) : loading ? (

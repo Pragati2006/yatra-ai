@@ -12,8 +12,11 @@ import {
   Settings,
   User,
   LogOut,
+  Globe,
 } from 'lucide-react';
 import YatraLogo from '../common/YatraLogo';
+import { useLanguage } from '../../i18n/LanguageContext';
+import { SUPPORTED_UI_LANGUAGES } from '../../i18n/translations';
 
 /**
  * Polished, professional Header for Yatra AI Web.
@@ -36,6 +39,7 @@ export default function ChatHeader({
   onReturnToLanding = null,
   isHistoryOpen = false,
 }) {
+  const { appLanguage, shortLang, setAppLanguage, t } = useLanguage();
   return (
     <header
       data-testid="yatra-chat-header"
@@ -86,7 +90,7 @@ export default function ChatHeader({
             style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}
           >
             <Menu size={18} strokeWidth={2.2} />
-            <span style={{ fontWeight: 700 }}>Menu</span>
+            {shortLang === 'en' ? <span style={{ fontWeight: 700 }}>Menu</span> : <span style={{ fontWeight: 700 }}>{t('common.menu', 'Menu')}</span>}
           </span>
         </button>
 
@@ -109,10 +113,10 @@ export default function ChatHeader({
             cursor: 'pointer',
             transition: 'all 0.15s ease',
           }}
-          title="Start fresh conversation"
+          title={t('common.newChat', 'Start fresh conversation')}
         >
           <Plus size={16} strokeWidth={2.2} />
-          <span className="hide-on-mobile">New Chat</span>
+          <span className="hide-on-mobile">{t('common.newChat', 'New Chat')}</span>
         </button>
 
         {/* Divider */}
@@ -208,7 +212,7 @@ export default function ChatHeader({
           }}
         >
           <MessageSquare size={14} strokeWidth={activeTab === 'assistant' ? 2.4 : 1.8} />
-          <span className="hide-on-small-mobile">Assistant</span>
+          <span className="hide-on-small-mobile">{t('nav.assistant', 'Assistant')}</span>
         </button>
 
         <button
@@ -232,7 +236,7 @@ export default function ChatHeader({
           title="Open saved trips, itineraries, and simulated booking passes"
         >
           <Compass size={14} strokeWidth={1.8} />
-          <span className="hide-on-mobile">My Trips</span>
+          <span className="hide-on-mobile">{t('nav.savedTrips', 'My Trips')}</span>
         </button>
 
         <button
@@ -257,7 +261,7 @@ export default function ChatHeader({
           }}
         >
           <Ticket size={14} strokeWidth={activeTab === 'booking' ? 2.4 : 1.8} />
-          <span className="hide-on-mobile">Booking Wizard</span>
+          <span className="hide-on-mobile">{t('nav.booking', 'Booking Wizard')}</span>
         </button>
 
         <button
@@ -282,7 +286,7 @@ export default function ChatHeader({
           }}
         >
           <MapPin size={14} strokeWidth={activeTab === 'sightseeing' ? 2.4 : 1.8} />
-          <span className="hide-on-mobile">Destinations</span>
+          <span className="hide-on-mobile">{t('nav.sightseeing', 'Destinations')}</span>
         </button>
 
         <button
@@ -308,7 +312,7 @@ export default function ChatHeader({
           title="View, edit, and collaborate on saved itineraries"
         >
           <Map size={14} strokeWidth={activeTab === 'itineraries' ? 2.4 : 1.8} />
-          <span className="hide-on-mobile">Itineraries</span>
+          <span className="hide-on-mobile">{t('nav.itineraries', 'Itineraries')}</span>
         </button>
 
         {/* Dedicated Weather Tab */}
@@ -335,7 +339,7 @@ export default function ChatHeader({
           title="View multi-elevation weather forecasts and trek advisories"
         >
           <CloudSun size={14} strokeWidth={activeTab === 'weather' ? 2.4 : 1.8} />
-          <span className="hide-on-mobile">Weather</span>
+          <span className="hide-on-mobile">{t('nav.weather', 'Weather')}</span>
         </button>
 
         {/* Dedicated Settings Tab */}
@@ -362,12 +366,47 @@ export default function ChatHeader({
           title="Open application settings, preferences, and account controls"
         >
           <Settings size={14} strokeWidth={activeTab === 'settings' ? 2.4 : 1.8} />
-          <span className="hide-on-small-mobile">Settings</span>
+          <span className="hide-on-small-mobile">{t('nav.settings', 'Settings')}</span>
         </button>
       </nav>
 
-      {/* Right: Account & Authentication Controls */}
+      {/* Right: Language Switcher + Account & Authentication Controls */}
       <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexShrink: 0 }}>
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            gap: '4px',
+            background: 'var(--surface-white, #FFFCF9)',
+            border: '1px solid var(--border-default, #E9DED6)',
+            borderRadius: '999px',
+            padding: '3px 8px',
+          }}
+        >
+          <Globe size={13} color="var(--royal-plum, #54152D)" />
+          <select
+            data-testid="header-lang-select"
+            value={appLanguage}
+            onChange={(e) => setAppLanguage(e.target.value)}
+            aria-label={t('settings.appLanguageLabel', 'Interface Language')}
+            style={{
+              border: 'none',
+              background: 'transparent',
+              color: 'var(--royal-plum, #54152D)',
+              fontSize: '0.76rem',
+              fontWeight: 700,
+              cursor: 'pointer',
+              outline: 'none',
+            }}
+          >
+            {SUPPORTED_UI_LANGUAGES.map((l) => (
+              <option key={l.code} value={l.code}>
+                {l.nativeLabel}
+              </option>
+            ))}
+          </select>
+        </div>
+
         {!user ? (
           <button
             type="button"
@@ -397,7 +436,7 @@ export default function ChatHeader({
             }}
           >
             <User size={15} strokeWidth={2.2} />
-            <span className="hide-on-small-mobile">Sign In</span>
+            <span className="hide-on-small-mobile">{t('common.signIn', 'Sign In')}</span>
           </button>
         ) : (
           <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
@@ -447,7 +486,7 @@ export default function ChatHeader({
               }}
             >
               <LogOut size={13} strokeWidth={2} />
-              <span className="hide-on-small-mobile">Sign Out</span>
+              <span className="hide-on-small-mobile">{t('common.signOut', 'Sign Out')}</span>
             </button>
           </div>
         )}

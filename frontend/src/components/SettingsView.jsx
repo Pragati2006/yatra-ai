@@ -10,8 +10,11 @@ import {
   LogIn,
   Trash2,
   CheckCircle2,
+  AlertCircle,
 } from 'lucide-react';
 import { getApiBaseUrl, isApiConfigured } from '../services/api';
+import { useLanguage } from '../i18n/LanguageContext';
+import { SUPPORTED_UI_LANGUAGES, AI_CHAT_LANGUAGES } from '../i18n/translations';
 
 /**
  * Dedicated, professional Settings View for Yatra AI Web.
@@ -30,8 +33,17 @@ export default function SettingsView({
   onLogout,
   onReturnToAssistant,
 }) {
-  const [appLanguage, setAppLanguage] = useState(() => localStorage.getItem('yatra_app_lang') || 'en-IN');
-  const [voiceLang, setVoiceLang] = useState(() => localStorage.getItem('yatra_voice_lang') || 'en-IN');
+  const {
+    appLanguage,
+    setAppLanguage,
+    voiceLanguage: voiceLang,
+    setVoiceLanguage,
+    chatLanguagePref,
+    setChatLanguagePref,
+    resetLanguages,
+    isRTL,
+    t,
+  } = useLanguage();
   const [isSpeechAvailable, setIsSpeechAvailable] = useState(true);
   const [storageStatusMsg, setStorageStatusMsg] = useState('');
 
@@ -42,26 +54,23 @@ export default function SettingsView({
 
   const handleLanguageChange = (code) => {
     setAppLanguage(code);
-    localStorage.setItem('yatra_app_lang', code);
   };
 
   const handleVoiceLanguageChange = (code) => {
-    setVoiceLang(code);
-    localStorage.setItem('yatra_voice_lang', code);
+    setVoiceLanguage(code);
   };
 
   const handleClearCache = () => {
-    if (window.confirm('Clear local consultation cache and saved search preferences? Your active session messages will be reset.')) {
+    if (window.confirm(t('settings.clearCacheConfirm', 'Clear local consultation cache and saved search preferences? Your active session messages will be reset.'))) {
       try {
         sessionStorage.removeItem('yatra_chat_messages');
         sessionStorage.removeItem('yatra_chat_state');
         sessionStorage.removeItem('yatra_chat_messages_session_id');
-        localStorage.removeItem('yatra_app_lang');
-        localStorage.removeItem('yatra_voice_lang');
-        setStorageStatusMsg('Local consultation cache cleared successfully.');
+        resetLanguages();
+        setStorageStatusMsg(t('settings.clearCacheSuccess', 'Local consultation cache cleared successfully.'));
         setTimeout(() => setStorageStatusMsg(''), 4000);
       } catch (e) {
-        setStorageStatusMsg('Could not clear storage: ' + e.message);
+        setStorageStatusMsg(e.message);
       }
     }
   };
@@ -118,10 +127,10 @@ export default function SettingsView({
                 lineHeight: 1.2,
               }}
             >
-              Settings &amp; Preferences
+              {t('settings.title', 'Settings & Preferences')}
             </h1>
             <p style={{ margin: 0, fontSize: '0.82rem', color: 'var(--text-secondary, #796D69)' }}>
-              Manage your devotee account, voice recognition, preferences, and privacy.
+              {t('settings.subtitle', 'Manage your devotee account, voice recognition, preferences, and privacy.')}
             </p>
           </div>
         </div>
@@ -142,7 +151,7 @@ export default function SettingsView({
               fontWeight: 700,
             }}
           >
-            Return to Assistant
+            {t('common.backToAssistant', 'Return to Assistant')}
           </button>
         )}
       </div>
@@ -181,11 +190,11 @@ export default function SettingsView({
         <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '0.75rem' }}>
           <User size={18} strokeWidth={2.2} color="var(--burgundy, #58111A)" />
           <h2 style={{ fontSize: '1.05rem', fontWeight: 800, color: 'var(--burgundy, #58111A)', margin: 0 }}>
-            Account &amp; Authentication
+            {t('settings.accountSection', 'Account & Authentication')}
           </h2>
         </div>
         <p style={{ fontSize: '0.82rem', color: 'var(--text-muted, #6B5C5C)', marginBottom: '1.15rem' }}>
-          Signed-in devotees benefit from cloud-synced itineraries, saved consultation history, and simulated booking passes across sessions.
+          {t('settings.accountDesc', 'Signed-in devotees benefit from cloud-synced itineraries, saved consultation history, and simulated booking passes across sessions.')}
         </p>
 
         {user ? (
@@ -268,36 +277,36 @@ export default function SettingsView({
             }}
           >
             <div>
-              <div style={{ fontSize: '0.74rem', color: 'var(--text-muted, #6B5C5C)', textTransform: 'uppercase', fontWeight: 800 }}>
-                Current Status
+                <div style={{ fontSize: '0.74rem', color: 'var(--text-muted, #6B5C5C)', textTransform: 'uppercase', fontWeight: 800 }}>
+                  {t('settings.currentStatus', 'Current Status')}
+                </div>
+                <div style={{ fontSize: '0.94rem', fontWeight: 700, color: 'var(--text-dark, #2A2020)' }}>
+                  {t('common.guestMode', 'Guest Mode (No Sign-In Required)')}
+                </div>
+                <div style={{ fontSize: '0.76rem', color: 'var(--text-muted, #6B5C5C)', marginTop: '2px' }}>
+                  {t('settings.guestNote', 'All AI consultations, weather forecasts, and route queries are freely available.')}
+                </div>
               </div>
-              <div style={{ fontSize: '0.94rem', fontWeight: 700, color: 'var(--text-dark, #2A2020)' }}>
-                Guest Mode (No Sign-In Required)
-              </div>
-              <div style={{ fontSize: '0.76rem', color: 'var(--text-muted, #6B5C5C)', marginTop: '2px' }}>
-                All AI consultations, weather forecasts, and route queries are freely available.
-              </div>
-            </div>
 
-            <button
-              type="button"
-              data-testid="settings-signin-btn"
-              onClick={onOpenAuthModal}
-              className="btn btn-primary"
-              style={{
-                padding: '0.5rem 1.4rem',
-                fontSize: '0.84rem',
-                fontWeight: 700,
-                borderRadius: '999px',
-                display: 'flex',
-                alignItems: 'center',
-                gap: '6px',
-                cursor: 'pointer',
-              }}
-            >
-              <LogIn size={15} />
-              <span>Sign In / Devotee Login</span>
-            </button>
+              <button
+                type="button"
+                data-testid="settings-signin-btn"
+                onClick={onOpenAuthModal}
+                className="btn btn-primary"
+                style={{
+                  padding: '0.5rem 1.4rem',
+                  fontSize: '0.84rem',
+                  fontWeight: 700,
+                  borderRadius: '999px',
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '6px',
+                  cursor: 'pointer',
+                }}
+              >
+                <LogIn size={15} />
+                <span>{t('common.signInRegister', 'Sign In / Devotee Login')}</span>
+              </button>
           </div>
         )}
       </section>
@@ -315,11 +324,11 @@ export default function SettingsView({
         <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '0.75rem' }}>
           <Globe size={18} strokeWidth={2.2} color="var(--burgundy, #58111A)" />
           <h2 style={{ fontSize: '1.05rem', fontWeight: 800, color: 'var(--burgundy, #58111A)', margin: 0 }}>
-            Language &amp; Display Preferences
+            {t('settings.languageSection', 'Language & Display Preferences')}
           </h2>
         </div>
         <p style={{ fontSize: '0.82rem', color: 'var(--text-muted, #6B5C5C)', marginBottom: '1.15rem' }}>
-          Configure your preferred interface language and regional presentation style.
+          {t('settings.languageDesc', 'Configure your preferred interface language and regional presentation style.')}
         </p>
 
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '14px' }}>
@@ -328,10 +337,11 @@ export default function SettingsView({
               htmlFor="app-lang-select"
               style={{ display: 'block', fontSize: '0.78rem', fontWeight: 700, color: 'var(--burgundy, #58111A)', marginBottom: '6px' }}
             >
-              Interface Language
+              {t('settings.appLanguageLabel', 'Interface Language')}
             </label>
             <select
               id="app-lang-select"
+              data-testid="settings-app-lang-select"
               value={appLanguage}
               onChange={(e) => handleLanguageChange(e.target.value)}
               style={{
@@ -347,18 +357,55 @@ export default function SettingsView({
                 cursor: 'pointer',
               }}
             >
-              <option value="en-IN">English (India)</option>
-              <option value="hi-IN">Hindi (हिंदी)</option>
-              <option value="pa-IN">Punjabi (ਪੰਜਾਬੀ)</option>
-              <option value="ur-IN">Urdu (اردو)</option>
+              {SUPPORTED_UI_LANGUAGES.map((l) => (
+                <option key={l.code} value={l.code}>
+                  {l.nativeLabel}{l.nativeLabel !== l.label ? ` (${l.label})` : ''}
+                </option>
+              ))}
             </select>
+          </div>
+
+          <div>
+            <label
+              htmlFor="ai-chat-lang-select"
+              style={{ display: 'block', fontSize: '0.78rem', fontWeight: 700, color: 'var(--burgundy, #58111A)', marginBottom: '6px' }}
+            >
+              {t('settings.aiChatLanguageLabel', 'AI Conversation Language')}
+            </label>
+            <select
+              id="ai-chat-lang-select"
+              data-testid="settings-ai-chat-lang-select"
+              value={chatLanguagePref}
+              onChange={(e) => setChatLanguagePref(e.target.value)}
+              style={{
+                width: '100%',
+                padding: '8px 12px',
+                borderRadius: '8px',
+                border: '1.5px solid var(--gold-border, #E5D2AD)',
+                background: '#FFFFFF',
+                color: '#1A0407',
+                fontSize: '0.86rem',
+                fontWeight: 600,
+                outline: 'none',
+                cursor: 'pointer',
+              }}
+            >
+              {AI_CHAT_LANGUAGES.map((opt) => (
+                <option key={opt.code} value={opt.code}>
+                  {opt.label}
+                </option>
+              ))}
+            </select>
+            <p style={{ marginTop: '4px', fontSize: '0.72rem', color: 'var(--text-secondary, #796D69)' }}>
+              {t('settings.aiChatLanguageHelp', 'Auto-detect matches whichever language you type or speak, regardless of UI language.')}
+            </p>
           </div>
 
           <div>
             <label
               style={{ display: 'block', fontSize: '0.78rem', fontWeight: 700, color: 'var(--burgundy, #58111A)', marginBottom: '6px' }}
             >
-              Visual Theme
+              {t('settings.visualThemeLabel', 'Visual Theme')}
             </label>
             <div
               style={{
@@ -375,7 +422,7 @@ export default function SettingsView({
               }}
             >
               <span style={{ width: '12px', height: '12px', borderRadius: '50%', background: 'var(--burgundy)' }} />
-              <span>Sacred Burgundy &amp; Warm Ivory</span>
+              <span>{t('settings.visualThemeValue', 'Sacred Burgundy & Warm Ivory')}</span>
             </div>
           </div>
         </div>
@@ -394,11 +441,11 @@ export default function SettingsView({
         <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '0.75rem' }}>
           <Mic size={18} strokeWidth={2.2} color="var(--burgundy, #58111A)" />
           <h2 style={{ fontSize: '1.05rem', fontWeight: 800, color: 'var(--burgundy, #58111A)', margin: 0 }}>
-            Voice Input &amp; Speech Recognition
+            {t('settings.voiceSection', 'Voice Input & Speech Recognition')}
           </h2>
         </div>
         <p style={{ fontSize: '0.82rem', color: 'var(--text-muted, #6B5C5C)', marginBottom: '1.15rem' }}>
-          Yatra AI features in-line voice transcription using the browser Web Speech API. Recognized queries can be reviewed and edited before sending.
+          {t('settings.voiceDesc', 'Yatra AI features in-line voice transcription using the browser Web Speech API. Recognized queries can be reviewed and edited before sending.')}
         </p>
 
         <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
@@ -407,10 +454,11 @@ export default function SettingsView({
               htmlFor="voice-lang-select"
               style={{ display: 'block', fontSize: '0.78rem', fontWeight: 700, color: 'var(--burgundy, #58111A)', marginBottom: '6px' }}
             >
-              Default Speech Recognition Language
+              {t('settings.voiceDefaultLang', 'Default Speech Recognition Language')}
             </label>
             <select
               id="voice-lang-select"
+              data-testid="settings-voice-lang-select"
               value={voiceLang}
               onChange={(e) => handleVoiceLanguageChange(e.target.value)}
               style={{
@@ -451,12 +499,12 @@ export default function SettingsView({
             {isSpeechAvailable ? (
               <>
                 <CheckCircle2 size={15} />
-                <span>Web Speech API is available and active in your current browser.</span>
+                <span>{t('settings.voiceAvailable', 'Web Speech API is available and active in your current browser.')}</span>
               </>
             ) : (
               <>
                 <AlertCircle size={15} />
-                <span>Web Speech API is not supported in this browser. Please use Chrome, Edge, or Safari.</span>
+                <span>{t('settings.voiceUnavailable', 'Web Speech API is not supported in this browser. Please use Chrome, Edge, or Safari.')}</span>
               </>
             )}
           </div>
@@ -476,11 +524,11 @@ export default function SettingsView({
         <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '0.75rem' }}>
           <Shield size={18} strokeWidth={2.2} color="var(--burgundy, #58111A)" />
           <h2 style={{ fontSize: '1.05rem', fontWeight: 800, color: 'var(--burgundy, #58111A)', margin: 0 }}>
-            Privacy, Security &amp; Storage
+            {t('settings.privacySection', 'Privacy, Security & Storage')}
           </h2>
         </div>
         <p style={{ fontSize: '0.82rem', color: 'var(--text-muted, #6B5C5C)', marginBottom: '1.15rem' }}>
-          Yatra AI respects your privacy. Consultation sessions are maintained locally during your visit. Simulated booking actions operate in a local sandbox without accessing external financial payment gateways.
+          {t('settings.privacyDesc', 'Yatra AI respects your privacy. Consultation sessions are maintained locally during your visit. Simulated booking actions operate in a local sandbox without accessing external financial payment gateways.')}
         </p>
 
         <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
@@ -497,8 +545,8 @@ export default function SettingsView({
             }}
           >
             <div>
-              <span style={{ fontWeight: 700, color: 'var(--burgundy, #58111A)' }}>Active Backend Service:</span>
-              <span style={{ marginLeft: '6px', color: 'var(--text-dark, #2A2020)', fontFamily: 'monospace' }}>
+              <span style={{ fontWeight: 700, color: 'var(--burgundy, #58111A)' }}>{t('settings.activeBackend', 'Active Backend Service')}:</span>
+              <span className="ltr-keep" style={{ marginInlineStart: '6px', color: 'var(--text-dark, #2A2020)', fontFamily: 'monospace' }}>
                 {getApiBaseUrl() || (isApiConfigured() ? 'Cloudflare Pages / FastApi' : 'Disconnected')}
               </span>
             </div>
@@ -526,7 +574,7 @@ export default function SettingsView({
               }}
             >
               <Trash2 size={14} />
-              <span>Clear Local Cache &amp; Reset Storage</span>
+              <span>{t('settings.clearCache', 'Clear Local Cache & Reset Storage')}</span>
             </button>
           </div>
         </div>
@@ -545,25 +593,25 @@ export default function SettingsView({
         <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '0.75rem' }}>
           <Info size={18} strokeWidth={2.2} color="var(--burgundy, #58111A)" />
           <h2 style={{ fontSize: '1.05rem', fontWeight: 800, color: 'var(--burgundy, #58111A)', margin: 0 }}>
-            About Yatra AI
+            {t('settings.aboutSection', 'About Yatra AI')}
           </h2>
         </div>
 
         <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', fontSize: '0.84rem', color: 'var(--text-dark, #2A2020)' }}>
           <div>
-            <strong>Application:</strong> Yatra AI — Unified Pilgrimage &amp; Tourism Assistant
+            <strong>{t('settings.aboutApp', 'Application')}:</strong> Yatra AI — Unified Pilgrimage &amp; Tourism Assistant
           </div>
           <div>
-            <strong>Version:</strong> 1.0.0 (Phase 16.1 UI/UX Refinement)
+            <strong>{t('settings.aboutVersion', 'Version')}:</strong> 1.0.0
           </div>
           <div>
-            <strong>Shrine Focus:</strong> Shri Mata Vaishno Devi Ji, Katra, Jammu &amp; Kashmir
+            <strong>{t('settings.aboutFocus', 'Shrine Focus')}:</strong> Shri Mata Vaishno Devi Ji, Katra, Jammu &amp; Kashmir
           </div>
           <div>
-            <strong>Project Nature:</strong> Minor Project • Academic &amp; Research Development
+            <strong>{t('settings.aboutNature', 'Project Nature')}:</strong> Minor Project • Academic &amp; Research Development
           </div>
           <p style={{ marginTop: '6px', fontSize: '0.78rem', color: 'var(--text-muted, #6B5C5C)', lineHeight: 1.5 }}>
-            Dedicated to devotees of Shri Mata Vaishno Devi. Official parchi registrations, helicopter tickets, and room allotments must be confirmed directly through the official Shrine Board website at maavaishnodevi.org.
+            {t('settings.aboutDisclaimer', 'Dedicated to devotees of Shri Mata Vaishno Devi. Official parchi registrations, helicopter tickets, and room allotments must be confirmed directly through maavaishnodevi.org.')}
           </p>
         </div>
       </section>

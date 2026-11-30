@@ -406,7 +406,8 @@ def _call_groq_day_regeneration(
         f"User instruction: {instruction or 'Refresh activities with balanced devotional pace'}\n"
         f"Valid local destinations you may include: {', '.join(known_places)}.\n"
         "Respond with ONLY valid JSON matching the schema: "
-        f"day_number={day_num}, non-empty title, and non-empty activities list where each activity has time, duration, activity, place, notes."
+        f"day_number={day_num}, non-empty title, and non-empty activities list where each activity has time, duration, activity, place, notes. "
+        "Match the language/script of the user instruction for title, activity, and notes if written in Hindi, Urdu, or Punjabi."
     )
 
     try:

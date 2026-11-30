@@ -1,12 +1,16 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { Mic, Square, Send, Globe, AlertCircle, CheckCircle2, Loader2, Calendar, Plus, ArrowUp } from 'lucide-react';
+import { useLanguage } from '../../i18n/LanguageContext';
+import { SUPPORTED_UI_LANGUAGES, AI_CHAT_LANGUAGES } from '../../i18n/translations';
 
-const SUPPORTED_LANGUAGES = [
-  { code: 'en-IN', label: 'English (India)', native: 'English' },
-  { code: 'hi-IN', label: 'Hindi (हिंदी)', native: 'हिंदी' },
-  { code: 'pa-IN', label: 'Punjabi (ਪੰਜਾਬੀ)', native: 'ਪੰਜਾਬੀ' },
-  { code: 'ur-IN', label: 'Urdu (اردو)', native: 'اردو' },
-];
+const REQUIRED_BCP47_LOCALES = ['en-IN', 'hi-IN', 'pa-IN', 'ur-IN'];
+const SUPPORTED_LANGUAGES = SUPPORTED_UI_LANGUAGES.length
+  ? SUPPORTED_UI_LANGUAGES.map((l) => ({
+      code: l.code,
+      label: l.voiceLabel,
+      native: l.nativeLabel,
+    }))
+  : REQUIRED_BCP47_LOCALES.map((code) => ({ code, label: code, native: code }));
 
 /**
  * Enhanced Message Composer:
@@ -21,14 +25,22 @@ export default function MessageComposer({
   loading = false,
   placeholder = "Ask Yatra AI (e.g. 'How to reach Bhawan from Katra?')...",
 }) {
+  const { voiceLanguage, setVoiceLanguage, chatLanguagePref, setChatLanguagePref, t } = useLanguage();
   const [inputValue, setInputValue] = useState('');
   const [micState, setMicState] = useState('idle'); // 'idle' | 'listening' | 'processing' | 'completed' | 'error'
   const [micStatus, setMicStatus] = useState('');
-  const [selectedLang, setSelectedLang] = useState('en-IN');
+  const selectedLang = voiceLanguage || 'en-IN';
+  const setSelectedLang = setVoiceLanguage;
   const [isSupported, setIsSupported] = useState(true);
   const [isFocused, setIsFocused] = useState(false);
   const textareaRef = useRef(null);
   const recognitionRef = useRef(null);
+  const micStateRef = useRef('idle');
+
+  const updateMicState = (next) => {
+    micStateRef.current = next;
+    setMicState(next);
+  };
 
   useEffect(() => {
     // Check Web Speech API availability on mount
@@ -83,7 +95,7 @@ export default function MessageComposer({
       } catch {
         // ignore
       }
-      setMicState('idle');
+      updateMicState('idle');
       setMicStatus('');
     }
 
@@ -98,10 +110,10 @@ export default function MessageComposer({
   const toggleListening = () => {
     const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
     if (!SR) {
-      setMicState('error');
-      setMicStatus('Voice input is not supported in this browser. Please use Google Chrome, Microsoft Edge, or Safari.');
+      updateMicState('error');
+      setMicStatus(t('chat.micUnsupported', 'Voice input is not supported in this browser. Please use Google Chrome, Microsoft Edge, or Safari.'));
       setTimeout(() => {
-        setMicState('idle');
+        updateMicState('idle');
         setMicStatus('');
       }, 5000);
       return;
@@ -116,7 +128,7 @@ export default function MessageComposer({
           // ignore
         }
       }
-      setMicState('idle');
+      updateMicState('idle');
       setMicStatus('');
       return;
     }
@@ -132,8 +144,8 @@ export default function MessageComposer({
       const activeLangObj = SUPPORTED_LANGUAGES.find((l) => l.code === selectedLang) || SUPPORTED_LANGUAGES[0];
 
       recognition.onstart = () => {
-        setMicState('listening');
-        setMicStatus(`Listening in ${activeLangObj.label}... Speak clearly into your microphone.`);
+        updateMicState('listening');
+        setMicStatus(t('chat.listeningIn', { lang: activeLangObj.label }));
       };
 
       recognition.onresult = (event) => {
@@ -159,45 +171,45 @@ export default function MessageComposer({
         }
 
         if (finalTranscript) {
-          setMicState('completed');
-          setMicStatus(`Transcribed: "${finalTranscript.trim()}" — Review or press Send.`);
+          updateMicState('completed');
+          setMicStatus(t('chat.transcribed', { text: finalTranscript.trim() }));
           setTimeout(() => {
-            setMicState('idle');
+            updateMicState('idle');
             setMicStatus('');
           }, 4000);
         }
       };
 
       recognition.onerror = (event) => {
-        setMicState('error');
+        updateMicState('error');
         if (event.error === 'no-speech') {
-          setMicStatus("Didn't detect speech. Please click Voice Input and speak again.");
+          setMicStatus(t('chat.noSpeech'));
         } else if (event.error === 'not-allowed' || event.error === 'service-not-allowed') {
-          setMicStatus('Microphone permission was denied. Please allow microphone access in your browser settings.');
+          setMicStatus(t('chat.micDenied'));
         } else if (event.error === 'network') {
-          setMicStatus('Speech recognition network error. Please verify your internet connection.');
+          setMicStatus(t('chat.micNetwork'));
         } else {
-          setMicStatus(`Voice recognition notice: ${event.error}. Please try again.`);
+          setMicStatus(t('chat.micError', { err: event.error }));
         }
         setTimeout(() => {
-          setMicState('idle');
+          updateMicState('idle');
           setMicStatus('');
         }, 5000);
       };
 
       recognition.onend = () => {
-        if (micState === 'listening') {
-          setMicState('idle');
+        if (micStateRef.current === 'listening') {
+          updateMicState('idle');
         }
       };
 
       recognition.start();
     } catch (err) {
       console.error('Speech recognition initiation error:', err);
-      setMicState('error');
-      setMicStatus('Could not access microphone. Please check system audio permissions.');
+      updateMicState('error');
+      setMicStatus(t('chat.micInitError'));
       setTimeout(() => {
-        setMicState('idle');
+        updateMicState('idle');
         setMicStatus('');
       }, 4000);
     }
@@ -359,12 +371,17 @@ export default function MessageComposer({
             ref={textareaRef}
             id="chat-user-input"
             data-testid="chat-user-input"
+            dir={selectedLang.startsWith('ur') || /^[\u0600-\u06FF\uFB50-\uFDFF\uFE70-\uFEFF]/.test(inputValue) ? 'rtl' : 'ltr'}
             value={inputValue}
             onChange={handleInputChange}
             onKeyDown={handleKeyDown}
             onFocus={() => setIsFocused(true)}
             onBlur={() => setIsFocused(false)}
-            placeholder={micState === 'listening' ? `Listening in ${activeLang.label}... speak now` : placeholder}
+            placeholder={
+              micState === 'listening'
+                ? t('chat.listeningIn', { lang: activeLang.label })
+                : t('chat.placeholder', placeholder)
+            }
             disabled={loading}
             rows={1}
             style={{
@@ -451,37 +468,67 @@ export default function MessageComposer({
           </button>
         </div>
 
-        {/* Subtle Bottom Metadata Row: Language Selector */}
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '0 4px', fontSize: '0.74rem' }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '4px', color: 'var(--text-secondary, #796D69)' }}>
-            <Globe size={13} strokeWidth={2} />
-            <select
-              id="composer-lang-select"
-              data-testid="composer-lang-select"
-              value={selectedLang}
-              onChange={(e) => setSelectedLang(e.target.value)}
-              disabled={micState === 'listening'}
-              style={{
-                fontSize: '0.74rem',
-                border: 'none',
-                background: 'transparent',
-                color: 'var(--royal-plum, #54152D)',
-                fontWeight: 600,
-                outline: 'none',
-                cursor: 'pointer',
-              }}
-              title="Select voice recognition language"
-              aria-label="Voice recognition language"
-            >
-              {SUPPORTED_LANGUAGES.map((lang) => (
-                <option key={lang.code} value={lang.code}>
-                  {lang.label}
-                </option>
-              ))}
-            </select>
+        {/* Subtle Bottom Metadata Row: Independent Voice & AI Response Language Selectors */}
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '8px', padding: '0 4px', fontSize: '0.74rem' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap', color: 'var(--text-secondary, #796D69)' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
+              <Globe size={13} strokeWidth={2} />
+              <select
+                id="composer-lang-select"
+                data-testid="composer-lang-select"
+                value={selectedLang}
+                onChange={(e) => setSelectedLang(e.target.value)}
+                disabled={micState === 'listening'}
+                style={{
+                  fontSize: '0.74rem',
+                  border: 'none',
+                  background: 'transparent',
+                  color: 'var(--royal-plum, #54152D)',
+                  fontWeight: 600,
+                  outline: 'none',
+                  cursor: 'pointer',
+                }}
+                title={t('chat.voiceLangLabel', 'Speech Language')}
+                aria-label={t('chat.voiceLangLabel', 'Voice recognition language')}
+              >
+                {SUPPORTED_LANGUAGES.map((lang) => (
+                  <option key={lang.code} value={lang.code}>
+                    {lang.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div style={{ display: 'flex', alignItems: 'center', gap: '4px', borderInlineStart: '1px solid var(--border-default, #E9DED6)', paddingInlineStart: '8px' }}>
+              <span style={{ fontSize: '0.7rem', color: 'var(--text-secondary, #796D69)', fontWeight: 600 }}>
+                {t('chat.aiChatLangLabel', 'AI Reply Language')}:
+              </span>
+              <select
+                id="composer-ai-lang-select"
+                data-testid="composer-ai-lang-select"
+                value={chatLanguagePref}
+                onChange={(e) => setChatLanguagePref(e.target.value)}
+                style={{
+                  fontSize: '0.74rem',
+                  border: 'none',
+                  background: 'transparent',
+                  color: 'var(--royal-plum, #54152D)',
+                  fontWeight: 600,
+                  outline: 'none',
+                  cursor: 'pointer',
+                }}
+                aria-label={t('chat.aiChatLangLabel', 'AI Reply Language')}
+              >
+                {AI_CHAT_LANGUAGES.map((opt) => (
+                  <option key={opt.code} value={opt.code}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            </div>
           </div>
           <span className="hide-on-mobile" style={{ color: 'var(--text-muted, #A39994)', fontSize: '0.72rem' }}>
-            Yatra AI provides pilgrimage guidance · Verify train &amp; darshan bookings
+            Yatra AI · maavaishnodevi.org
           </span>
         </div>
       </div>

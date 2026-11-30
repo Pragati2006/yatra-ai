@@ -2,6 +2,7 @@ import React, { useState, useEffect, useMemo } from 'react';
 import { Mountain, MapPin, Check, ArrowRight, X, Lightbulb, Search, AlertCircle, Clock, SkipForward, ClipboardList, ArrowLeft } from 'lucide-react';
 import SightseeingCard from './SightseeingCard';
 import { getSightseeing } from '../services/api';
+import { useLanguage } from '../i18n/LanguageContext';
 
 const CATEGORY_TABS = [
   { id: 'All', label: 'All Destinations' },
@@ -34,6 +35,7 @@ export default function SightseeingBrowser({
   onExplorePlace = null,
   onPlanYatra = null,
 }) {
+  const { t } = useLanguage();
   const [internalPlaces, setInternalPlaces] = useState([]);
   const [internalLoading, setInternalLoading] = useState(() => !places || places.length === 0);
   const [searchQuery, setSearchQuery] = useState('');
@@ -140,7 +142,7 @@ export default function SightseeingBrowser({
             color: 'var(--burgundy)',
             marginBottom: '6px',
           }}>
-            <Mountain size={14} /> Jammu &amp; Kashmir Destination Catalogue
+            <Mountain size={14} /> {t('tourism.title', 'Jammu & Kashmir Destination Catalogue')}
           </div>
           <h2 style={{
             fontFamily: 'var(--font-serif)',

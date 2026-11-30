@@ -20,6 +20,7 @@ import {
   saveBooking,
   setAuthToken,
 } from '../services/api';
+import { useLanguage } from '../i18n/LanguageContext';
 
 const STEPS = [
   { id: 1, label: '1. Preferences' },
@@ -44,6 +45,13 @@ export default function YatraBooking({
   currentUser: propUser = null,
   onRequireAuth: propOnRequireAuth = null,
 }) {
+  const { t } = useLanguage();
+  const translatedSteps = [
+    { id: 1, label: t('booking.stepSearch', '1. Preferences') },
+    { id: 2, label: t('booking.stepOptions', '2. Recommended Yatra') },
+    { id: 3, label: t('booking.stepReview', '3. Booking Review & RPA') },
+    { id: 4, label: t('booking.stepConfirm', '4. Confirmation') },
+  ];
   const [currentUser, setCurrentUser] = useState(null);
   const [showAuthModal, setShowAuthModal] = useState(false);
 
@@ -811,7 +819,7 @@ export default function YatraBooking({
               color: 'var(--burgundy)',
               marginBottom: '1rem',
             }}>
-              <Compass size={16} /> Shri Mata Vaishno Devi Yatra Planning
+              <Compass size={16} /> {t('booking.title', 'Shri Mata Vaishno Devi Yatra Planning')}
             </div>
             <h1 style={{
               fontFamily: 'var(--font-serif)',
@@ -821,7 +829,7 @@ export default function YatraBooking({
               marginBottom: '0.75rem',
               lineHeight: 1.25,
             }}>
-              Choose How You Wish to Plan Your Yatra
+              {t('booking.title', 'Choose How You Wish to Plan Your Yatra')}
             </h1>
             <p style={{
               fontSize: '1rem',
@@ -830,7 +838,7 @@ export default function YatraBooking({
               margin: '0 auto',
               lineHeight: 1.6,
             }}>
-              Personalize your sacred pilgrimage with our intelligent planning system. Choose between a structured, guided form or an interactive conversational AI companion. Both methods synchronize with the same verified transport, darshan slots, Katra stays, and realistic itinerary engine.
+              {t('booking.subtitle', 'Personalize your sacred pilgrimage with our intelligent planning system. Choose between a structured, guided form or an interactive conversational AI companion. Both methods synchronize with the same verified transport, darshan slots, Katra stays, and realistic itinerary engine.')}
             </p>
           </div>
 
@@ -1213,7 +1221,7 @@ export default function YatraBooking({
 
             return (
               <div className="stepper-container" data-testid="main-4-step-stepper">
-                {STEPS.map((step) => {
+                {translatedSteps.map((step) => {
                   let isCompleted = false;
                   if (step.id === 1) {
                     isCompleted = (availableOptions.length > 0 && normStep > 1) || normStep > 1;
@@ -1256,7 +1264,7 @@ export default function YatraBooking({
                         </div>
                         <span>{step.label}</span>
                       </div>
-                      {step.id < STEPS.length && <div className="step-divider" />}
+                      {step.id < translatedSteps.length && <div className="step-divider" />}
                     </React.Fragment>
                   );
                 })}

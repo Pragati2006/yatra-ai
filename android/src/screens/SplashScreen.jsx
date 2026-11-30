@@ -11,9 +11,11 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { colors } from '../theme/colors';
 import { spacing } from '../theme/spacing';
 import YatraLogo from '../components/YatraLogo';
+import { useLanguage } from '../i18n/LanguageContext';
 
 export default function SplashScreen({ navigation }) {
   const insets = useSafeAreaInsets();
+  const { t, textAlign } = useLanguage();
 
   return (
     <View style={styles.container}>
@@ -35,15 +37,15 @@ export default function SplashScreen({ navigation }) {
           </View>
           <Text style={styles.appName}>Yatra AI</Text>
           <Text style={styles.appTagline}>
-            Unified Pilgrimage & Tourism Assistant
+            {t('splash.tagline', 'Unified Pilgrimage & Tourism Assistant')}
           </Text>
           <View style={styles.editionPill}>
             <Text style={styles.shrineName}>
               MAA VAISHNO DEVI YATRA EDITION
             </Text>
           </View>
-          <Text style={styles.introText}>
-            Your intelligent companion for a smoother pilgrimage journey.
+          <Text style={[styles.introText, { textAlign }]}>
+            {t('splash.subtitle', 'Your intelligent companion for a smoother pilgrimage journey.')}
           </Text>
         </View>
 
@@ -56,7 +58,7 @@ export default function SplashScreen({ navigation }) {
             accessibilityRole="button"
             accessibilityLabel="Begin Your Journey"
           >
-            <Text style={styles.primaryBtnText}>Begin Your Journey</Text>
+            <Text style={styles.primaryBtnText}>{t('splash.startBtn', 'Begin Your Journey')}</Text>
           </TouchableOpacity>
 
           <TouchableOpacity
@@ -66,14 +68,14 @@ export default function SplashScreen({ navigation }) {
             accessibilityRole="button"
             accessibilityLabel="Sign In or Devotee Login"
           >
-            <Text style={styles.secondaryBtnText}>Sign In / Devotee Login</Text>
+            <Text style={styles.secondaryBtnText}>{t('common.signInRegister', 'Sign In / Devotee Login')}</Text>
           </TouchableOpacity>
         </View>
 
         {/* Subtle Official Disclaimer */}
         <View style={styles.disclaimerContainer}>
           <Text style={styles.disclaimerText}>
-            Dedicated to devotees of Shri Mata Vaishno Devi. Official parchi bookings must be confirmed via maavaishnodevi.org.
+            {t('settings.aboutDisclaimer', 'Dedicated to devotees of Shri Mata Vaishno Devi. Official parchi bookings must be confirmed via maavaishnodevi.org.')}
           </Text>
         </View>
       </ScrollView>

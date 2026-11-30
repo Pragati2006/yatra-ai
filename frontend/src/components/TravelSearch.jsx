@@ -19,6 +19,7 @@ import {
   Sparkles,
 } from 'lucide-react';
 import InteractiveDatePicker from './common/InteractiveDatePicker';
+import { useLanguage } from '../i18n/LanguageContext';
 
 const POPULAR_HUBS = [
   'Delhi', 'Jammu', 'Mumbai', 'Ahmedabad', 'Amritsar', 
@@ -28,6 +29,7 @@ const POPULAR_HUBS = [
 ];
 
 export default function TravelSearch({ onSearch, loading = false, initialValues = {} }) {
+  const { t } = useLanguage();
   const todayISO = (() => {
     const d = new Date();
     const y = d.getFullYear();
@@ -362,10 +364,10 @@ export default function TravelSearch({ onSearch, loading = false, initialValues 
         <div>
           <div style={{ fontFamily: 'var(--font-serif)', fontWeight: 800, fontSize: '1.15rem', color: 'var(--burgundy)', display: 'flex', alignItems: 'center', gap: '8px' }}>
             <Compass size={20} color="var(--burgundy)" />
-            Plan Your Sacred Yatra
+            {t('booking.title', 'Plan Your Sacred Yatra')}
           </div>
           <div style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>
-            Search verified trains, flights, buses, and shrine darshan slots to Katra
+            {t('booking.subtitle', 'Search verified trains, flights, buses, and shrine darshan slots to Katra')}
           </div>
         </div>
         <span className="pill pill-gold">
@@ -383,7 +385,7 @@ export default function TravelSearch({ onSearch, loading = false, initialValues 
           {/* Origin */}
           <div>
             <label htmlFor="travel-origin" style={{ display: 'flex', alignItems: 'center', gap: '5px', fontSize: '0.78rem', fontWeight: 700, color: 'var(--burgundy)', marginBottom: '4px' }}>
-              <MapPin size={14} /> Departure City
+              <MapPin size={14} /> {t('booking.originLabel', 'Departure City')}
               {prefilledFields.has('origin') && (
                 <span className="pill pill-gold" style={{ fontSize: '0.62rem', padding: '1px 5px' }}>
                   ✨ From Chat
@@ -410,7 +412,7 @@ export default function TravelSearch({ onSearch, loading = false, initialValues 
           <div style={{ position: 'relative' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '4px' }}>
               <label htmlFor="travel-start-date" style={{ display: 'flex', alignItems: 'center', gap: '5px', fontSize: '0.78rem', fontWeight: 700, color: 'var(--burgundy)', margin: 0 }}>
-                <Calendar size={14} /> Yatra Start Date
+                <Calendar size={14} /> {t('booking.departureDate', 'Yatra Start Date')}
                 {prefilledFields.has('startDate') || prefilledFields.has('travel_dates') ? (
                   <span className="pill pill-gold" style={{ fontSize: '0.62rem', padding: '1px 5px' }}>
                     ✨ From Chat
@@ -1083,9 +1085,9 @@ export default function TravelSearch({ onSearch, loading = false, initialValues 
             className="btn btn-primary"
             style={{ padding: '0.75rem 2rem', fontSize: '0.92rem', display: 'inline-flex', alignItems: 'center', gap: '8px' }}
           >
-            {loading ? 'Searching Verified Options...' : (
+            {loading ? t('common.loading', 'Searching Verified Options...') : (
               <>
-                Search Yatra Options <ArrowRight size={16} />
+                {t('booking.searchOptions', 'Search Yatra Options')} <ArrowRight size={16} />
               </>
             )}
           </button>

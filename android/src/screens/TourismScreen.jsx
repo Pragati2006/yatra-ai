@@ -16,6 +16,7 @@ import Header from '../components/Header';
 import TourismCard from '../components/TourismCard';
 import { fetchTourismSpots, getCachedTourismSpots } from '../services/api';
 import { VERIFIED_DESTINATION_GALLERIES } from '../utils/destinationImages';
+import { useLanguage } from '../i18n/LanguageContext';
 
 const DETAILED_INFO = {
   'Holy Cave Bhawan (Mata Vaishno Devi)': {
@@ -153,6 +154,7 @@ export default function TourismScreen({ navigation }) {
     loadSpots({ forceRefresh: true });
   };
 
+  const { t, textAlign } = useLanguage();
   const filteredSpots = spots.filter((item) => {
     const matchesCat = filterCat === 'All' || item.category === filterCat;
     const matchesSearch =
@@ -165,7 +167,7 @@ export default function TourismScreen({ navigation }) {
   return (
     <View style={styles.container}>
       <Header
-        title="Holy Pilgrimage Sites"
+        title={t('tourism.title', 'Holy Pilgrimage Sites')}
         subtitle="Mata Vaishno Devi Circuit"
         showBack={true}
         onBackPress={() => navigation.navigate('Assistant')}
@@ -173,8 +175,8 @@ export default function TourismScreen({ navigation }) {
 
       <View style={styles.searchSection}>
         <TextInput
-          style={styles.searchInput}
-          placeholder="Search holy spots, caves, temples..."
+          style={[styles.searchInput, { textAlign }]}
+          placeholder={t('tourism.searchPlaceholder', 'Search holy spots, caves, temples...')}
           placeholderTextColor={colors.textLight}
           value={searchQuery}
           onChangeText={setSearchQuery}

@@ -4,6 +4,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { colors } from '../theme/colors';
 import YatraLogo from './YatraLogo';
 import { ClockIcon, SettingsIcon, MenuIcon, UserIcon } from './Icons';
+import { useLanguage } from '../i18n/LanguageContext';
 
 export default function Header({
   title = 'YATRA AI',
@@ -21,6 +22,7 @@ export default function Header({
   showLegacyActions = false,
 }) {
   const insets = useSafeAreaInsets();
+  const { rowDirection, textAlign, t } = useLanguage();
   const handleSettings = onOpenSettings || onSettingsPress;
   const statusBarHeight = StatusBar.currentHeight || 28;
   const safeTop = insets.top > 0 ? insets.top : statusBarHeight;
@@ -33,7 +35,7 @@ export default function Header({
         backgroundColor="transparent"
         translucent={true}
       />
-      <View style={styles.topRow}>
+      <View style={[styles.topRow, { flexDirection: rowDirection }]}>
         {/* Left Action: Back button OR Hamburger Menu button */}
         {showBack && onBackPress ? (
           <TouchableOpacity
@@ -57,14 +59,14 @@ export default function Header({
           </TouchableOpacity>
         ) : null}
 
-        <View style={styles.brandRow}>
+        <View style={[styles.brandRow, { flexDirection: rowDirection }]}>
           <YatraLogo size={32} />
           <View style={styles.titleContainer}>
-            <View style={styles.titleRow}>
-              <Text style={styles.title} numberOfLines={1}>{title}</Text>
+            <View style={[styles.titleRow, { flexDirection: rowDirection }]}>
+              <Text style={[styles.title, { textAlign }]} numberOfLines={1}>{title}</Text>
               <View style={[styles.statusDot, { backgroundColor: isConnected ? colors.success || '#3E876C' : colors.danger || '#C75A60' }]} />
             </View>
-            <Text style={styles.subtitle} numberOfLines={1}>{subtitle}</Text>
+            <Text style={[styles.subtitle, { textAlign }]} numberOfLines={1}>{subtitle}</Text>
           </View>
         </View>
 

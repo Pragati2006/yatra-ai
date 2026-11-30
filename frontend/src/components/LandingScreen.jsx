@@ -1,12 +1,12 @@
 import React from 'react';
 import YatraLogo from './common/YatraLogo';
+import { useLanguage } from '../i18n/LanguageContext';
 
 /**
  * Clean, simplified Landing Screen for Web matching the Android SplashScreen.
- * Minimal, uncluttered, balanced alignment, Cinzel serif typography,
- * burgundy & warm ivory brand palette.
  */
 export default function LandingScreen({ onStartJourney, onSignIn }) {
+  const { t } = useLanguage();
   return (
     <div
       data-testid="landing-screen"
@@ -76,7 +76,7 @@ export default function LandingScreen({ onStartJourney, onSignIn }) {
           marginBottom: '0.85rem',
         }}
       >
-        MAA VAISHNO DEVI YATRA EDITION
+        {t('welcome.badge', 'MAA VAISHNO DEVI YATRA EDITION')}
       </div>
 
       {/* Introductory Text */}
@@ -89,7 +89,7 @@ export default function LandingScreen({ onStartJourney, onSignIn }) {
           marginBottom: '1.25rem',
         }}
       >
-        Your intelligent companion for a smoother pilgrimage journey.
+        {t('welcome.subtitle', 'Your intelligent companion for a smoother pilgrimage journey.')}
       </p>
 
       {/* Action Buttons */}
@@ -117,7 +117,7 @@ export default function LandingScreen({ onStartJourney, onSignIn }) {
             cursor: 'pointer',
           }}
         >
-          Begin Your Journey
+          {t('welcome.title', 'Begin Your Journey')}
         </button>
 
         <button

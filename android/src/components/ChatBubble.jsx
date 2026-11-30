@@ -6,6 +6,8 @@ import MarkdownView from './MarkdownView';
 import ItineraryPreviewCard from './ItineraryPreviewCard';
 import YatraLogo from './YatraLogo';
 import { VolumeIcon, SquareIcon, TicketIcon, CloseIcon } from './Icons';
+import { useLanguage } from '../i18n/LanguageContext';
+import { detectTextTtsLocale } from '../i18n/translations';
 import {
   buildAndroidImageSource,
   getImageRequestHeaders,
@@ -15,6 +17,7 @@ import {
 } from '../utils/destinationImages';
 
 function ChatBubble({ message, onNavigateToBooking, onActionPress, onViewFullItinerary }) {
+  const { t, rowDirection } = useLanguage();
   const isUser = message.role === 'user';
   const [isSpeaking, setIsSpeaking] = useState(false);
   const [activePhoto, setActivePhoto] = useState(null);
@@ -54,9 +57,13 @@ function ChatBubble({ message, onNavigateToBooking, onActionPress, onViewFullIti
         cleanText.length > 800
           ? cleanText.slice(0, 800) + '... To view the complete pilgrimage itinerary, please review the cards below.'
           : cleanText;
+      const ttsLocale = detectTextTtsLocale(
+        safeTtsText,
+        message.tts_locale || message.response_language
+      );
       setIsSpeaking(true);
       Speech.speak(safeTtsText, {
-        language: 'en-IN',
+        language: ttsLocale,
         rate: 0.95,
         onDone: () => setIsSpeaking(false),
         onError: () => setIsSpeaking(false),
@@ -84,18 +91,18 @@ function ChatBubble({ message, onNavigateToBooking, onActionPress, onViewFullIti
 
       <View style={[styles.bubble, isUser ? styles.userBubble : styles.assistantBubble]}>
         {!isUser && (
-          <View style={styles.assistantHeader}>
+          <View style={[styles.assistantHeader, { flexDirection: rowDirection }]}>
             <Text style={styles.assistantLabel}>Yatra AI</Text>
             <TouchableOpacity onPress={toggleSpeech} style={styles.ttsButton} activeOpacity={0.7}>
               {isSpeaking ? (
                 <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
                   <SquareIcon size={12} color={colors.royalPlum} />
-                  <Text style={styles.ttsText}>Stop</Text>
+                  <Text style={styles.ttsText}>{t('chat.stop', 'Stop')}</Text>
                 </View>
               ) : (
                 <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
                   <VolumeIcon size={13} color={colors.royalPlum} />
-                  <Text style={styles.ttsText}>Listen</Text>
+                  <Text style={styles.ttsText}>{t('chat.listen', 'Listen')}</Text>
                 </View>
               )}
             </TouchableOpacity>

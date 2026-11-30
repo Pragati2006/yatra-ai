@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { Train, Bus, Plane, ArrowLeft, Search, RefreshCw, Clock, MapPin, ShieldCheck, ExternalLink } from 'lucide-react';
 import { searchYatra } from '../services/api';
+import { useLanguage } from '../i18n/LanguageContext';
 
 const HelicopterIcon = ({ size = 18, color = 'currentColor' }) => (
   <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke={color} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
@@ -144,6 +145,7 @@ const getDataTierBadge = (tier) => {
  * Full visual parity with Android TransportScreen.
  */
 export default function TransportView({ onReturnToAssistant, onBookTransport }) {
+  const { isRTL, t } = useLanguage();
   const [transports, setTransports] = useState(CURATED_TRANSPORTS);
   const [selectedCat, setSelectedCat] = useState('All');
   const [searchQuery, setSearchQuery] = useState('');
@@ -243,8 +245,8 @@ export default function TransportView({ onReturnToAssistant, onBookTransport }) 
             transition: 'all 0.15s ease',
           }}
         >
-          <ArrowLeft size={14} />
-          <span>Return to Yatra AI Companion</span>
+          <ArrowLeft size={14} style={{ transform: isRTL ? 'rotate(180deg)' : 'none' }} />
+          <span>{t('common.backToAssistant', 'Return to Yatra AI Companion')}</span>
         </button>
         <button
           type="button"
@@ -262,7 +264,7 @@ export default function TransportView({ onReturnToAssistant, onBookTransport }) 
           }}
         >
           <RefreshCw size={13} className={loading ? 'animate-spin' : ''} />
-          <span>Refresh</span>
+          <span>{t('common.refresh', 'Refresh')}</span>
         </button>
       </div>
 
@@ -281,10 +283,10 @@ export default function TransportView({ onReturnToAssistant, onBookTransport }) 
           }}
         >
           <Train size={24} color="var(--royal-plum, #54152D)" />
-          <span>Pilgrimage Transport &amp; Schedules</span>
+          <span>{t('transport.title', 'Pilgrimage Transport & Schedules')}</span>
         </h1>
         <p style={{ fontSize: '0.88rem', color: 'var(--text-secondary, #796D69)' }}>
-          Curated Indian Railways timetables, verified government and private bus fleets, flights, and Shrine Board helicopter options.
+          {t('transport.subtitle', 'Curated Indian Railways timetables, verified government and private bus fleets, flights, and Shrine Board helicopter options.')}
         </p>
       </div>
 

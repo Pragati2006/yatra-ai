@@ -317,6 +317,7 @@ export const streamChat = async (messageData, { onStart, onToken, onDone, onErro
         last_tourism_place: messageData.last_tourism_place || null,
         last_itinerary_context: messageData.last_itinerary_context || null,
         pending_options: messageData.pending_options || null,
+        conversation_language: messageData.conversation_language || null,
       };
 
   if (isApiMisconfigured) {
@@ -398,6 +399,7 @@ export const sendChat = async (messageData) => {
         last_tourism_place: messageData.last_tourism_place || null,
         last_itinerary_context: messageData.last_itinerary_context || null,
         pending_options: messageData.pending_options || null,
+        conversation_language: messageData.conversation_language || null,
       };
 
   const response = await client.post('/api/chat', payload);

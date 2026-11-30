@@ -21,6 +21,8 @@ import {
   AlertCircleIcon,
   CheckIcon,
 } from './Icons';
+import { useLanguage } from '../i18n/LanguageContext';
+import { AI_CHAT_LANGUAGES } from '../i18n/translations';
 
 const DEFAULT_PROMPTS = [
   'Delhi to Katra transport',
@@ -32,22 +34,39 @@ const DEFAULT_PROMPTS = [
 
 const SUPPORTED_LANGUAGES = [
   { code: 'en-IN', label: 'English (IN)' },
-  { code: 'hi-IN', label: 'Hindi (हिंदी)' },
-  { code: 'pa-IN', label: 'Punjabi (ਪੰਜਾਬੀ)' },
-  { code: 'ur-IN', label: 'Urdu (اردو)' },
+  { code: 'hi-IN', label: 'हिन्दी (hi-IN)' },
+  { code: 'ur-IN', label: 'اردو (ur-IN)' },
+  { code: 'pa-IN', label: 'ਪੰਜਾਬੀ (pa-IN)' },
 ];
 
 export default function MessageComposer({ onSend, isLoading, disabled, suggestions = [] }) {
   const insets = useSafeAreaInsets();
+  const {
+    voiceLanguage,
+    setVoiceLanguage,
+    chatLanguagePref,
+    setChatLanguagePref,
+    shortLang,
+    textAlign,
+    rowDirection,
+    t,
+  } = useLanguage();
   const [isKeyboardVisible, setIsKeyboardVisible] = useState(false);
   const [text, setText] = useState('');
   const [micState, setMicState] = useState('idle'); // 'idle' | 'listening' | 'processing' | 'completed' | 'error'
   const [micStatus, setMicStatus] = useState('');
-  const [selectedLang, setSelectedLang] = useState('en-IN');
   const [showLangMenu, setShowLangMenu] = useState(false);
   const [isFocused, setIsFocused] = useState(false);
   const inputRef = useRef(null);
   const recognitionRef = useRef(null);
+  const micStateRef = useRef('idle');
+  const selectedLang = voiceLanguage || 'en-IN';
+  const setSelectedLang = setVoiceLanguage;
+
+  const setMicStateSynced = (next) => {
+    micStateRef.current = next;
+    setMicState(next);
+  };
 
   const isBusy = isLoading || disabled;
   const chipList = suggestions && suggestions.length > 0 ? suggestions : DEFAULT_PROMPTS;
@@ -97,7 +116,7 @@ export default function MessageComposer({ onSend, isLoading, disabled, suggestio
   };
 
   const stopListening = () => {
-    setMicState('idle');
+    setMicStateSynced('idle');
     if (recognitionRef.current) {
       try {
         recognitionRef.current.stop();
@@ -121,10 +140,10 @@ export default function MessageComposer({ onSend, isLoading, disabled, suggestio
     if (Platform.OS === 'web') {
       const SR = typeof window !== 'undefined' && (window.SpeechRecognition || window.webkitSpeechRecognition);
       if (!SR) {
-        setMicState('error');
-        setMicStatus('Speech recognition is not supported in this browser.');
+        setMicStateSynced('error');
+        setMicStatus(t('chat.micUnsupported', 'Speech recognition is not supported in this browser.'));
         setTimeout(() => {
-          setMicState('idle');
+          setMicStateSynced('idle');
           setMicStatus('');
         }, 4000);
         return;
@@ -137,9 +156,9 @@ export default function MessageComposer({ onSend, isLoading, disabled, suggestio
         recognitionRef.current = recognition;
 
         recognition.onstart = () => {
-          setMicState('listening');
+          setMicStateSynced('listening');
           const langObj = SUPPORTED_LANGUAGES.find((l) => l.code === selectedLang);
-          setMicStatus(`Listening in ${langObj?.label || 'English'}... Speak now.`);
+          setMicStatus(t('chat.listeningIn', `Listening in ${langObj?.label || 'English'}... Speak now.`, { lang: langObj?.label || 'English' }));
         };
 
         recognition.onresult = (event) => {
@@ -157,36 +176,36 @@ export default function MessageComposer({ onSend, isLoading, disabled, suggestio
             setText((prev) => (prev ? `${prev.trim()} ${speech}` : speech));
           }
           if (final) {
-            setMicState('completed');
+            setMicStateSynced('completed');
             setMicStatus(`Transcribed: "${final.trim()}"`);
             setTimeout(() => {
-              setMicState('idle');
+              setMicStateSynced('idle');
               setMicStatus('');
             }, 3500);
           }
         };
 
         recognition.onerror = (e) => {
-          setMicState('error');
+          setMicStateSynced('error');
           setMicStatus(`Recognition notice: ${e.error}`);
           setTimeout(() => {
-            setMicState('idle');
+            setMicStateSynced('idle');
             setMicStatus('');
           }, 4000);
         };
 
         recognition.onend = () => {
-          if (micState === 'listening') {
-            setMicState('idle');
+          if (micStateRef.current === 'listening') {
+            setMicStateSynced('idle');
           }
         };
 
         recognition.start();
       } catch (err) {
-        setMicState('error');
+        setMicStateSynced('error');
         setMicStatus('Could not access microphone.');
         setTimeout(() => {
-          setMicState('idle');
+          setMicStateSynced('idle');
           setMicStatus('');
         }, 4000);
       }
@@ -195,14 +214,20 @@ export default function MessageComposer({ onSend, isLoading, disabled, suggestio
 
     // 2. Native Android / iOS Platform (Expo Go Runtime)
     // Clear platform distinction: system keyboard voice typing is standard in Expo Go
+    const langObj = SUPPORTED_LANGUAGES.find((l) => l.code === selectedLang);
+    const activeLangLabel = langObj?.label || 'English (IN)';
     inputRef.current?.focus();
-    setMicStatus('Tap the microphone on your keyboard to speak in Hindi, English, Punjabi, or Urdu.');
+    setMicStatus(t('chat.androidVoicePromptBody', 'Tap the microphone on your keyboard to speak in Hindi, English, Punjabi, or Urdu.', { lang: activeLangLabel }));
     setTimeout(() => setMicStatus(''), 6000);
 
     Alert.alert(
-      'Devotee Voice Input',
-      'In Expo Go, voice typing is powered by your Android system keyboard (Gboard / Samsung Voice Typing):\n\n1. Your keyboard is now open.\n2. Tap the microphone icon on your keyboard spacebar or top toolbar.\n3. Speak in Hindi, English, Punjabi, or Urdu.\n4. Your words will appear instantly in the chat input.\n\n(Review and edit your text before sending).',
-      [{ text: 'Got it', onPress: () => inputRef.current?.focus() }]
+      t('chat.androidVoicePromptTitle', 'Devotee Voice Input', { lang: activeLangLabel }),
+      t(
+        'chat.androidVoicePromptBody',
+        `Android Keyboard Voice Input\n\nTap the Microphone icon on your Android keyboard (Gboard / Samsung Voice Typing) to speak directly in ${activeLangLabel}. Review your text and tap Send.`,
+        { lang: activeLangLabel }
+      ),
+      [{ text: t('chat.androidVoiceKeyboardBtn', 'Open Keyboard & Speak'), onPress: () => inputRef.current?.focus() }]
     );
   };
 
@@ -271,7 +296,7 @@ export default function MessageComposer({ onSend, isLoading, disabled, suggestio
       {/* Language Selector Bar */}
       {showLangMenu && (
         <View style={styles.langBar}>
-          <Text style={styles.langBarLabel}>Voice Language:</Text>
+          <Text style={[styles.langBarLabel, { textAlign }]}>{t('chat.voiceLangLabel', 'Voice Language:')}</Text>
           <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.langList}>
             {SUPPORTED_LANGUAGES.map((lang) => (
               <TouchableOpacity
@@ -288,6 +313,20 @@ export default function MessageComposer({ onSend, isLoading, disabled, suggestio
               </TouchableOpacity>
             ))}
           </ScrollView>
+          <Text style={[styles.langBarLabel, { marginTop: 6, textAlign }]}>{t('chat.aiChatLangLabel', 'AI Reply Language:')}</Text>
+          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.langList}>
+            {AI_CHAT_LANGUAGES.map((lang) => (
+              <TouchableOpacity
+                key={`chat-pref-${lang.code}`}
+                style={[styles.langChip, chatLanguagePref === lang.code && styles.langChipActive]}
+                onPress={() => setChatLanguagePref(lang.code)}
+              >
+                <Text style={[styles.langChipText, chatLanguagePref === lang.code && styles.langChipTextActive]}>
+                  {lang.nativeLabel}
+                </Text>
+              </TouchableOpacity>
+            ))}
+          </ScrollView>
         </View>
       )}
 
@@ -295,6 +334,7 @@ export default function MessageComposer({ onSend, isLoading, disabled, suggestio
       <View
         style={[
           styles.inputRow,
+          { flexDirection: rowDirection },
           isFocused && styles.inputRowFocused,
           micState === 'listening' && styles.inputRowListening,
         ]}
@@ -307,15 +347,25 @@ export default function MessageComposer({ onSend, isLoading, disabled, suggestio
           accessibilityLabel="Select voice language"
         >
           <GlobeIcon size={12} color={colors.royalPlum} strokeWidth={2} />
-          <Text style={styles.langPillText}>{activeLang.label.slice(0, 2).toUpperCase()}</Text>
+          <Text style={styles.langPillText}>{activeLang.code.slice(0, 2).toUpperCase()}</Text>
         </TouchableOpacity>
 
         {/* High-Contrast Visible Input */}
         <TextInput
           ref={inputRef}
-          style={styles.input}
+          style={[
+            styles.input,
+            {
+              textAlign:
+                /[\u0600-\u06FF]/.test(text) || shortLang === 'ur' || selectedLang === 'ur-IN'
+                  ? 'right'
+                  : 'left',
+            },
+          ]}
           placeholder={
-            micState === 'listening' ? 'Listening... Speak now' : "Ask Yatra AI (e.g. 'How to reach Bhawan?')"
+            micState === 'listening'
+              ? t('chat.listeningIn', 'Listening... Speak now', { lang: activeLang.label })
+              : t('chat.placeholder', "Ask Yatra AI (e.g. 'How to reach Bhawan?')")
           }
           placeholderTextColor={colors.textMuted}
           value={text}

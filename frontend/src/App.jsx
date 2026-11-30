@@ -4,6 +4,7 @@ import ChatHeader from './components/chat/ChatHeader';
 import HistoryDrawer from './components/chat/HistoryDrawer';
 import AIChat from './components/AIChat';
 import LandingScreen from './components/LandingScreen';
+import { useLanguage } from './i18n/LanguageContext';
 
 // Route-level and screen-level code-splitting for high-performance initial loading
 const YatraBooking = lazy(() => import('./pages/YatraBooking'));
@@ -105,6 +106,7 @@ export function normalizeBookingHandoffPayload(itinData) {
 }
 
 export default function App() {
+  const { dir, t } = useLanguage();
   // Conversational Assistant is the primary default experience
   const [activeTab, setActiveTab] = useState('assistant'); // 'assistant' | 'booking' | 'sightseeing'
   const [bookingParams, setBookingParams] = useState(null);
@@ -253,6 +255,7 @@ export default function App() {
 
   return (
     <div
+      dir={dir}
       style={{
         height: '100dvh',
         display: 'flex',
@@ -538,11 +541,11 @@ export default function App() {
                 className="btn btn-secondary"
                 style={{ fontSize: '0.82rem', padding: '0.45rem 1rem' }}
               >
-                <span>←</span>
-                <span>Return to Yatra AI Companion</span>
+                <span>{dir === 'rtl' ? '→' : '←'}</span>
+                <span>{t('common.backToAssistant', 'Return to Yatra AI Companion')}</span>
               </button>
             </div>
-            <Suspense fallback={<ViewLoadingFallback label="Loading Booking Experience..." />}>
+            <Suspense fallback={<ViewLoadingFallback label={t('common.loading', 'Loading Booking Experience...')} />}>
               <YatraBooking
                 initialSearchParams={bookingParams}
                 currentUser={currentUser}
@@ -573,11 +576,11 @@ export default function App() {
                 className="btn btn-secondary"
                 style={{ fontSize: '0.82rem', padding: '0.45rem 1rem' }}
               >
-                <span>←</span>
-                <span>Return to Yatra AI Companion</span>
+                <span>{dir === 'rtl' ? '→' : '←'}</span>
+                <span>{t('common.backToAssistant', 'Return to Yatra AI Companion')}</span>
               </button>
             </div>
-            <Suspense fallback={<ViewLoadingFallback label="Loading Sightseeing Catalog..." />}>
+            <Suspense fallback={<ViewLoadingFallback label={t('common.loading', 'Loading Sightseeing Catalog...')} />}>
               <SightseeingBrowser
                 isStandalone={true}
                 onExplorePlace={handleExplorePlaceQuery}
@@ -598,7 +601,7 @@ export default function App() {
         {/* 3b. Dedicated Weather View */}
         {activeTab === 'weather' && (
           <div style={{ flex: 1, overflowY: 'auto' }}>
-            <Suspense fallback={<ViewLoadingFallback label="Loading Elevation Forecasts..." />}>
+            <Suspense fallback={<ViewLoadingFallback label={t('common.loading', 'Loading Elevation Forecasts...')} />}>
               <WeatherView
                 onReturnToAssistant={() => setActiveTab('assistant')}
               />
@@ -609,7 +612,7 @@ export default function App() {
         {/* 3c. Dedicated Accommodation & Bhawans View */}
         {activeTab === 'accommodation' && (
           <div style={{ flex: 1, overflowY: 'auto' }}>
-            <Suspense fallback={<ViewLoadingFallback label="Loading Shrine Accommodations..." />}>
+            <Suspense fallback={<ViewLoadingFallback label={t('common.loading', 'Loading Shrine Accommodations...')} />}>
               <AccommodationView
                 onReturnToAssistant={() => setActiveTab('assistant')}
                 onBookAccommodation={(hotel) => {
@@ -626,7 +629,7 @@ export default function App() {
         {/* 3d. Dedicated Transport & Schedules View */}
         {activeTab === 'transport' && (
           <div style={{ flex: 1, overflowY: 'auto' }}>
-            <Suspense fallback={<ViewLoadingFallback label="Loading Transport Schedules..." />}>
+            <Suspense fallback={<ViewLoadingFallback label={t('common.loading', 'Loading Transport Schedules...')} />}>
               <TransportView
                 onReturnToAssistant={() => setActiveTab('assistant')}
                 onBookTransport={(tr) => {
@@ -643,7 +646,7 @@ export default function App() {
         {/* 3e. Dedicated Itineraries, Partial Editing & Collaboration View */}
         {activeTab === 'itineraries' && (
           <div style={{ flex: 1, overflowY: 'auto' }}>
-            <Suspense fallback={<ViewLoadingFallback label="Loading Saved Itineraries..." />}>
+            <Suspense fallback={<ViewLoadingFallback label={t('common.loading', 'Loading Saved Itineraries...')} />}>
               <ItinerariesView
                 user={currentUser}
                 onOpenAuthModal={() => setShowAuthModal(true)}
@@ -668,7 +671,7 @@ export default function App() {
         {/* 4. Dedicated Settings & Account Management View */}
         {activeTab === 'settings' && (
           <div style={{ flex: 1, overflowY: 'auto' }}>
-            <Suspense fallback={<ViewLoadingFallback label="Loading Settings..." />}>
+            <Suspense fallback={<ViewLoadingFallback label={t('common.loading', 'Loading Settings...')} />}>
               <SettingsView
                 user={currentUser}
                 onOpenAuthModal={() => setShowAuthModal(true)}

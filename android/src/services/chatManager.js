@@ -203,7 +203,7 @@ class ChatManager {
    * Sends a prompt to the backend AI assistant.
    * Runs in the background and continues persisting even if the user navigates away.
    */
-  async sendMessage(text) {
+  async sendMessage(text, conversationLanguage = null) {
     if (!text || !text.trim()) return;
     const cleanText = text.trim();
     const currentSession = this.activeSessionId;
@@ -220,7 +220,7 @@ class ChatManager {
     this.notify();
 
     try {
-      const response = await sendChatMessage(cleanText, currentSession);
+      const response = await sendChatMessage(cleanText, currentSession, conversationLanguage);
 
       // Verify that this manager is still on the same session
       if (this.activeSessionId === currentSession && response && response.response) {
@@ -303,6 +303,9 @@ class ChatManager {
           request: compactRequest,
           destination_images: destImages,
           matched_destination: destMeta,
+          detected_language: response.detected_language || null,
+          response_language: response.response_language || null,
+          tts_locale: response.tts_locale || null,
           timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
           bookingHandoff: hasBooking
             ? {

@@ -1,6 +1,8 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { User, RefreshCw, Volume2, Square, ChevronDown, ChevronUp, Building2 } from 'lucide-react';
 import MarkdownContent from './MarkdownContent';
+import { useLanguage } from '../../i18n/LanguageContext';
+import { detectTextTtsLocale } from '../../i18n/translations';
 import PersonalizedPlanCard from './cards/PersonalizedPlanCard';
 import BookingHandoffCard from './cards/BookingHandoffCard';
 import SightseeingAdvisoryCard from './cards/SightseeingAdvisoryCard';
@@ -32,28 +34,60 @@ export default function MessageItem({
   onRequestSaveAuth,
   latestMessageRef,
 }) {
+  const { t } = useLanguage();
   const [showAllHotels, setShowAllHotels] = useState(false);
+  const [isSpeaking, setIsSpeaking] = useState(false);
   const isUser = message.role === 'user';
   const hasContent = Boolean(message.content && message.content.trim().length > 0);
   const hasRecommendation = Boolean(message.recommendation);
   const hasInfeasible = Boolean(message.infeasible_places && message.infeasible_places.length > 0);
   const isBookingHandoff = message.action === 'NAVIGATE_TO_BOOKING' || message.status === 'NAVIGATE_TO_BOOKING';
 
-  // Text-To-Speech for assistant
+  useEffect(() => {
+    return () => {
+      if (isSpeaking && typeof window !== 'undefined' && window.speechSynthesis) {
+        window.speechSynthesis.cancel();
+      }
+    };
+  }, [isSpeaking]);
+
+  // Multilingual Text-To-Speech for assistant
   const speakText = (text) => {
-    if (!window.speechSynthesis) return;
+    if (typeof window === 'undefined' || !window.speechSynthesis) return;
     window.speechSynthesis.cancel();
-    const clean = text.replace(/<[^>]+>/g, ' ').replace(/[*#_`]/g, '');
+    const clean = text.replace(/<[^>]+>/g, ' ').replace(/[*#_`]/g, '').trim();
+    if (!clean) return;
+    const ttsLocale = detectTextTtsLocale(clean, message.tts_locale || message.response_language);
     const utter = new SpeechSynthesisUtterance(clean);
+    utter.lang = ttsLocale;
     utter.rate = 0.95;
+
+    try {
+      const voices = window.speechSynthesis.getVoices ? window.speechSynthesis.getVoices() : [];
+      const exact = voices.find((v) => v.lang && v.lang.toLowerCase() === ttsLocale.toLowerCase());
+      const prefix = voices.find((v) => v.lang && v.lang.toLowerCase().startsWith(ttsLocale.slice(0, 2).toLowerCase()));
+      if (exact || prefix) {
+        utter.voice = exact || prefix;
+      }
+    } catch {
+      // use browser default voice with utter.lang set
+    }
+
+    utter.onstart = () => setIsSpeaking(true);
+    utter.onend = () => setIsSpeaking(false);
+    utter.onerror = () => setIsSpeaking(false);
+    setIsSpeaking(true);
     window.speechSynthesis.speak(utter);
   };
 
   const stopSpeaking = () => {
-    if (window.speechSynthesis) {
+    if (typeof window !== 'undefined' && window.speechSynthesis) {
       window.speechSynthesis.cancel();
     }
+    setIsSpeaking(false);
   };
+
+  const msgIsUrduRtl = /[\u0600-\u06FF\uFB50-\uFDFF\uFE70-\uFEFF]/.test(message.content || '');
 
   return (
     <div
@@ -144,7 +178,7 @@ export default function MessageItem({
 
           {/* 1. Markdown Narrative Text */}
           {hasContent && (
-            <div data-testid="chat-message-text" style={{ fontSize: '0.96rem', lineHeight: 1.6 }}>
+            <div data-testid="chat-message-text" dir={msgIsUrduRtl ? 'rtl' : undefined} style={{ fontSize: '0.96rem', lineHeight: 1.6, textAlign: msgIsUrduRtl ? 'right' : undefined }}>
               <MarkdownContent content={message.content} />
             </div>
           )}
@@ -464,7 +498,7 @@ export default function MessageItem({
                 }}
               >
                 <RefreshCw size={12} />
-                <span>Retry Message</span>
+                <span>{t('chat.retryMessage', 'Retry Message')}</span>
               </button>
             </div>
           )}
@@ -473,9 +507,10 @@ export default function MessageItem({
 
       {/* TTS Audio Controls for Assistant */}
       {!isUser && hasContent && (
-        <div style={{ display: 'flex', gap: '8px', marginTop: '4px', paddingLeft: '42px' }}>
+        <div style={{ display: 'flex', gap: '8px', marginTop: '4px', paddingInlineStart: '42px' }}>
           <button
             type="button"
+            data-testid="chat-tts-listen-btn"
             onClick={() => speakText(message.content)}
             style={{
               background: 'none',
@@ -490,16 +525,17 @@ export default function MessageItem({
             }}
           >
             <Volume2 size={13} />
-            <span>Listen</span>
+            <span>{t('chat.listen', 'Listen')}</span>
           </button>
           <button
             type="button"
+            data-testid="chat-tts-stop-btn"
             onClick={stopSpeaking}
             style={{
               background: 'none',
               border: 'none',
               fontSize: '0.72rem',
-              color: 'var(--text-muted, #A39994)',
+              color: isSpeaking ? 'var(--royal-plum, #54152D)' : 'var(--text-muted, #A39994)',
               cursor: 'pointer',
               display: 'flex',
               alignItems: 'center',
@@ -507,7 +543,7 @@ export default function MessageItem({
             }}
           >
             <Square size={11} fill="currentColor" />
-            <span>Stop</span>
+            <span>{t('chat.stop', 'Stop')}</span>
           </button>
         </div>
       )}

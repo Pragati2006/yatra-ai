@@ -1,4 +1,4 @@
-@import url('https://fonts.googleapis.com/css2?family=Cinzel:wght@600;700;800;900&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=Playfair+Display:ital,wght@0,700;1,700&display=swap');
+@import url('https://fonts.googleapis.com/css2?family=Cinzel:wght@600;700;800;900&family=Noto+Sans+Arabic:wght@400;600;700&family=Noto+Sans+Devanagari:wght@400;500;600;700&family=Noto+Sans+Gurmukhi:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=Playfair+Display:ital,wght@0,700;1,700&display=swap');
 
 :root {
   /* OFFICIAL PHASE 8.6 ROYAL PLUM & CHAMPAGNE TAUPE DESIGN TOKENS */
@@ -54,8 +54,17 @@
   --radius-md: 14px;
   --radius-lg: 20px;
   --radius-full: 9999px;
-  --font-serif: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
-  --font-sans: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+  --font-serif: 'Plus Jakarta Sans', 'Noto Sans Devanagari', 'Noto Sans Arabic', 'Noto Sans Gurmukhi', system-ui, -apple-system, sans-serif;
+  --font-sans: 'Plus Jakarta Sans', 'Noto Sans Devanagari', 'Noto Sans Arabic', 'Noto Sans Gurmukhi', system-ui, -apple-system, sans-serif;
+}
+
+.ltr-keep {
+  direction: ltr;
+  unicode-bidi: isolate;
+}
+
+[dir="rtl"] body {
+  text-align: right;
 }
 
 * {

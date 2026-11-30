@@ -172,6 +172,7 @@ class ChatRequest(BaseModel):
     last_tourism_place: str | None = None
     last_itinerary_context: dict | None = None
     pending_options: list | None = None
+    conversation_language: str | None = None
 
 
 @app.get("/")
@@ -384,6 +385,7 @@ def chat(request: ChatRequest, response: Response = None, http_request: Request 
             last_itinerary_context=request.last_itinerary_context,
             pending_options=request.pending_options,
             user_id=calling_user_id,
+            conversation_language=request.conversation_language,
         )
     except HTTPException:
         raise
@@ -454,6 +456,7 @@ def chat_stream(request: ChatRequest, http_request: Request = None):
                 last_itinerary_context=request.last_itinerary_context,
                 pending_options=request.pending_options,
                 user_id=calling_user_id,
+                conversation_language=request.conversation_language,
             )
             for event in stream_gen:
                 yield f"data: {json.dumps(event, ensure_ascii=False)}\n\n"

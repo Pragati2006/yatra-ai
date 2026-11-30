@@ -16,6 +16,7 @@ import TransportCard from '../components/TransportCard';
 import BookingDatePicker from '../components/BookingDatePicker';
 import { TrainIcon, HelicopterIcon, BusIcon, PlaneIcon, InfoIcon } from '../components/Icons';
 import { fetchTransportOptions, getCachedTransportOptions } from '../services/api';
+import { useLanguage } from '../i18n/LanguageContext';
 import {
   CURATED_FLIGHTS,
   FLIGHT_ORIGIN_PRESETS,
@@ -318,10 +319,11 @@ export default function TransportScreen({ navigation }) {
       ? [...nonFlightTransports, ...filteredFlights]
       : nonFlightTransports.filter((item) => item.mode === selectedMode);
 
+  const { t, textAlign } = useLanguage();
   return (
     <View style={styles.container}>
       <Header
-        title="Transport Guidance"
+        title={t('transport.title', 'Transport Guidance')}
         subtitle="Schedules, Fares & Routes"
         showBack={true}
         onBackPress={() => navigation.navigate('Assistant')}

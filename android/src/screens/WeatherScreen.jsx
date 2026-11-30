@@ -14,6 +14,7 @@ import Header from '../components/Header';
 import WeatherCard from '../components/WeatherCard';
 import { MountainIcon } from '../components/Icons';
 import { fetchWeather, getCachedWeather } from '../services/api';
+import { useLanguage } from '../i18n/LanguageContext';
 
 const ELEVATION_ZONES = [
   {
@@ -80,6 +81,7 @@ const mergeZoneWeather = (zone, live) => {
 };
 
 export default function WeatherScreen({ navigation }) {
+  const { t, textAlign } = useLanguage();
   const [weatherData, setWeatherData] = useState(() =>
     ELEVATION_ZONES.map((zone) => mergeZoneWeather(zone, getCachedWeather(zone.location)))
   );
@@ -117,7 +119,7 @@ export default function WeatherScreen({ navigation }) {
   return (
     <View style={styles.container}>
       <Header
-        title="Microclimate & Weather"
+        title={t('weather.title', 'Microclimate & Weather')}
         subtitle="Elevation-Aware Pilgrim Advisory"
         showBack={true}
         onBackPress={() => navigation.navigate('Assistant')}

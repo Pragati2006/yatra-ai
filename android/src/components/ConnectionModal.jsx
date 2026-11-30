@@ -24,8 +24,10 @@ import {
   isPrivateNetworkHost,
   APPROVED_TUNNEL_HOST_PATTERN,
 } from '../utils/urlValidator';
+import { useLanguage } from '../i18n/LanguageContext';
 
 export default function ConnectionModal({ visible, onClose, onConnected }) {
+  const { t, textAlign } = useLanguage();
   const [url, setUrl] = useState('');
   const [currentUrl, setCurrentUrl] = useState('');
   const [testing, setTesting] = useState(false);
@@ -136,14 +138,14 @@ export default function ConnectionModal({ visible, onClose, onConnected }) {
         <View style={styles.container}>
           <ScrollView showsVerticalScrollIndicator={false}>
             <View style={styles.header}>
-              <Text style={styles.title}>Backend Connection</Text>
+              <Text style={[styles.title, { textAlign }]}>{t('connection.title', 'Backend Connection')}</Text>
               <TouchableOpacity onPress={onClose} style={styles.closeBtn} accessibilityLabel="Close">
                 <CloseIcon size={16} color={colors.textSecondary} />
               </TouchableOpacity>
             </View>
 
-            <Text style={styles.subtitle}>
-              Configure your FastAPI backend. Supports local Wi-Fi IP (e.g. 192.168.x.x:8000), Android Emulator (10.0.2.2:8000), or Cloudflare Quick Tunnel.
+            <Text style={[styles.subtitle, { textAlign }]}>
+              {t('connection.subtitle', 'Configure your FastAPI backend. Supports local Wi-Fi IP (e.g. 192.168.x.x:8000), Android Emulator (10.0.2.2:8000), or Cloudflare Quick Tunnel.')}
             </Text>
 
             <View style={styles.currentBox}>
@@ -233,7 +235,7 @@ export default function ConnectionModal({ visible, onClose, onConnected }) {
               ) : (
                 <View style={{ flexDirection: 'row', alignItems: 'center' }}>
                   <RefreshIcon size={14} color={colors.primary} />
-                  <Text style={[styles.testBtnText, { marginLeft: 6 }]}>Test Connection</Text>
+                  <Text style={[styles.testBtnText, { marginLeft: 6 }]}>{t('connection.testBtn', 'Test Connection')}</Text>
                 </View>
               )}
             </TouchableOpacity>

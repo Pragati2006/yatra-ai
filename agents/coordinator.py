@@ -784,6 +784,7 @@ def route_message(
     session_id=None,
     llm=None,
     user_id=None,
+    conversation_language=None,
 ):
     """Top-level dispatcher and entry point for the persistent conversational trip orchestrator.
     Routes to agents.orchestrator.orchestrate_conversational_turn while maintaining backward
@@ -802,6 +803,7 @@ def route_message(
         base_url=base_url,
         llm=llm,
         user_id=user_id,
+        conversation_language=conversation_language,
     )
 
 
@@ -817,6 +819,7 @@ def route_message_stream(
     session_id=None,
     llm=None,
     user_id=None,
+    conversation_language=None,
 ):
     """Streaming generator wrapper routing to central_agent.process_conversational_turn_stream."""
     import agents.central_agent as central_agent
@@ -832,6 +835,7 @@ def route_message_stream(
         base_url=base_url,
         llm=llm,
         user_id=user_id,
+        conversation_language=conversation_language,
     )
 
 

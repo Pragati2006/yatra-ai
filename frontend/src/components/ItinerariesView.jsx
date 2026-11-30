@@ -38,6 +38,7 @@ import {
   revokeItineraryInvite,
   acceptItineraryInvite,
 } from '../services/api';
+import { useLanguage } from '../i18n/LanguageContext';
 
 const PLACE_SUGGESTIONS = [
   'Ardhkuwari Cave',
@@ -99,6 +100,7 @@ export default function ItinerariesView({
   pendingInviteToken = null,
   onInviteHandled = null,
 }) {
+  const { isRTL, t } = useLanguage();
   const [items, setItems] = useState([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
@@ -581,7 +583,7 @@ export default function ItinerariesView({
                 }}
               >
                 <Edit3 size={14} />
-                <span>{isEditing ? 'Close Editor' : 'Smart Edit'}</span>
+                <span>{isEditing ? t('common.close', 'Close Editor') : t('itineraries.smartEditor', 'Smart Edit')}</span>
               </button>
             )}
             {canEdit && selectedDetail.can_undo && (
@@ -604,7 +606,7 @@ export default function ItinerariesView({
                 }}
               >
                 <RotateCcw size={14} />
-                <span>Undo</span>
+                <span>{t('common.undo', 'Undo')}</span>
               </button>
             )}
             {isOwner && (
@@ -626,7 +628,7 @@ export default function ItinerariesView({
                 }}
               >
                 <Share2 size={14} />
-                <span>Share</span>
+                <span>{t('common.share', 'Share')}</span>
               </button>
             )}
             {onProceedToBooking && (
@@ -1235,10 +1237,10 @@ export default function ItinerariesView({
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '12px', marginBottom: '1rem' }}>
         <div>
           <h1 style={{ margin: 0, fontFamily: 'var(--font-serif, Cinzel, serif)', fontSize: '1.5rem', color: '#54152D', display: 'flex', alignItems: 'center', gap: '8px' }}>
-            <Map size={22} /> <span>My Itineraries</span>
+            <Map size={22} /> <span>{t('itineraries.title', 'My Itineraries')}</span>
           </h1>
           <p style={{ margin: '4px 0 0', fontSize: '0.86rem', color: '#796D69' }}>
-            Manage your saved pilgrimage schedules, edit individual days, and collaborate securely with travel companions.
+            {t('itineraries.subtitle', 'Manage your saved pilgrimage schedules, edit individual days, and collaborate securely with travel companions.')}
           </p>
         </div>
 
@@ -1251,7 +1253,7 @@ export default function ItinerariesView({
                 onClick={loadList}
                 style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', padding: '0.5rem 0.9rem', borderRadius: '10px', border: '1px solid #E9DED6', background: '#FFFCF9', color: '#54152D', fontWeight: 700, cursor: 'pointer' }}
               >
-                <RefreshCw size={14} /> Refresh
+                <RefreshCw size={14} /> {t('common.refresh', 'Refresh')}
               </button>
               <button
                 type="button"
@@ -1259,7 +1261,7 @@ export default function ItinerariesView({
                 onClick={() => setShowCreateModal(true)}
                 style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', padding: '0.5rem 1rem', borderRadius: '10px', border: 'none', background: '#54152D', color: '#FFFFFF', fontWeight: 800, cursor: 'pointer' }}
               >
-                <Plus size={15} /> Create Itinerary
+                <Plus size={15} /> {t('itineraries.createNew', 'Create Itinerary')}
               </button>
             </>
           )}
@@ -1281,16 +1283,16 @@ export default function ItinerariesView({
       {!user ? (
         <div data-testid="itineraries-signin-prompt" style={{ background: '#FFFCF9', border: '1.5px solid #E9DED6', borderRadius: '16px', padding: '2rem', textAlign: 'center' }}>
           <Map size={34} color="#54152D" style={{ marginBottom: '8px' }} />
-          <h3 style={{ margin: '0 0 6px', color: '#54152D' }}>Sign in to save, edit &amp; share your Itineraries</h3>
+          <h3 style={{ margin: '0 0 6px', color: '#54152D' }}>{t('itineraries.emptyGuestTitle', 'Sign in to save, edit & share your Itineraries')}</h3>
           <p style={{ margin: '0 0 1rem', fontSize: '0.88rem', color: '#796D69' }}>
-            Guest planning remains open anytime, while signing in syncs saved trips and lets you accept group collaboration invites.
+            {t('itineraries.emptyGuestDesc', 'Guest planning remains open anytime, while signing in syncs saved trips and lets you accept group collaboration invites.')}
           </p>
           <button
             type="button"
             onClick={onOpenAuthModal}
             style={{ background: '#54152D', color: '#FFF', border: 'none', borderRadius: '10px', padding: '0.6rem 1.3rem', fontWeight: 800, cursor: 'pointer' }}
           >
-            Sign In with Email OTP
+            {t('common.signInRegister', 'Sign In with Email OTP')}
           </button>
         </div>
       ) : (
@@ -1326,7 +1328,7 @@ export default function ItinerariesView({
                     cursor: 'pointer',
                   }}
                 >
-                  {f === 'ALL' ? 'All Trips' : f === 'OWNER' ? 'Owned' : 'Shared with Me'}
+                  {f === 'ALL' ? t('tourism.allRegions', 'All Trips') : f === 'OWNER' ? t('itineraries.myPlans', 'Owned') : t('itineraries.sharedWithMe', 'Shared with Me')}
                 </button>
               ))}
             </div>
@@ -1353,14 +1355,14 @@ export default function ItinerariesView({
 
           {loading ? (
             <div data-testid="itineraries-loading" style={{ textAlign: 'center', padding: '2.5rem', color: '#796D69', fontWeight: 600 }}>
-              Loading saved itineraries...
+              {t('common.loading', 'Loading saved itineraries...')}
             </div>
           ) : filteredItems.length === 0 ? (
             <div data-testid="itineraries-empty-state" style={{ background: '#FFFCF9', border: '1.5px dashed #D9C3B4', borderRadius: '16px', padding: '2.25rem', textAlign: 'center' }}>
               <CalendarDays size={32} color="#54152D" style={{ marginBottom: '8px' }} />
-              <h3 style={{ margin: '0 0 6px', color: '#54152D' }}>No saved itineraries yet</h3>
+              <h3 style={{ margin: '0 0 6px', color: '#54152D' }}>{t('itineraries.emptySignedIn', 'No saved itineraries yet')}</h3>
               <p style={{ margin: '0 0 1rem', fontSize: '0.86rem', color: '#796D69' }}>
-                Create a structured trip here or ask the Yatra AI Assistant to plan your pilgrimage.
+                {t('itineraries.subtitle', 'Create a structured trip here or ask the Yatra AI Assistant to plan your pilgrimage.')}
               </p>
               <div style={{ display: 'flex', gap: '10px', justifyContent: 'center', flexWrap: 'wrap' }}>
                 <button
@@ -1369,7 +1371,7 @@ export default function ItinerariesView({
                   onClick={() => setShowCreateModal(true)}
                   style={{ background: '#54152D', color: '#FFF', border: 'none', borderRadius: '10px', padding: '0.55rem 1.15rem', fontWeight: 800, cursor: 'pointer' }}
                 >
-                  Create Itinerary
+                  {t('itineraries.createNew', 'Create Itinerary')}
                 </button>
                 {onReturnToAssistant && (
                   <button
@@ -1377,7 +1379,7 @@ export default function ItinerariesView({
                     onClick={onReturnToAssistant}
                     style={{ background: '#F2EAE4', color: '#54152D', border: '1px solid #E9DED6', borderRadius: '10px', padding: '0.55rem 1.15rem', fontWeight: 700, cursor: 'pointer' }}
                   >
-                    Ask AI Assistant
+                    {t('common.backToAssistant', 'Ask AI Assistant')}
                   </button>
                 )}
               </div>

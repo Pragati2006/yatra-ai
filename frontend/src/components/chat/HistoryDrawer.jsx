@@ -18,6 +18,7 @@ import {
   LogOut,
 } from 'lucide-react';
 import YatraLogo from '../common/YatraLogo';
+import { useLanguage } from '../../i18n/LanguageContext';
 import {
   getSavedConversations,
   deleteSavedConversation,
@@ -48,6 +49,7 @@ export default function HistoryDrawer({
   onLogout = null,
   activeSessionId = null,
 }) {
+  const { isRTL, shortLang, t } = useLanguage();
   const [conversations, setConversations] = useState([]);
   const [searchQuery, setSearchQuery] = useState('');
   const [loading, setLoading] = useState(false);
@@ -137,13 +139,13 @@ export default function HistoryDrawer({
   };
 
   const services = [
-    { key: 'assistant', label: 'Assistant', icon: MessageSquare, description: 'AI Pilgrimage Companion' },
-    { key: 'itineraries', label: 'Itineraries', icon: Map, description: 'Saved Plans, Editing & Sharing' },
-    { key: 'booking', label: 'Booking / Parchi', icon: Ticket, description: 'Yatra Pass & Guided Wizard' },
-    { key: 'accommodation', label: 'Accommodation / Bhawans', icon: Building2, description: 'Shrine Board Bhawans & Stays' },
-    { key: 'transport', label: 'Transport / Schedules', icon: Train, description: 'Trains, Buses, Flights & Helicopters' },
-    { key: 'sightseeing', label: 'Sightseeing / Destinations', icon: MapPin, description: 'Holy Sites & Regional Shrines' },
-    { key: 'weather', label: 'Weather Guidance', icon: CloudSun, description: 'Multi-Elevation Trek Advisories' },
+    { key: 'assistant', label: t('nav.assistant', 'Assistant'), icon: MessageSquare, description: t('nav.assistantDesc', 'AI Pilgrimage Companion') },
+    { key: 'itineraries', label: t('nav.itineraries', 'Itineraries'), icon: Map, description: t('nav.itinerariesDesc', 'Saved Plans, Editing & Sharing') },
+    { key: 'booking', label: t('nav.booking', 'Booking / Parchi'), icon: Ticket, description: t('nav.bookingDesc', 'Yatra Pass & Guided Wizard') },
+    { key: 'accommodation', label: t('nav.accommodation', 'Accommodation / Bhawans'), icon: Building2, description: t('nav.accommodationDesc', 'Shrine Board Bhawans & Stays') },
+    { key: 'transport', label: t('nav.transport', 'Transport / Schedules'), icon: Train, description: t('nav.transportDesc', 'Trains, Buses, Flights & Helicopters') },
+    { key: 'sightseeing', label: t('nav.sightseeing', 'Sightseeing / Destinations'), icon: MapPin, description: t('nav.sightseeingDesc', 'Holy Sites & Regional Shrines') },
+    { key: 'weather', label: t('nav.weather', 'Weather Guidance'), icon: CloudSun, description: t('nav.weatherDesc', 'Multi-Elevation Trek Advisories') },
   ];
 
   return (
@@ -154,6 +156,7 @@ export default function HistoryDrawer({
         inset: 0,
         zIndex: 200,
         display: 'flex',
+        justifyContent: 'flex-start',
         background: 'rgba(61, 16, 34, 0.45)',
         backdropFilter: 'blur(3px)',
         transition: 'opacity 0.25s ease',
@@ -166,10 +169,10 @@ export default function HistoryDrawer({
           width: 'min(340px, 86vw)',
           height: '100%',
           background: 'var(--surface-white, #FFFCF9)',
-          borderRight: '1px solid var(--border-default, #E9DED6)',
+          borderInlineEnd: '1px solid var(--border-default, #E9DED6)',
           display: 'flex',
           flexDirection: 'column',
-          boxShadow: '4px 0 24px rgba(84, 21, 45, 0.12)',
+          boxShadow: isRTL ? '-4px 0 24px rgba(84, 21, 45, 0.12)' : '4px 0 24px rgba(84, 21, 45, 0.12)',
         }}
         onClick={(e) => e.stopPropagation()}
       >
@@ -248,7 +251,7 @@ export default function HistoryDrawer({
                 textTransform: 'uppercase',
               }}
             >
-              CHAT &amp; SAVED JOURNEYS
+              {t('nav.recentConsultations', 'CHAT & SAVED JOURNEYS')}
             </div>
 
             {/* New Chat Button */}
@@ -277,7 +280,7 @@ export default function HistoryDrawer({
               }}
             >
               <Plus size={16} strokeWidth={2.5} />
-              <span>New Chat</span>
+              <span>{t('common.newChat', 'New Chat')}</span>
             </button>
 
             {/* Search Conversations Input */}
@@ -296,6 +299,7 @@ export default function HistoryDrawer({
               <input
                 type="text"
                 placeholder="Search conversations..."
+                {...(shortLang !== 'en' ? { placeholder: t('common.search', 'Search conversations...') } : {})}
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 style={{
@@ -337,7 +341,7 @@ export default function HistoryDrawer({
 
             {!loading && !errorMsg && conversations.length === 0 && (
               <div style={{ padding: '1rem 0.5rem', textAlign: 'center', color: 'var(--text-secondary, #796D69)', fontSize: '0.76rem' }}>
-                {searchQuery ? 'No matching conversations' : 'No previous consultations yet'}
+                {searchQuery ? t('nav.noSavedHistory', 'No matching conversations') : t('nav.noSavedHistory', 'No previous consultations yet')}
               </div>
             )}
 
@@ -436,7 +440,7 @@ export default function HistoryDrawer({
                 marginBottom: '4px',
               }}
             >
-              YATRA SERVICES &amp; EXPLORE
+              {t('nav.yatraServices', 'YATRA SERVICES & EXPLORE')}
             </div>
 
             {services.map((svc) => {
@@ -536,7 +540,7 @@ export default function HistoryDrawer({
             onMouseLeave={(e) => (e.currentTarget.style.background = 'transparent')}
           >
             <Settings size={15} color="var(--royal-plum, #54152D)" strokeWidth={2} />
-            <span>Settings / Server</span>
+            <span>{t('nav.settings', 'Settings / Server')}</span>
           </button>
 
           {/* Profile / Sign In */}
@@ -593,7 +597,7 @@ export default function HistoryDrawer({
               onMouseLeave={(e) => (e.currentTarget.style.background = 'transparent')}
             >
               <User size={15} color="var(--royal-plum, #54152D)" strokeWidth={2} />
-              <span>Devotee Sign In (Guest Mode)</span>
+              <span>{t('common.signInRegister', 'Devotee Sign In (Guest Mode)')}</span>
             </button>
           )}
         </div>

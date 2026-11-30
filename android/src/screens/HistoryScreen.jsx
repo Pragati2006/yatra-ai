@@ -16,9 +16,11 @@ import Header from '../components/Header';
 import { MessageSquareIcon, ClockIcon, PlusIcon } from '../components/Icons';
 import { fetchChatHistory } from '../services/api';
 import { getLocalChatMessages, getLocalGuestConversations } from '../utils/storage';
+import { useLanguage } from '../i18n/LanguageContext';
 
 export default function HistoryScreen({ navigation }) {
   const insets = useSafeAreaInsets();
+  const { t, textAlign } = useLanguage();
   const [history, setHistory] = useState([]);
   const [loading, setLoading] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
@@ -160,7 +162,7 @@ export default function HistoryScreen({ navigation }) {
   return (
     <View style={styles.container}>
       <Header
-        title="Yatra History"
+        title={t('history.title', 'Yatra History')}
         subtitle="Saved Consultations"
         showBack={true}
         onBackPress={() => navigation.goBack()}
@@ -169,19 +171,19 @@ export default function HistoryScreen({ navigation }) {
       <View style={styles.actionBanner}>
         <TouchableOpacity style={styles.newChatBtn} onPress={handleStartNewChat}>
           <PlusIcon size={14} color={colors.surface} />
-          <Text style={[styles.newChatBtnText, { marginLeft: 6 }]}>Start Fresh Yatra Consultation</Text>
+          <Text style={[styles.newChatBtnText, { marginLeft: 6 }]}>{t('common.newChat', 'Start Fresh Yatra Consultation')}</Text>
         </TouchableOpacity>
       </View>
 
       {loading && !refreshing ? (
         <View style={styles.centerContainer}>
           <ActivityIndicator size="large" color={colors.primary} />
-          <Text style={styles.loadingText}>Retrieving pilgrimage records...</Text>
+          <Text style={styles.loadingText}>{t('common.loading', 'Retrieving pilgrimage records...')}</Text>
         </View>
       ) : history.length === 0 ? (
         <View style={styles.centerContainer}>
           <ClockIcon size={44} color={colors.textMuted} />
-          <Text style={[styles.emptyTitle, { marginTop: 12 }]}>No Previous Conversations</Text>
+          <Text style={[styles.emptyTitle, { marginTop: 12, textAlign }]}>{t('history.empty', 'No Previous Conversations')}</Text>
           <Text style={styles.emptySubtitle}>
             Your conversations with Yatra AI will appear here for future reference.
           </Text>

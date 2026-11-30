@@ -53,6 +53,7 @@ import {
   normalizeAirportOrCity,
   toBookingTransportOption,
 } from '../utils/flightCatalog';
+import { useLanguage } from '../i18n/LanguageContext';
 
 export const DATA_TIERS = {
   LIVE: 'Live Availability',
@@ -328,6 +329,7 @@ export const ACCOMMODATION_CATALOGUE = [
 export const POPULAR_ORIGINS = ['Delhi', 'Jammu', 'Amritsar', 'Srinagar', 'Mumbai', 'Ahmedabad', 'Pune', 'Chandigarh'];
 
 export default function BookingScreen({ route, navigation }) {
+  const { t } = useLanguage();
   // Navigation tabs: 'wizard' (Plan & Book) | 'my-bookings' (Saved Bookings)
   const [activeView, setActiveView] = useState('wizard');
 
@@ -1018,7 +1020,7 @@ export default function BookingScreen({ route, navigation }) {
   return (
     <View style={styles.container}>
       <Header
-        title="Guided Yatra Booking"
+        title={t('booking.title', 'Guided Yatra Booking')}
         subtitle="Pilgrimage Intake & Reservation Pass"
         showBack={true}
         onBackPress={() => navigation.navigate('Assistant')}

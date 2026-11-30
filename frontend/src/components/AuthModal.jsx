@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { ShieldCheck, X, AlertCircle, CheckCircle2, ArrowRight } from 'lucide-react';
 import { requestOtp, verifyOtp } from '../services/api';
+import { useLanguage } from '../i18n/LanguageContext';
 
 export default function AuthModal({
   isOpen,
@@ -10,6 +11,7 @@ export default function AuthModal({
   currentChatMessages,
   onSaveGuestWork,
 }) {
+  const { t } = useLanguage();
   const [step, setStep] = useState('email'); // 'email' | 'otp' | 'success'
   const [email, setEmail] = useState('');
   const [otpCode, setOtpCode] = useState('');
@@ -174,10 +176,10 @@ export default function AuthModal({
             <ShieldCheck size={24} color="#E5D2AD" />
             <div>
               <div style={{ fontFamily: 'var(--font-serif, serif)', fontWeight: 700, fontSize: '1.15rem' }}>
-                {step === 'success' ? 'Welcome, Pilgrim!' : 'Sign In / Save Your Trips'}
+                {step === 'success' ? t('auth.verifiedBadge', 'Welcome, Pilgrim!') : t('auth.title', 'Sign In / Save Your Trips')}
               </div>
               <div style={{ fontSize: '0.75rem', color: '#E5D2AD' }}>
-                Passwordless Email Authentication
+                {t('auth.subtitle', 'Passwordless Email Authentication')}
               </div>
             </div>
           </div>
@@ -215,15 +217,16 @@ export default function AuthModal({
                   htmlFor="authEmailInput"
                   style={{ display: 'block', fontWeight: 600, fontSize: '0.84rem', color: '#58111A', marginBottom: '6px' }}
                 >
-                  Email Address
+                  {t('auth.emailLabel', 'Email Address')}
                 </label>
                 <input
                   id="authEmailInput"
                   data-testid="auth-email-input"
                   type="email"
+                  dir="ltr"
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
-                  placeholder="pilgrim@example.com"
+                  placeholder={t('auth.emailPlaceholder', 'pilgrim@example.com')}
                   required
                   autoFocus
                   style={{
@@ -266,16 +269,16 @@ export default function AuthModal({
                   gap: '8px',
                 }}
               >
-                {loading ? 'Sending Code...' : (
+                {loading ? t('auth.sendingOtp', 'Sending Code...') : (
                   <>
-                    <span>Send Verification Code</span>
+                    <span>{t('auth.sendOtp', 'Send Verification Code')}</span>
                     <ArrowRight size={14} />
                   </>
                 )}
               </button>
 
               <div style={{ marginTop: '1.25rem', padding: '0.75rem', background: '#FFFDF9', borderRadius: '10px', border: '1px dashed #E5D2AD', fontSize: '0.78rem', color: '#7D6A5D', lineHeight: 1.4 }}>
-                <strong>Default Guest Mode:</strong> Sign-in is 100% optional. You can explore yatra information, generate itineraries, and check availability as a guest at any time without creating an account.
+                <strong>{t('common.guestMode', 'Default Guest Mode')}:</strong> {t('settings.guestNote', 'Sign-in is 100% optional. You can explore yatra information, generate itineraries, and check availability as a guest at any time without creating an account.')}
               </div>
             </form>
           )}
@@ -299,7 +302,7 @@ export default function AuthModal({
                   htmlFor="authOtpInput"
                   style={{ display: 'block', fontWeight: 600, fontSize: '0.84rem', color: '#58111A', marginBottom: '6px' }}
                 >
-                  6-Digit Verification Code
+                  {t('auth.otpLabel', '6-Digit Verification Code')}
                 </label>
                 <input
                   id="authOtpInput"
@@ -366,7 +369,7 @@ export default function AuthModal({
                   marginBottom: '0.75rem',
                 }}
               >
-                {loading ? 'Verifying...' : 'Verify Code & Sign In'}
+                {loading ? t('auth.verifying', 'Verifying...') : t('auth.verifyOtp', 'Verify Code & Sign In')}
               </button>
 
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '0.82rem' }}>
@@ -375,7 +378,7 @@ export default function AuthModal({
                   onClick={() => { setStep('email'); setErrorMsg(''); }}
                   style={{ background: 'transparent', border: 'none', color: '#58111A', cursor: 'pointer', textDecoration: 'underline' }}
                 >
-                  Change email
+                  {t('auth.changeEmail', 'Change email')}
                 </button>
                 <button
                   type="button"
@@ -389,7 +392,7 @@ export default function AuthModal({
                     fontWeight: 600,
                   }}
                 >
-                  {cooldown > 0 ? `Resend code in ${cooldown}s` : 'Resend Code'}
+                  {cooldown > 0 ? t('auth.resendIn', { seconds: cooldown }) : t('auth.resendOtp', 'Resend Code')}
                 </button>
               </div>
             </form>

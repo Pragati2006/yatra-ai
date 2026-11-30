@@ -292,6 +292,9 @@ export const sendChat = async (messageData) => {
         last_tourism_place: messageData.last_tourism_place || null,
         last_itinerary_context: messageData.last_itinerary_context || null,
         pending_options: messageData.pending_options || null,
+        ...(messageData.conversation_language && messageData.conversation_language !== 'auto'
+          ? { conversation_language: messageData.conversation_language }
+          : {}),
       };
 
   return request('/api/chat', {
@@ -301,8 +304,12 @@ export const sendChat = async (messageData) => {
   });
 };
 
-export const sendChatMessage = async (text, sessionId = null) => {
-  const res = await sendChat({ message: text, session_id: sessionId });
+export const sendChatMessage = async (text, sessionId = null, conversationLanguage = null) => {
+  const res = await sendChat({
+    message: text,
+    session_id: sessionId,
+    conversation_language: conversationLanguage,
+  });
   if (!res) {
     return {
       response: 'Jai Mata Di',
@@ -321,6 +328,9 @@ export const sendChatMessage = async (text, sessionId = null) => {
     recommendation: res.recommendation,
     destination_images: res.destination_images || null,
     matched_destination: res.matched_destination || null,
+    detected_language: res.detected_language || null,
+    response_language: res.response_language || null,
+    tts_locale: res.tts_locale || null,
   };
 };
 

@@ -14,6 +14,7 @@ import { spacing } from '../theme/spacing';
 import Header from '../components/Header';
 import HotelCard from '../components/HotelCard';
 import { fetchAccommodations, getCachedAccommodations } from '../services/api';
+import { useLanguage } from '../i18n/LanguageContext';
 
 const CURATED_ACCOMMODATIONS = [
   {
@@ -81,6 +82,7 @@ const CURATED_ACCOMMODATIONS = [
 const CATEGORIES = ['All', 'Shrine Board', 'Budget', 'Luxury / Star'];
 
 export default function AccommodationScreen({ navigation }) {
+  const { t, textAlign } = useLanguage();
   const [accommodations, setAccommodations] = useState(
     () => getCachedAccommodations() || CURATED_ACCOMMODATIONS
   );
@@ -120,7 +122,7 @@ export default function AccommodationScreen({ navigation }) {
   return (
     <View style={styles.container}>
       <Header
-        title="Pilgrim Accommodation"
+        title={t('accommodation.title', 'Pilgrim Accommodation')}
         subtitle="Bhawans, Ashrams & Hotels"
         showBack={true}
         onBackPress={() => navigation.navigate('Assistant')}

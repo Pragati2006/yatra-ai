@@ -13,6 +13,7 @@ import {
   fetchBookingPdf,
 } from '../services/api';
 import { downloadPilgrimPassPDF } from '../utils/pdfGenerator';
+import { useLanguage } from '../i18n/LanguageContext';
 
 export default function SavedTripsModal({
   isOpen,
@@ -21,6 +22,7 @@ export default function SavedTripsModal({
   onLoadItinerary,
   onLoadConversation,
 }) {
+  const { t } = useLanguage();
   const [activeTab, setActiveTab] = useState('bookings'); // 'profile' | 'conversations' | 'itineraries' | 'bookings'
   const [itineraries, setItineraries] = useState([]);
   const [conversations, setConversations] = useState([]);
@@ -193,7 +195,7 @@ export default function SavedTripsModal({
             <User size={22} color="#E5D2AD" />
             <div>
               <div style={{ fontFamily: 'var(--font-serif, serif)', fontWeight: 700, fontSize: '1.15rem' }}>
-                My Account & Saved History
+                {t('nav.savedTrips', 'My Account & Saved History')}
               </div>
               <div style={{ fontSize: '0.75rem', color: '#E5D2AD' }}>
                 Signed in as: {user?.email}
@@ -231,10 +233,10 @@ export default function SavedTripsModal({
           }}
         >
           {[
-            { id: 'bookings', label: `My Bookings (${bookings.length})`, icon: <Ticket size={14} /> },
-            { id: 'itineraries', label: `My Trips (${itineraries.length})`, icon: <Briefcase size={14} /> },
-            { id: 'conversations', label: `My Conversations (${conversations.length})`, icon: <MessageSquare size={14} /> },
-            { id: 'profile', label: 'My Profile', icon: <User size={14} /> },
+            { id: 'bookings', label: `${t('nav.booking', 'My Bookings')} (${bookings.length})`, icon: <Ticket size={14} /> },
+            { id: 'itineraries', label: `${t('nav.itineraries', 'My Trips')} (${itineraries.length})`, icon: <Briefcase size={14} /> },
+            { id: 'conversations', label: `${t('nav.history', 'My Conversations')} (${conversations.length})`, icon: <MessageSquare size={14} /> },
+            { id: 'profile', label: t('settings.accountSection', 'My Profile'), icon: <User size={14} /> },
           ].map((tab) => (
             <button
               key={tab.id}
@@ -512,7 +514,7 @@ export default function SavedTripsModal({
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '1rem', flexWrap: 'wrap', gap: '8px' }}>
                 <div>
                   <div style={{ fontWeight: 800, color: '#58111A', fontSize: '1rem' }}>
-                    My Saved Trips & Itineraries
+                    {t('itineraries.title', 'My Saved Trips & Itineraries')}
                   </div>
                   <div style={{ fontSize: '0.76rem', color: '#7D6A5D' }}>
                     Personal pilgrimage plans saved to your account

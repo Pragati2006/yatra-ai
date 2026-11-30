@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { Building2, MapPin, Phone, Globe, Check, ArrowLeft, Search, RefreshCw, Star, ShieldCheck } from 'lucide-react';
 import { getAccommodation } from '../services/api';
+import { useLanguage } from '../i18n/LanguageContext';
 
 const CURATED_ACCOMMODATIONS = [
   {
@@ -72,6 +73,7 @@ const CATEGORIES = ['All', 'Shrine Board', 'Budget', 'Luxury / Star'];
  * Visual parity with Android AccommodationScreen.
  */
 export default function AccommodationView({ onReturnToAssistant, onBookAccommodation }) {
+  const { isRTL, t } = useLanguage();
   const [accommodations, setAccommodations] = useState(CURATED_ACCOMMODATIONS);
   const [selectedCat, setSelectedCat] = useState('All');
   const [searchQuery, setSearchQuery] = useState('');
@@ -149,8 +151,8 @@ export default function AccommodationView({ onReturnToAssistant, onBookAccommoda
             transition: 'all 0.15s ease',
           }}
         >
-          <ArrowLeft size={14} />
-          <span>Return to Yatra AI Companion</span>
+          <ArrowLeft size={14} style={{ transform: isRTL ? 'rotate(180deg)' : 'none' }} />
+          <span>{t('common.backToAssistant', 'Return to Yatra AI Companion')}</span>
         </button>
         <button
           type="button"
@@ -168,7 +170,7 @@ export default function AccommodationView({ onReturnToAssistant, onBookAccommoda
           }}
         >
           <RefreshCw size={13} className={loading ? 'animate-spin' : ''} />
-          <span>Refresh</span>
+          <span>{t('common.refresh', 'Refresh')}</span>
         </button>
       </div>
 
@@ -187,10 +189,10 @@ export default function AccommodationView({ onReturnToAssistant, onBookAccommoda
           }}
         >
           <Building2 size={24} color="var(--royal-plum, #54152D)" />
-          <span>Shrine Board Bhawans &amp; Accommodation</span>
+          <span>{t('accommodation.title', 'Shrine Board Bhawans & Accommodation')}</span>
         </h1>
         <p style={{ fontSize: '0.88rem', color: 'var(--text-secondary, #796D69)' }}>
-          Verified shrine complexes at Katra, Ardhkuwari, and Holy Bhawan, alongside trusted devotee hotels.
+          {t('accommodation.subtitle', 'Verified shrine complexes at Katra, Ardhkuwari, and Holy Bhawan, alongside trusted devotee hotels.')}
         </p>
       </div>
 
@@ -210,7 +212,7 @@ export default function AccommodationView({ onReturnToAssistant, onBookAccommoda
           <Search size={16} color="var(--text-secondary, #796D69)" />
           <input
             type="text"
-            placeholder="Search bhawans, rest houses, hotels by name or location..."
+            placeholder={t('common.search', 'Search bhawans, rest houses, hotels by name or location...')}
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             style={{

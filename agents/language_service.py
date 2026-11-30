@@ -1,0 +1,551 @@
+"""
+agents/language_service.py
+
+Centralized multilingual language detection, script normalization, explicit language
+switch parsing, prompt instruction builder, and grounded deterministic domain
+fallbacks for Yatra AI across:
+  - English (en / en-IN)
+  - Hindi (hi / hi-IN — Devanagari script)
+  - Urdu (ur / ur-IN — Urdu Perso-Arabic script)
+  - Punjabi (pa / pa-IN — Gurmukhi script)
+
+Language Independence Invariant:
+UI display language is NEVER used here to override chat language. Chat language
+is derived strictly from the user's message script/content, explicit language switch
+requests, or an explicit conversation_language preference (default 'auto').
+"""
+
+import re
+from typing import Any, Dict, Optional
+
+SUPPORTED_LANGS = ("en", "hi", "ur", "pa")
+
+TTS_LOCALE_BY_LANG: Dict[str, str] = {
+    "en": "en-IN",
+    "hi": "hi-IN",
+    "ur": "ur-IN",
+    "pa": "pa-IN",
+}
+
+LANGUAGE_PROMPT_META: Dict[str, Dict[str, str]] = {
+    "en": {"name": "English", "script": "Latin (English)", "native": "English"},
+    "hi": {"name": "Hindi", "script": "Devanagari (हिन्दी)", "native": "हिन्दी"},
+    "ur": {"name": "Urdu", "script": "Perso-Arabic Urdu script (اردو)", "native": "اردو"},
+    "pa": {"name": "Punjabi", "script": "Gurmukhi (ਪੰਜਾਬੀ)", "native": "ਪੰਜਾਬੀ"},
+}
+
+_DEVANAGARI_RE = re.compile(r"[\u0900-\u097F]")
+_GURMUKHI_RE = re.compile(r"[\u0A00-\u0A7F]")
+_ARABIC_URDU_RE = re.compile(r"[\u0600-\u06FF\u0750-\u077F\uFB50-\uFDFF\uFE70-\uFEFF]")
+_LATIN_WORD_RE = re.compile(r"\b[a-zA-Z]{2,}\b")
+
+_SWITCH_PATTERNS = (
+    ("hi", re.compile(
+        r"(?:\b(?:in|to|use|speak|reply\s+in|respond\s+in|answer\s+in|write\s+in|switch\s+to)\s+hindi\b|"
+        r"\bhindi\s+(?:mein|me|main|mai|language)\b|"
+        r"हिंदी\s*में|हिन्दी\s*में|ہندی\s*میں|ਹਿੰਦੀ\s*ਵਿੱਚ)",
+        re.IGNORECASE,
+    )),
+    ("ur", re.compile(
+        r"(?:\b(?:in|to|use|speak|reply\s+in|respond\s+in|answer\s+in|write\s+in|switch\s+to)\s+urdu\b|"
+        r"\burdu\s+(?:mein|me|main|mai|language)\b|"
+        r"اردو\s*میں|उर्दू\s*में|ਉਰਦੂ\s*ਵਿੱਚ)",
+        re.IGNORECASE,
+    )),
+    ("pa", re.compile(
+        r"(?:\b(?:in|to|use|speak|reply\s+in|respond\s+in|answer\s+in|write\s+in|switch\s+to)\s+punjabi\b|"
+        r"\bpunjabi\s+(?:mein|me|main|mai|vich|language)\b|"
+        r"ਪੰਜਾਬੀ\s*(?:ਵਿੱਚ|ਵਿਚ|ਚ)|पंजाबी\s*में|پنجابی\s*میں)",
+        re.IGNORECASE,
+    )),
+    ("en", re.compile(
+        r"(?:\b(?:in|to|use|speak|reply\s+in|respond\s+in|answer\s+in|write\s+in|switch\s+to)\s+english\b|"
+        r"\benglish\s+(?:mein|me|main|mai|language|please)\b|"
+        r"अंग्रेजी\s*में|انگریزی\s*میں|ਅੰਗਰੇਜ਼ੀ\s*ਵਿੱਚ)",
+        re.IGNORECASE,
+    )),
+)
+
+_ROMAN_CUES = {
+    "pa": re.compile(r"\b(?:sat\s*sri\s*akal|satsriakal|tussi|tuhada|tuhanu|kiven|kinne|kithe|chahida|dasso|dasso\s*ji|paji|veere)\b", re.I),
+    "ur": re.compile(r"\b(?:assalam[\s-]*o?[\s-]*alaikum|aslam|walaikum|shukriya|meherbani|mehrbani|khuda\s*hafiz|allah\s*hafiz|adaab|janab|baraye\s*meharbani|taashreef)\b", re.I),
+    "hi": re.compile(r"\b(?:namaste|namaskar|pranam|dhanyawad|dhanyavaad|kaise|kaisa|kaisi|kitna|kitne|kitni|kahan|kab|batao|bataiye|bataye|chahiye|kripya|yatra\s+kaise)\b", re.I),
+}
+
+_SHORT_FOLLOWUP_TOKENS = {
+    "ok", "okay", "yes", "no", "haan", "han", "ji", "nahi", "fine", "thanks", "thx", "more", "next", "details",
+}
+
+_GREETING_EXACT = {
+    "hi": {"नमस्ते", "नमस्कार", "प्रणाम", "जय माता दी", "जय माता की", "सुप्रभात", "शुभ संध्या", "राम राम"},
+    "ur": {"السلام علیکم", "سلام علیکم", "سلام", "آداب", "صبح بخیر", "جے ماتا دی"},
+    "pa": {"ਸਤਿ ਸ੍ਰੀ ਅਕਾਲ", "ਸਤ ਸ੍ਰੀ ਅਕਾਲ", "ਨਮਸਤੇ", "ਜੈ ਮਾਤਾ ਦੀ", "ਜੀ ਆਇਆਂ ਨੂੰ"},
+}
+
+_ACK_EXACT = {
+    "hi": {"धन्यवाद", "बहुत धन्यवाद", "शुक्रिया", "ठीक है", "जी ठीक है", "समझ गया", "समझ गई", "अच्छा"},
+    "ur": {"شکریہ", "بہت شکریہ", "نوازش", "مہربانی", "جزاک اللہ", "ٹھیک ہے", "جی ٹھیک ہے", "سمجھ گیا"},
+    "pa": {"ਧੰਨਵਾਦ", "ਬਹੁਤ ਧੰਨਵਾਦ", "ਸ਼ੁਕਰੀਆ", "ਮਿਹਰਬਾਨੀ", "ਠੀਕ ਹੈ", "ਜੀ ਠੀਕ ਹੈ", "ਸਮਝ ਆ ਗਿਆ"},
+}
+
+_HELP_PHRASES = {
+    "hi": ("मदद", "सहायता", "क्या कर सकते हो", "क्या मदद कर सकते", "गाइड", "कैसे इस्तेमाल करें"),
+    "ur": ("مدد", "رہنمائی", "آپ کیا کر سکتے ہیں", "کیا مدد کر سکتے", "کیسے استعمال کریں"),
+    "pa": ("ਮਦਦ", "ਸਹਾਇਤਾ", "ਤੁਸੀਂ ਕੀ ਕਰ ਸਕਦੇ ਹੋ", "ਕੀ ਮਦਦ ਕਰ ਸਕਦੇ", "ਕਿਵੇਂ ਵਰਤੀਏ"),
+}
+
+
+def normalize_lang_code(value: Optional[str]) -> Optional[str]:
+    """Maps locale/label variants ('hi-IN', 'Hindi', 'ur-PK', 'auto') to 'en'|'hi'|'ur'|'pa' or None."""
+    if not value or not isinstance(value, str):
+        return None
+    raw = value.strip().lower()
+    if raw in ("", "auto", "default"):
+        return None
+    if raw.startswith("en") or "english" in raw:
+        return "en"
+    if raw.startswith("hi") or "hindi" in raw or "हिन्दी" in raw or "हिंदी" in raw:
+        return "hi"
+    if raw.startswith("ur") or "urdu" in raw or "اردو" in raw:
+        return "ur"
+    if raw.startswith("pa") or "punjabi" in raw or "ਪੰਜਾਬੀ" in raw:
+        return "pa"
+    return None
+
+
+def detect_explicit_language_switch(user_text: str) -> Optional[str]:
+    """Detects explicit user requests to switch response language."""
+    if not user_text:
+        return None
+    for code, pat in _SWITCH_PATTERNS:
+        if pat.search(user_text):
+            return code
+    return None
+
+
+def detect_text_script_language(user_text: str) -> Optional[str]:
+    """Detects language from Unicode script density or clear Romanized linguistic cues."""
+    if not user_text:
+        return None
+    hi_count = len(_DEVANAGARI_RE.findall(user_text))
+    pa_count = len(_GURMUKHI_RE.findall(user_text))
+    ur_count = len(_ARABIC_URDU_RE.findall(user_text))
+
+    counts = {"hi": hi_count, "pa": pa_count, "ur": ur_count}
+    top_lang, top_cnt = max(counts.items(), key=lambda kv: kv[1])
+    if top_cnt > 0:
+        return top_lang
+
+    for code in ("pa", "ur", "hi"):
+        if _ROMAN_CUES[code].search(user_text):
+            return code
+
+    latin_words = _LATIN_WORD_RE.findall(user_text.lower())
+    if latin_words:
+        # Treat substantive English phrases (>2 non-trivial words) as English so users can switch back cleanly
+        if len(latin_words) >= 2 and not all(w in _SHORT_FOLLOWUP_TOKENS for w in latin_words):
+            return "en"
+    return None
+
+
+def resolve_turn_language(
+    user_text: str,
+    session_language: Optional[str] = None,
+    explicit_conversation_lang: Optional[str] = None,
+) -> Dict[str, Any]:
+    """
+    Determines detected_language, response_language, and tts_locale for a chat turn.
+
+    Priority:
+    1. Explicit switch command in user_text (e.g. 'reply in Urdu').
+    2. If user_text carries native Devanagari/Urdu/Gurmukhi script or strong Romanized cues -> match it.
+    3. If user set an explicit AI conversation language preference (not 'auto') -> honor it.
+    4. Substantive English input -> 'en' (supports seamless mid-chat switching back to English).
+    5. Short/ambiguous follow-ups ('ok', '4 days', 'yes') -> preserve session_language, else 'en'.
+    """
+    switch_lang = detect_explicit_language_switch(user_text)
+    script_lang = detect_text_script_language(user_text)
+    pref_lang = normalize_lang_code(explicit_conversation_lang)
+    sess_lang = normalize_lang_code(session_language)
+
+    if switch_lang:
+        target = switch_lang
+        detected = script_lang or switch_lang
+    elif script_lang in ("hi", "ur", "pa"):
+        target = pref_lang if pref_lang else script_lang
+        detected = script_lang
+    elif pref_lang:
+        target = pref_lang
+        detected = script_lang or pref_lang
+    elif script_lang == "en":
+        target = "en"
+        detected = "en"
+    elif sess_lang:
+        target = sess_lang
+        detected = sess_lang
+    else:
+        target = "en"
+        detected = "en"
+
+    return {
+        "detected_language": detected,
+        "response_language": target,
+        "tts_locale": TTS_LOCALE_BY_LANG[target],
+        "explicit_switch": bool(switch_lang),
+    }
+
+
+def build_llm_language_instruction(lang_info: Dict[str, Any]) -> str:
+    """Constructs strict natural-response language instructions for the LLM system prompt."""
+    target = lang_info.get("response_language", "en")
+    meta = LANGUAGE_PROMPT_META.get(target, LANGUAGE_PROMPT_META["en"])
+    if target == "en" and not lang_info.get("explicit_switch"):
+        return (
+            "\nLANGUAGE POLICY:\n"
+            "- Respond in clear, natural English matching the pilgrim's phrasing.\n"
+            "- If the pilgrim later asks in Hindi, Urdu, or Punjabi (or asks to switch language), respond seamlessly in that language and script."
+        )
+    return (
+        f"\nSTRICT MULTILINGUAL RESPONSE POLICY:\n"
+        f"- Target response language: {meta['name']} written in {meta['script']}.\n"
+        f"- Understand the pilgrim's actual question fully — DO NOT merely translate their sentence word-for-word.\n"
+        f"- Answer naturally, warmly, and factually in {meta['name']} using {meta['script']} script throughout your reply.\n"
+        f"- Preserve exact official identifiers unchanged in Latin/digits: URLs (maavaishnodevi.org), phone/helpline numbers, dates, train numbers, airport codes, booking IDs, and ₹ prices.\n"
+        f"- Maintain conversation context from prior turns even if the language changed mid-conversation."
+    )
+
+
+def _strip_punct(text: str) -> str:
+    return re.sub(r"[\s!?,।۔.,:;\"'🙏]+", " ", (text or "").strip().lower()).strip()
+
+
+def match_multilingual_greeting(user_text: str) -> Optional[str]:
+    """Returns matched greeting language ('hi'|'ur'|'pa') if text is a pure or compound greeting in non-English script."""
+    clean = _strip_punct(user_text)
+    if not clean or len(clean) > 60:
+        return None
+    for code, phrases in _GREETING_EXACT.items():
+        if clean in phrases:
+            return code
+        if any(clean == p or clean.startswith(p + " ") for p in phrases):
+            # Ensure remainder is also only greeting words rather than a real question
+            if not any(q in clean for q in ("?", "कैसे", "कहाँ", "क्या", "کب", "کیسے", "کہاں", "ਕਿਵੇਂ", "ਕਿੱਥੇ", "ਕੀ")):
+                return code
+    return None
+
+
+def match_multilingual_acknowledgment(user_text: str) -> Optional[str]:
+    """Returns matched acknowledgment language ('hi'|'ur'|'pa') if text is pure gratitude/confirmation."""
+    clean = _strip_punct(user_text)
+    if not clean:
+        return None
+    for code, phrases in _ACK_EXACT.items():
+        if clean in phrases:
+            return code
+    return None
+
+
+def match_multilingual_help(user_text: str) -> Optional[str]:
+    """Returns matched help query language ('hi'|'ur'|'pa') for native-script help questions."""
+    clean = _strip_punct(user_text)
+    if not clean:
+        return None
+    for code, phrases in _HELP_PHRASES.items():
+        if any(p in clean for p in phrases):
+            return code
+    return None
+
+
+_LOCALIZED_GREETINGS: Dict[str, str] = {
+    "en": (
+        "🙏 **Jai Mata Di!** Welcome to Yatra AI, your devoted pilgrimage and travel companion for Maa Vaishno Devi. "
+        "How may I assist your holy yatra today? You can ask me about live Katra & Bhawan weather, trek routes, "
+        "mandatory RFID registration guidelines, available trains, or planning a complete personalized itinerary."
+    ),
+    "hi": (
+        "🙏 **जय माता दी!** Yatra AI में आपका हार्दिक स्वागत है। मैं आपकी श्री माता वैष्णो देवी यात्रा और जम्मू-कश्मीर दर्शन में सहायता के लिए यहाँ हूँ। "
+        "आप मुझसे **RFID यात्रा पंजीकरण (पर्ची)**, हेलीकॉप्टर/बैटरी कार सुविधा, कटरा व भवन के ठहरने के स्थान, मौसम, ट्रेन/बस/फ्लाइट, या संपूर्ण यात्रा कार्यक्रम (Itinerary) के बारे में पूछ सकते हैं।"
+    ),
+    "ur": (
+        "🙏 **جے ماتا دی!** Yatra AI میں آپ کا خوش آمدید۔ میں شری ماتا ویشنو دیوی یاترا اور جموں و کشمیر کی سیاحت میں آپ کی رہنمائی کے لیے حاضر ہوں۔ "
+        "آپ مجھ سے **RFID یاترا رجسٹریشن (پرچی)**، ہیلی کاپٹر، بیٹری کار سہولت، کٹرا اور بھون میں رہائش، موسم، ٹرین/بس/پرواز یا مکمل سفری پروگرام (Itinerary) کے بارے میں پوچھ سکتے ہیں۔"
+    ),
+    "pa": (
+        "🙏 **ਜੈ ਮਾਤਾ ਦੀ!** Yatra AI ਵਿੱਚ ਤੁਹਾਡਾ ਨਿੱਘਾ ਸਵਾਗਤ ਹੈ। ਮੈਂ ਸ੍ਰੀ ਮਾਤਾ ਵੈਸ਼ਨੋ ਦੇਵੀ ਯਾਤਰਾ ਅਤੇ ਜੰਮੂ-ਕਸ਼ਮੀਰ ਦਰਸ਼ਨਾਂ ਵਿੱਚ ਤੁਹਾਡੀ ਮਦਦ ਲਈ ਹਾਜ਼ਰ ਹਾਂ। "
+        "ਤੁਸੀਂ ਮੈਨੂੰ **RFID ਯਾਤਰਾ ਰਜਿਸਟ੍ਰੇਸ਼ਨ (ਪਰਚੀ)**, ਹੈਲੀਕਾਪਟਰ, ਬੈਟਰੀ ਕਾਰ ਸੇਵਾ, ਕਟਰਾ ਅਤੇ ਭਵਨ ਵਿੱਚ ਠਹਿਰਨ, ਮੌਸਮ, ਟ੍ਰੇਨ/ਬੱਸ/ਫਲਾਈਟ ਜਾਂ ਪੂਰਾ ਯਾਤਰਾ ਪ੍ਰੋਗਰਾਮ (Itinerary) ਬਾਰੇ ਪੁੱਛ ਸਕਦੇ ਹੋ।"
+    ),
+}
+
+_LOCALIZED_ACKS: Dict[str, str] = {
+    "en": (
+        "🙏 **Jai Mata Di!** You are most welcome! May Mata Rani shower Her divine blessings upon your holy pilgrimage. "
+        "Whenever you need assistance with Katra weather, helicopter updates, train schedules, or trek advisories, "
+        "I am always here to guide you."
+    ),
+    "hi": (
+        "🙏 **जय माता दी!** आपका बहुत-बहुत स्वागत है। माता रानी की कृपा से आपकी यात्रा मंगलमय हो। "
+        "यात्रा पंजीकरण, मौसम, ठहरने या किसी भी अन्य जानकारी के लिए जब चाहें पूछें — मैं आपकी सेवा में हूँ।"
+    ),
+    "ur": (
+        "🙏 **جے ماتا دی!** آپ کا بہت شکریہ اور خوش آمدید۔ دعا ہے کہ آپ کی یاترا محفوظ اور بابرکت رہے۔ "
+        "یاترا رجسٹریشن، موسم، رہائش یا سفر سے متعلق کسی بھی رہنمائی کے لیے جب چاہیں پوچھ سکتے ہیں۔"
+    ),
+    "pa": (
+        "🙏 **ਜੈ ਮਾਤਾ ਦੀ!** ਤੁਹਾਡਾ ਬਹੁਤ ਧੰਨਵਾਦ ਅਤੇ ਜੀ ਆਇਆਂ ਨੂੰ। ਮਾਤਾ ਰਾਣੀ ਦੀ ਕਿਰਪਾ ਨਾਲ ਤੁਹਾਡੀ ਯਾਤਰਾ ਸੁਖਦ ਅਤੇ ਮੰਗਲਮਈ ਹੋਵੇ। "
+        "ਯਾਤਰਾ ਰਜਿਸਟ੍ਰੇਸ਼ਨ, ਮੌਸਮ, ਠਹਿਰਨ ਜਾਂ ਸਫ਼ਰ ਬਾਰੇ ਕੋਈ ਵੀ ਹੋਰ ਜਾਣਕਾਰੀ ਚਾਹੀਦੀ ਹੋਵੇ ਤਾਂ ਜ਼ਰੂਰ ਦੱਸੋ।"
+    ),
+}
+
+_LOCALIZED_HELP: Dict[str, str] = {
+    "en": (
+        "🙏 **Jai Mata Di!** Here is what I can assist you with for your sacred pilgrimage to Maa Vaishno Devi:\n\n"
+        "- 🌦️ **Live Weather & Altitude Guidance:** Real-time conditions across Katra, Ardhkuwari, Bhawan, and Bhairon Temple.\n"
+        "- 🚆 **Transport & Connectivity:** Direct and connecting trains, flights, and bus schedules from any Indian city.\n"
+        "- 🏨 **Verified Accommodations:** Official Shrine Board bhavans and registered Katra hotels.\n"
+        "- 📜 **Track & Trek Advisories:** Official notices on Traditional Track vs Tarakote Marg, battery cars, palkis, and ropeway.\n"
+        "- 🎫 **Registration & Rules:** Mandatory RFID Yatra Registration Parchi guidelines, valid IDs, and sanctum dress code.\n"
+        "- 🗺️ **Comprehensive Itinerary:** Customized multi-day pilgrimage planning with real-time budget optimization."
+    ),
+    "hi": (
+        "🙏 **जय माता दी!** श्री माता वैष्णो देवी यात्रा के लिए मैं आपकी इन सेवाओं में मदद कर सकता हूँ:\n\n"
+        "- 🎫 **RFID यात्रा पंजीकरण:** maavaishnodevi.org और कटरा काउंटर पर अनिवार्य RFID पर्ची की पूरी प्रक्रिया।\n"
+        "- 🚁 **हेलीकॉप्टर व बैटरी कार:** कटरा–सांझीछत हेलीकॉप्टर व अर्धकुंवारी–भवन बैटरी कार मार्गदर्शन।\n"
+        "- 🏨 **ठहरने की व्यवस्था:** श्राइन बोर्ड भवन (निहारिका, त्रिकुटा भवन आदि) और पंजीकृत कटरा होटल।\n"
+        "- 🚆 **यात्रा व मौसम:** ट्रेन, बस, फ्लाइट विकल्प और कटरा–भवन का ताज़ा मौसम।\n"
+        "- 🏔️ **दर्शनीय स्थल व योजना:** जम्मू-कश्मीर के 43+ दर्शनीय स्थलों की जानकारी और दिन-वार यात्रा योजना।"
+    ),
+    "ur": (
+        "🙏 **جے ماتا دی!** شری ماتا ویشنو دیوی یاترا کے لیے میں درج ذیل امور میں آپ کی مدد کر سکتا ہوں:\n\n"
+        "- 🎫 **RFID یاترا رجسٹریشن:** maavaishnodevi.org اور کٹرا کاؤنٹر پر لازمی RFID پرچی کی مکمل تفصیلات۔\n"
+        "- 🚁 **ہیلی کاپٹر اور بیٹری کار:** کٹرا–سانجھی چھت ہیلی کاپٹر اور اردھ کنواری–بھون بیٹری کار کی معلومات۔\n"
+        "- 🏨 **رہائش کے انتظامات:** شرائن بورڈ بھون (نہاریکا، تریکوٹا بھون وغیرہ) اور کٹرا کے تصدیق شدہ ہوٹل۔\n"
+        "- 🚆 **سفر اور موسم:** ٹرین، بس، فلائٹ کے اختیارات اور کٹرا و بھون کا تازہ موسم۔\n"
+        "- 🏔️ **سیاحتی مقامات اور پروگرام:** جموں و کشمیر کے 43+ مقامات اور دن وار سفری پروگرام۔"
+    ),
+    "pa": (
+        "🙏 **ਜੈ ਮਾਤਾ ਦੀ!** ਸ੍ਰੀ ਮਾਤਾ ਵੈਸ਼ਨੋ ਦੇਵੀ ਯਾਤਰਾ ਲਈ ਮੈਂ ਇਨ੍ਹਾਂ ਸੇਵਾਵਾਂ ਵਿੱਚ ਤੁਹਾਡੀ ਮਦਦ ਕਰ ਸਕਦਾ ਹਾਂ:\n\n"
+        "- 🎫 **RFID ਯਾਤਰਾ ਰਜਿਸਟ੍ਰੇਸ਼ਨ:** maavaishnodevi.org ਅਤੇ ਕਟਰਾ ਕਾਊਂਟਰ 'ਤੇ ਲਾਜ਼ਮੀ RFID ਪਰਚੀ ਦੀ ਪ੍ਰਕਿਰਿਆ।\n"
+        "- 🚁 **ਹੈਲੀਕਾਪਟਰ ਅਤੇ ਬੈਟਰੀ ਕਾਰ:** ਕਟਰਾ–ਸਾਂਝੀਛੱਤ ਹੈਲੀਕਾਪਟਰ ਅਤੇ ਅਰਧਕੁਆਰੀ–ਭਵਨ ਬੈਟਰੀ ਕਾਰ ਦੀ ਜਾਣਕਾਰੀ।\n"
+        "- 🏨 **ਠਹਿਰਨ ਦੇ ਪ੍ਰਬੰਧ:** ਸ਼੍ਰਾਈਨ ਬੋਰਡ ਭਵਨ (ਨਿਹਾਰਿਕਾ, ਤ੍ਰਿਕੁਟਾ ਭਵਨ ਆਦਿ) ਅਤੇ ਕਟਰਾ ਦੇ ਪ੍ਰਮਾਣਿਤ ਹੋਟਲ।\n"
+        "- 🚆 **ਆਵਾਜਾਈ ਅਤੇ ਮੌਸਮ:** ਟ੍ਰੇਨ, ਬੱਸ, ਫਲਾਈਟ ਵਿਕਲਪ ਅਤੇ ਕਟਰਾ–ਭਵਨ ਦਾ ਤਾਜ਼ਾ ਮੌਸਮ।\n"
+        "- 🏔️ **ਦਰਸ਼ਨੀ ਸਥਾਨ ਅਤੇ ਯੋਜਨਾ:** ਜੰਮੂ-ਕਸ਼ਮੀਰ ਦੇ 43+ ਸਥਾਨਾਂ ਦੀ ਜਾਣਕਾਰੀ ਅਤੇ ਦਿਨ-ਵਾਰ ਯਾਤਰਾ ਪ੍ਰੋਗਰਾਮ।"
+    ),
+}
+
+
+def get_localized_greeting(lang: str) -> str:
+    return _LOCALIZED_GREETINGS.get(lang, _LOCALIZED_GREETINGS["en"])
+
+
+def get_localized_acknowledgment(lang: str) -> str:
+    return _LOCALIZED_ACKS.get(lang, _LOCALIZED_ACKS["en"])
+
+
+def get_localized_help(lang: str) -> str:
+    return _LOCALIZED_HELP.get(lang, _LOCALIZED_HELP["en"])
+
+
+_TOPIC_RULES = (
+    ("registration", re.compile(r"rfid|parchi|registr|panch|yatra\s*slip|पंजीकरण|पर्ची|रजिस्ट्रेशन|رجسٹریشن|پرچی|رਜਿਸਟ੍ਰੇਸ਼ਨ|ਪਰਚੀ", re.I)),
+    ("helicopter", re.compile(r"helicopt|sanjichhat|chopper|हेलीकॉप्टर|हेलिकॉप्टर|सांझीछत|ہیلی\s*کاپٹر|ہیلیکاپٹر|سانجھی\s*چھت|ਹੈਲੀਕਾਪਟਰ|ਸਾਂਝੀਛੱਤ", re.I)),
+    ("battery_accessibility", re.compile(r"battery|palki|pony|wheelchair|senior|accessib|ropeway|बैटरी|पालकी|घोड़ा|रोपवे|बुजुर्ग|दिव्यांग|بیٹری|پالکی|گھوڑا|بزرگ|معذور|ਬੈਟਰੀ|ਪਾਲਕੀ|ਘੋੜਾ|ਬਜ਼ੁਰਗ", re.I)),
+    ("accommodation", re.compile(r"hotel|bhawan|bhavan|room|stay|dorm|niharika|trikuta|होटल|भवन|कमरा|ठहर|रुकने|निहारिका|ہوٹل|بھون|کمرہ|رہائش|قیام|نہاریکا|ਹੋਟਲ|ਭਵਨ|ਕਮਰਾ|ਠਹਿਰਨ|ਨਿਹਾਰਿਕਾ", re.I)),
+    ("sightseeing", re.compile(r"sightseeing|place|temple|visit|jammu|kashmir|dal\s*lake|gulmarg|pahalgam|bhairon|shiv\s*khori|दर्शनीय|घूमने|मंदिर|जम्मू|कश्मीर|भैरों|سیاحت|مندر|جموں|کشمیر|بھیروں|ਘੁੰਮਣ|ਮੰਦਰ|ਜੰਮੂ|ਕਸ਼ਮੀਰ|ਭੈਰੋਂ", re.I)),
+    ("itinerary", re.compile(r"itinerar|schedule|day\s*wise|plan\s*my|यात्रा\s*योजना|कार्यक्रम|दिन\s*का|سفری\s*پروگرام|منصوبہ|دن\s*کا|ਯਾਤਰਾ\s*ਪ੍ਰੋਗਰਾਮ|ਯੋਜਨਾ|ਦਿਨ\s*ਦਾ", re.I)),
+)
+
+_FALLBACK_KB: Dict[str, Dict[str, str]] = {
+    "registration": {
+        "hi": (
+            "🙏 **जय माता दी! वैष्णो देवी RFID यात्रा पंजीकरण (पर्ची) मार्गदर्शन:**\n\n"
+            "1. **ऑनलाइन पंजीकरण:** आधिकारिक वेबसाइट **maavaishnodevi.org** पर पहले से पंजीकरण कर सकते हैं।\n"
+            "2. **ऑफलाइन काउंटर:** कटरा में मुख्य पंजीकरण केंद्र / निहारिका कॉम्प्लेक्स पर जाकर भी निःशुल्क **RFID यात्रा कार्ड** प्राप्त किया जा सकता है।\n"
+            "3. **आवश्यक दस्तावेज़:** वैध फोटो पहचान पत्र (आधार कार्ड, पासपोर्ट, वोटर ID या ड्राइविंग लाइसेंस) साथ रखना अनिवार्य है।\n"
+            "4. **चेकपोस्ट नियम:** बाणगंगा चेकपोस्ट पार करने से पहले प्रत्येक यात्री के पास RFID कार्ड होना अनिवार्य है और यात्रा के बाद इसे वापस जमा करना होता है।"
+        ),
+        "ur": (
+            "🙏 **جے ماتا دی! ویشنو دیوی RFID یاترا رجسٹریشن (پرچی) رہنمائی:**\n\n"
+            "1. **آن لائن رجسٹریشن:** سرکاری ویب سائٹ **maavaishnodevi.org** سے پیشگی رجسٹریشن کروائی جا سکتی ہے۔\n"
+            "2. **آف لائن کاؤنٹر:** کٹرا میں یاترا رجسٹریشن کاؤنٹر / نہاریکا کمپلیکس سے بھی مفت **RFID کارڈ** حاصل کیا جا سکتا ہے۔\n"
+            "3. **لازمی شناختی کارڈ:** اصل تصویری شناختی دستاویز (آدھار، پاسپورٹ، ووٹر ID یا ڈرائیونگ لائسنس) ساتھ رکھنا ضروری ہے۔\n"
+            "4. **چیک پوسٹ اصول:** بان گنگا چیک پوسٹ سے گزرنے کے لیے ہر یاتری کے پاس فعال RFID کارڈ ہونا لازمی ہے۔"
+        ),
+        "pa": (
+            "🙏 **ਜੈ ਮਾਤਾ ਦੀ! ਵੈਸ਼ਨੋ ਦੇਵੀ RFID ਯਾਤਰਾ ਰਜਿਸਟ੍ਰੇਸ਼ਨ (ਪਰਚੀ) ਜਾਣਕਾਰੀ:**\n\n"
+            "1. **ਆਨਲਾਈਨ ਰਜਿਸਟ੍ਰੇਸ਼ਨ:** ਤੁਸੀਂ ਅਧਿਕਾਰਤ ਵੈੱਬਸਾਈਟ **maavaishnodevi.org** 'ਤੇ ਪਹਿਲਾਂ ਤੋਂ ਰਜਿਸਟ੍ਰੇਸ਼ਨ ਕਰ ਸਕਦੇ ਹੋ।\n"
+            "2. **ਆਫਲਾਈਨ ਕਾਊਂਟਰ:** ਕਟਰਾ ਵਿੱਚ ਮੁੱਖ ਰਜਿਸਟ੍ਰੇਸ਼ਨ ਕੇਂਦਰ / ਨਿਹਾਰਿਕਾ ਕੰਪਲੈਕਸ ਤੋਂ ਵੀ ਮੁਫ਼ਤ **RFID ਯਾਤਰਾ ਕਾਰਡ** ਲਿਆ ਜਾ ਸਕਦਾ ਹੈ।\n"
+            "3. **ਜ਼ਰੂਰੀ ਪਛਾਣ ਪੱਤਰ:** ਅਸਲ ਫੋਟੋ ID (ਆਧਾਰ ਕਾਰਡ, ਪਾਸਪੋਰਟ, ਵੋਟਰ ID ਜਾਂ ਡਰਾਈਵਿੰਗ ਲਾਇਸੈਂਸ) ਨਾਲ ਰੱਖਣਾ ਲਾਜ਼ਮੀ ਹੈ।\n"
+            "4. **ਚੈੱਕਪੋਸਟ ਨਿਯਮ:** ਬਾਣਗੰਗਾ ਚੈੱਕਪੋਸਟ ਤੋਂ ਪਹਿਲਾਂ ਹਰੇਕ ਯਾਤਰੀ ਕੋਲ RFID ਕਾਰਡ ਹੋਣਾ ਜ਼ਰੂਰੀ ਹੈ।"
+        ),
+    },
+    "helicopter": {
+        "hi": (
+            "🙏 **जय माता दी! कटरा–सांझीछत हेलीकॉप्टर सेवा जानकारी:**\n\n"
+            "- **मार्ग व अवधि:** कटरा हेलीपैड से सांझीछत (लगभग 8 मिनट की उड़ान), इसके बाद भवन तक ~2.5 किमी पैदल/पालकी/खच्चर मार्ग।\n"
+            "- **सूचनात्मक किराया संदर्भ:** लगभग **₹2,100 प्रति व्यक्ति (एकतरफा)** (नवीनतम आधिकारिक दरें और लाइव सीटें केवल **maavaishnodevi.org** पर देखें)।\n"
+            "- **बुकिंग नियम:** आधिकारिक हेलीकॉप्टर टिकट केवल **maavaishnodevi.org** से ही बुक होते हैं; मौसम खराब होने पर उड़ानें प्रभावित हो सकती हैं।"
+        ),
+        "ur": (
+            "🙏 **جے ماتا دی! کٹرا–سانجھی چھت ہیلی کاپٹر سروس کی معلومات:**\n\n"
+            "- **راستہ اور وقت:** کٹرا ہیلی پیڈ سے سانجھی چھت (تقریباً 8 منٹ کی پرواز)، اس کے بعد بھون تک تقریباً 2.5 کلومیٹر پیدل یا پالکی/خچر کا راستہ۔\n"
+            "- **اشارتی کرایہ حوالہ:** تقریباً **₹2,100 فی مسافر (یک طرفہ)** (تازہ ترین سرکاری نرخ اور سیٹوں کی دستیابی صرف **maavaishnodevi.org** پر چیک کریں)۔\n"
+            "- **بکنگ اصول:** مستند ہیلی کاپٹر ٹکٹ صرف **maavaishnodevi.org** کے ذریعے بک کیے جاتے ہیں اور موسم کے تابع ہوتے ہیں۔"
+        ),
+        "pa": (
+            "🙏 **ਜੈ ਮਾਤਾ ਦੀ! ਕਟਰਾ–ਸਾਂਝੀਛੱਤ ਹੈਲੀਕਾਪਟਰ ਸੇਵਾ ਜਾਣਕਾਰੀ:**\n\n"
+            "- **ਰੂਟ ਅਤੇ ਸਮਾਂ:** ਕਟਰਾ ਹੈਲੀਪੈਡ ਤੋਂ ਸਾਂਝੀਛੱਤ (ਲਗਭਗ 8 ਮਿੰਟ ਦੀ ਉਡਾਣ), ਇਸ ਤੋਂ ਬਾਅਦ ਭਵਨ ਤੱਕ ~2.5 ਕਿਲੋਮੀਟਰ ਪੈਦਲ ਜਾਂ ਪਾਲਕੀ/ਖੱਚਰ ਰਸਤਾ।\n"
+            "- **ਅੰਦਾਜ਼ਨ ਕਿਰਾਇਆ ਹਵਾਲਾ:** ਲਗਭਗ **₹2,100 ਪ੍ਰਤੀ ਵਿਅਕਤੀ (ਇੱਕ ਪਾਸੇ)** (ਤਾਜ਼ਾ ਅਧਿਕਾਰਤ ਦਰਾਂ ਅਤੇ ਲਾਈਵ ਸੀਟਾਂ ਸਿਰਫ਼ **maavaishnodevi.org** 'ਤੇ ਦੇਖੋ)।\n"
+            "- **ਬੁਕਿੰਗ ਨਿਯਮ:** ਅਧਿਕਾਰਤ ਹੈਲੀਕਾਪਟਰ ਟਿਕਟਾਂ ਸਿਰਫ਼ **maavaishnodevi.org** 'ਤੇ ਹੀ ਬੁੱਕ ਹੁੰਦੀਆਂ ਹਨ ਅਤੇ ਮੌਸਮ 'ਤੇ ਨਿਰਭਰ ਕਰਦੀਆਂ ਹਨ।"
+        ),
+    },
+    "battery_accessibility": {
+        "hi": (
+            "🙏 **जय माता दी! बैटरी कार व सुगम यात्रा (वरिष्ठ नागरिक/दिव्यांग) जानकारी:**\n\n"
+            "- **बैटरी कार मार्ग:** अर्धकुंवारी से भवन (~25 मिनट), मुख्यतः वरिष्ठ नागरिकों, दिव्यांग श्रद्धालुओं, गर्भवती महिलाओं और चिकित्सकीय आवश्यकता वाले यात्रियों को प्राथमिकता।\n"
+            "- **अनुमानित आधिकारिक शुल्क:** लगभग **₹354 प्रति व्यक्ति** (आधिकारिक बुकिंग व समय **maavaishnodevi.org** और अर्धकुंवारी काउंटर पर)।\n"
+            "- **अन्य विकल्प:** ताराकोट मार्ग (कम ढलान वाला साफ पैदल रास्ता), बाणगंगा/अर्धकुंवारी से पंजीकृत **पालकी, पिट्ठू, खच्चर** और भवन–भैरों के बीच **रोपवे** सेवा उपलब्ध है।"
+        ),
+        "ur": (
+            "🙏 **جے ماتا دی! بیٹری کار اور آسان رسائی (بزرگ و معذور یاتری) کی معلومات:**\n\n"
+            "- **بیٹری کار راستہ:** اردھ کنواری سے بھون (تقریباً 25 منٹ)؛ بزرگ شہریوں، معذور افراد اور طبی ضرورت مند یاتریوں کو ترجیح دی جاتی ہے۔\n"
+            "- **سرکاری کرایہ حوالہ:** تقریباً **₹354 فی مسافر** (بکنگ اور اوقات کی تصدیق **maavaishnodevi.org** یا کاؤنٹر پر کریں)۔\n"
+            "- **دیگر سہولیات:** تارا کوٹ مارگ (ہموار راستہ)، رجسٹرڈ **پالکی، پٹھو، خچر** اور بھون سے بھیروں مندر کے لیے **روپ وے** دستیاب ہے۔"
+        ),
+        "pa": (
+            "🙏 **ਜੈ ਮਾਤਾ ਦੀ! ਬੈਟਰੀ ਕਾਰ ਅਤੇ ਸੁਗਮ ਯਾਤਰਾ (ਬਜ਼ੁਰਗ/ਦਿਵਿਆਂਗ) ਜਾਣਕਾਰੀ:**\n\n"
+            "- **ਬੈਟਰੀ ਕਾਰ ਰੂਟ:** ਅਰਧਕੁਆਰੀ ਤੋਂ ਭਵਨ (ਲਗਭਗ 25 ਮਿੰਟ), ਬਜ਼ੁਰਗਾਂ, ਦਿਵਿਆਂਗ ਸ਼ਰਧਾਲੂਆਂ ਅਤੇ ਡਾਕਟਰੀ ਲੋੜ ਵਾਲਿਆਂ ਨੂੰ ਪਹਿਲ।\n"
+            "- **ਅਧਿਕਾਰਤ ਕਿਰਾਇਆ ਹਵਾਲਾ:** ਲਗਭਗ **₹354 ਪ੍ਰਤੀ ਵਿਅਕਤੀ** (ਲਾਈਵ ਬੁਕਿੰਗ **maavaishnodevi.org** ਜਾਂ ਕਾਊਂਟਰ 'ਤੇ ਚੈੱਕ ਕਰੋ)।\n"
+            "- **ਹੋਰ ਸਹੂਲਤਾਂ:** ਤਾਰਾਕੋਟ ਮਾਰਗ (ਸੁਖਾਲਾ ਪੈਦਲ ਰਸਤਾ), ਰਜਿਸਟਰਡ **ਪਾਲਕੀ, ਪਿੱਠੂ, ਖੱਚਰ** ਅਤੇ ਭਵਨ–ਭੈਰੋਂ ਵਿਚਕਾਰ **ਰੋਪਵੇ** ਸੇਵਾ ਉਪਲਬਧ ਹੈ।"
+        ),
+    },
+    "accommodation": {
+        "hi": (
+            "🙏 **जय माता दी! कटरा व भवन पर ठहरने के प्रमुख विकल्प:**\n\n"
+            "- **श्राइन बोर्ड भवन/कॉम्प्लेक्स (SMVDSB):** कटरा में **निहारिका कॉम्प्लेक्स**, **त्रिकुटा भवन**, **वैष्णवी धाम**, और भवन/अर्धकुंवारी पर श्राइन बोर्ड डॉर्मिटरी/कमरे (आधिकारिक बुकिंग **maavaishnodevi.org** पर)।\n"
+            "- **कटरा पंजीकृत होटल:** होटल एशिया वैष्णो देवी, द व्हाइट होटल कटरा, होटल द वैष्णवी आदि (शुद्ध शाकाहारी वातावरण)।\n"
+            "- लाइव उपलब्धता या कमरों की संख्या के लिए कृपया **Accommodation / Bhawans** टैब देखें या अपनी तारीखें व यात्रियों की संख्या बताएं।"
+        ),
+        "ur": (
+            "🙏 **جے ماتا دی! کٹرا اور بھون میں رہائش کے نمایاں اختیارات:**\n\n"
+            "- **شرائن بورڈ بھون (SMVDSB):** کٹرا میں **نہاریکا کمپلیکس**، **تریکوٹا بھون**، **ویشنوی دھام** اور اردھ کنواری/بھون کے کمرے (سرکاری بکنگ **maavaishnodevi.org** پر)۔\n"
+            "- **کٹرا کے تصدیق شدہ ہوٹل:** ہوٹل ایشیا ویشنو دیوی، دی وائٹ ہوٹل کٹرا، ہوٹل دی ویشنوی وغیرہ (مکمل خالص سبزی خور ماحول)۔\n"
+            "- مزید تفصیلات کے لیے **Accommodation / Bhawans** سیکشن دیکھیں یا اپنی سفری تاریخیں اور افراد کی تعداد بتائیں۔"
+        ),
+        "pa": (
+            "🙏 **ਜੈ ਮਾਤਾ ਦੀ! ਕਟਰਾ ਅਤੇ ਭਵਨ ਵਿੱਚ ਠਹਿਰਨ ਦੇ ਪ੍ਰਮੁੱਖ ਵਿਕਲਪ:**\n\n"
+            "- **ਸ਼੍ਰਾਈਨ ਬੋਰਡ ਭਵਨ (SMVDSB):** ਕਟਰਾ ਵਿੱਚ **ਨਿਹਾਰਿਕਾ ਕੰਪਲੈਕਸ**, **ਤ੍ਰਿਕੁਟਾ ਭਵਨ**, **ਵੈਸ਼ਨਵੀ ਧਾਮ** ਅਤੇ ਭਵਨ/ਅਰਧਕੁਆਰੀ ਦੇ ਕਮਰੇ (ਅਧਿਕਾਰਤ ਬੁਕਿੰਗ **maavaishnodevi.org** 'ਤੇ)।\n"
+            "- **ਕਟਰਾ ਦੇ ਪ੍ਰਮਾਣਿਤ ਹੋਟਲ:** ਹੋਟਲ ਏਸ਼ੀਆ ਵੈਸ਼ਨੋ ਦੇਵੀ, ਦ ਵ੍ਹਾਈਟ ਹੋਟਲ ਕਟਰਾ, ਹੋਟਲ ਦ ਵੈਸ਼ਨਵੀ ਆਦਿ (ਸ਼ੁੱਧ ਸ਼ਾਕਾਹਾਰੀ ਮਾਹੌਲ)।\n"
+            "- ਵਧੇਰੇ ਜਾਣਕਾਰੀ ਲਈ **Accommodation / Bhawans** ਸੈਕਸ਼ਨ ਦੇਖੋ ਜਾਂ ਆਪਣੀਆਂ ਤਾਰੀਖਾਂ ਅਤੇ ਯਾਤਰੀਆਂ ਦੀ ਗਿਣਤੀ ਦੱਸੋ।"
+        ),
+    },
+    "sightseeing": {
+        "hi": (
+            "🙏 **जय माता दी! जम्मू एवं कश्मीर के प्रमुख दर्शनीय व तीर्थ स्थल:**\n\n"
+            "- **वैष्णो देवी व कटरा क्षेत्र:** माँ वैष्णो देवी भवन, भैरोंनाथ मंदिर, अर्धकुंवारी, बाणगंगा, शिव खोड़ी, बाबा धनसर, झज्जर कोटली।\n"
+            "- **जम्मू क्षेत्र:** रघुनाथ मंदिर, बाहू फोर्ट, अमर महल, मानसर झील, पत्नीटॉप, सनासर।\n"
+            "- **कश्मीर क्षेत्र:** डल झील, शंकराचार्य मंदिर, गुलमर्ग, पहलगाम, सोनमर्ग, खीर भवानी, मार्तंड सूर्य मंदिर।\n"
+            "आप **Sightseeing / Places** अनुभाग में सभी 43 स्थलों की तस्वीरें व विवरण देख सकते हैं!"
+        ),
+        "ur": (
+            "🙏 **جے ماتا دی! جموں و کشمیر کے اہم زیارتی اور سیاحتی مقامات:**\n\n"
+            "- **ویشنو دیوی اور کٹرا:** ماتا ویشنو دیوی بھون، بھیروں ناتھ مندر، اردھ کنواری، بان گنگا، شیو کھوڑی، بابا دھنسار، جھجر کوٹلی۔\n"
+            "- **جموں خطہ:** رگھوناتھ مندر، باہو فورٹ، امر محل، مانسر جھیل، پٹنی ٹاپ، سناسر۔\n"
+            "- **کشمیر خطہ:** ڈل جھیل، شنکراچاریہ مندر، گلمرگ، پہلگام، سونمرگ، کھیر بھوانی، مارتنڈ سن ٹیمپل۔\n"
+            "آپ **Sightseeing / Places** سیکشن میں تمام 43 مقامات کی تصاویر اور تفصیلات دیکھ سکتے ہیں!"
+        ),
+        "pa": (
+            "🙏 **ਜੈ ਮਾਤਾ ਦੀ! ਜੰਮੂ ਅਤੇ ਕਸ਼ਮੀਰ ਦੇ ਪ੍ਰਮੁੱਖ ਧਾਰਮਿਕ ਅਤੇ ਦਰਸ਼ਨੀ ਸਥਾਨ:**\n\n"
+            "- **ਵੈਸ਼ਨੋ ਦੇਵੀ ਅਤੇ ਕਟਰਾ:** ਮਾਤਾ ਵੈਸ਼ਨੋ ਦੇਵੀ ਭਵਨ, ਭੈਰੋਂਨਾਥ ਮੰਦਰ, ਅਰਧਕੁਆਰੀ, ਬਾਣਗੰਗਾ, ਸ਼ਿਵ ਖੋੜੀ, ਬਾਬਾ ਧਨਸਰ, ਝੱਜਰ ਕੋਟਲੀ।\n"
+            "- **ਜੰਮੂ ਖੇਤਰ:** ਰਘੂਨਾਥ ਮੰਦਰ, ਬਾਹੂ ਫੋਰਟ, ਅਮਰ ਮਹਿਲ, ਮਾਨਸਰ ਝੀਲ, ਪਤਨੀਟੌਪ, ਸਨਾਸਰ।\n"
+            "- **ਕਸ਼ਮੀਰ ਖੇਤਰ:** ਡੱਲ ਝੀਲ, ਸ਼ੰਕਰਾਚਾਰੀਆ ਮੰਦਰ, ਗੁਲਮਰਗ, ਪਹਿਲਗਾਮ, ਸੋਨਮਰਗ, ਖੀਰ ਭਵਾਨੀ, ਮਾਰਤੰਡ ਸੂਰਜ ਮੰਦਰ।\n"
+            "ਤੁਸੀਂ **Sightseeing / Places** ਸੈਕਸ਼ਨ ਵਿੱਚ ਸਾਰੇ 43 ਸਥਾਨਾਂ ਦੀਆਂ ਤਸਵੀਰਾਂ ਅਤੇ ਵੇਰਵੇ ਦੇਖ ਸਕਦੇ ਹੋ!"
+        ),
+    },
+    "itinerary": {
+        "hi": (
+            "🙏 **जय माता दी! संतुलित वैष्णो देवी यात्रा कार्यक्रम तैयार करने के लिए कृपया बताएं:**\n\n"
+            "- आप किस **शहर** से यात्रा शुरू कर रहे हैं (जैसे दिल्ली, चंडीगढ़, जयपुर)?\n"
+            "- कितने **दिन** की यात्रा और कितने **यात्री** होंगे?\n"
+            "- आपकी पसंदीदा यात्रा शैली क्या है (**पैदल / बैटरी कार / हेलीकॉप्टर**)?\n\n"
+            "विवरण मिलते ही मैं आपके लिए दिन-वार पूरा यात्रा कार्यक्रम तैयार कर दूंगा।"
+        ),
+        "ur": (
+            "🙏 **جے ماتا دی! آپ کے لیے متوازن ویشنو دیوی سفری پروگرام بنانے کے لیے براہ کرم بتائیں:**\n\n"
+            "- آپ کس **شہر** سے سفر شروع کر رہے ہیں (مثلاً دہلی، چنڈی گڑھ، جے پور)؟\n"
+            "- سفر کتنے **دنوں** کا ہوگا اور کتنے **یاتری** شامل ہیں؟\n"
+            "- آپ کون سا انداز پسند کرتے ہیں (**پیدل / بیٹری کار / ہیلی کاپٹر**)؟\n\n"
+            "تفصیلات ملتے ہی میں آپ کے لیے مکمل دن وار پروگرام تیار کر دوں گا۔"
+        ),
+        "pa": (
+            "🙏 **ਜੈ ਮਾਤਾ ਦੀ! ਤੁਹਾਡੇ ਲਈ ਵਧੀਆ ਵੈਸ਼ਨੋ ਦੇਵੀ ਯਾਤਰਾ ਪ੍ਰੋਗਰਾਮ ਬਣਾਉਣ ਲਈ ਕਿਰਪਾ ਕਰਕੇ ਦੱਸੋ:**\n\n"
+            "- ਤੁਸੀਂ ਕਿਸ **ਸ਼ਹਿਰ** ਤੋਂ ਸਫ਼ਰ ਸ਼ੁਰੂ ਕਰ ਰਹੇ ਹੋ (ਜਿਵੇਂ ਦਿੱਲੀ, ਚੰਡੀਗੜ੍ਹ, ਜੈਪੁਰ)?\n"
+            "- ਯਾਤਰਾ ਕਿੰਨੇ **ਦਿਨਾਂ** ਦੀ ਹੋਵੇਗੀ ਅਤੇ ਕਿੰਨੇ **ਯਾਤਰੀ** ਹੋਣਗੇ?\n"
+            "- ਤੁਹਾਡੀ ਪਸੰਦ ਕੀ ਹੈ (**ਪੈਦਲ / ਬੈਟਰੀ ਕਾਰ / ਹੈਲੀਕਾਪਟਰ**)?\n\n"
+            "ਇਹ ਵੇਰਵੇ ਮਿਲਦੇ ਹੀ ਮੈਂ ਤੁਹਾਡੇ ਲਈ ਦਿਨ-ਵਾਰ ਪੂਰਾ ਪ੍ਰੋਗਰਾਮ ਤਿਆਰ ਕਰ ਦੇਵਾਂਗਾ।"
+        ),
+    },
+}
+
+
+def build_multilingual_domain_fallback(user_text: str, target_lang: str) -> Optional[str]:
+    """
+    Returns an accurate grounded fallback answer in hi/ur/pa when the LLM is unavailable
+    or did not respond in target_lang. Returns None if target_lang is 'en' or no topic matches.
+    """
+    if target_lang not in ("hi", "ur", "pa"):
+        return None
+    for topic, rx in _TOPIC_RULES:
+        if rx.search(user_text or ""):
+            return _FALLBACK_KB.get(topic, {}).get(target_lang)
+    return None
+
+
+def localize_fallback_reply(res: Dict[str, Any], user_text: str, target_lang: str) -> Dict[str, Any]:
+    """
+    Ensures deterministic orchestrator fallback responses respect non-English languages
+    instead of silently dropping back to English-only boilerplate.
+    """
+    if not isinstance(res, dict) or target_lang not in ("hi", "ur", "pa"):
+        return res
+
+    reply = str(res.get("reply") or "")
+    # If reply already contains substantial script characters in target_lang, keep it
+    if target_lang == "hi" and len(_DEVANAGARI_RE.findall(reply)) >= 8:
+        return res
+    if target_lang == "ur" and len(_ARABIC_URDU_RE.findall(reply)) >= 8:
+        return res
+    if target_lang == "pa" and len(_GURMUKHI_RE.findall(reply)) >= 8:
+        return res
+
+    topic_reply = build_multilingual_domain_fallback(user_text, target_lang)
+    if topic_reply:
+        res["reply"] = topic_reply
+        return res
+
+    # If orchestrator built structured itinerary / plan / tourism cards in English, localize wrapper
+    prefixes = {
+        "hi": "🙏 **जय माता दी!** आपकी जानकारी नीचे प्रस्तुत है (सटीक आधिकारिक कोड व संदर्भ मूल रूप में सुरक्षित हैं):\n\n",
+        "ur": "🙏 **جے ماتا دی!** آپ کی معلومات نیچے پیش کی جا رہی ہیں (حوالہ جات اور تاریخیں اصل صورت میں محفوظ ہیں):\n\n",
+        "pa": "🙏 **ਜੈ ਮਾਤਾ ਦੀ!** ਤੁਹਾਡੀ ਜਾਣਕਾਰੀ ਹੇਠਾਂ ਦਿੱਤੀ ਗਈ ਹੈ (ਅਧਿਕਾਰਤ ਹਵਾਲੇ ਅਤੇ ਤਾਰੀਖਾਂ ਅਸਲ ਰੂਪ ਵਿੱਚ ਸੁਰੱਖਿਅਤ ਹਨ):\n\n",
+    }
+    generic_prompts = {
+        "hi": (
+            "🙏 **जय माता दी!** मैं श्री माता वैष्णो देवी यात्रा (RFID पर्ची, हेलीकॉप्टर, बैटरी कार, ट्रेन/बस/फ्लाइट, कटरा होटल, "
+            "जम्मू-कश्मीर दर्शन व यात्रा योजना) में आपकी मदद के लिए तैयार हूँ। कृपया अपना प्रश्न या शहर व यात्रा के दिन साझा करें।"
+        ),
+        "ur": (
+            "🙏 **جے ماتا دی!** میں شری ماتا ویشنو دیوی یاترا (RFID پرچی، ہیلی کاپٹر، بیٹری کار، ٹرین/بس/پرواز، کٹرا ہوٹل، "
+            "جموں و کشمیر سیاحت اور سفری پروگرام) میں آپ کی رہنمائی کے لیے تیار ہوں۔ براہ کرم اپنا سوال یا روانگی کا شہر بتائیں۔"
+        ),
+        "pa": (
+            "🙏 **ਜੈ ਮਾਤਾ ਦੀ!** ਮੈਂ ਸ੍ਰੀ ਮਾਤਾ ਵੈਸ਼ਨੋ ਦੇਵੀ ਯਾਤਰਾ (RFID ਪਰਚੀ, ਹੈਲੀਕਾਪਟਰ, ਬੈਟਰੀ ਕਾਰ, ਟ੍ਰੇਨ/ਬੱਸ/ਫਲਾਈਟ, ਕਟਰਾ ਹੋਟਲ, "
+            "ਜੰਮੂ-ਕਸ਼ਮੀਰ ਦਰਸ਼ਨ ਅਤੇ ਯਾਤਰਾ ਯੋਜਨਾ) ਵਿੱਚ ਤੁਹਾਡੀ ਮਦਦ ਲਈ ਤਿਆਰ ਹਾਂ। ਕਿਰਪਾ ਕਰਕੇ ਆਪਣਾ ਸਵਾਲ ਜਾਂ ਸ਼ਹਿਰ ਅਤੇ ਦਿਨ ਦੱਸੋ।"
+        ),
+    }
+    has_structured = bool(res.get("itinerary") or res.get("recommendation") or res.get("plan") or res.get("weather") or res.get("destination_images"))
+    if (has_structured or len(reply.strip()) >= 180) and reply:
+        res["reply"] = prefixes[target_lang] + reply
+    else:
+        res["reply"] = generic_prompts[target_lang]
+    return res
+

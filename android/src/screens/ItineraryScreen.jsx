@@ -49,6 +49,7 @@ import {
   revokeItineraryMember,
   revokeItineraryInvite,
 } from '../services/api';
+import { useLanguage } from '../i18n/LanguageContext';
 
 /**
  * android/src/screens/ItineraryScreen.jsx
@@ -66,6 +67,7 @@ import {
  */
 export default function ItineraryScreen({ route, navigation }) {
   const insets = useSafeAreaInsets();
+  const { t } = useLanguage();
   const params = route?.params || {};
   const req = params.request || params.recommendation?.profile || {};
 
@@ -324,7 +326,7 @@ export default function ItineraryScreen({ route, navigation }) {
   return (
     <View style={styles.screen}>
       <Header
-        title="SACRED ITINERARY"
+        title={t('itineraries.title', 'SACRED ITINERARY')}
         subtitle={`${destination} · ${duration}D/${nights}N`}
         showBack={true}
         onBackPress={() => {

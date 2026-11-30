@@ -1,6 +1,7 @@
 import React from 'react';
 import { Compass, Mountain, Train, MapPin, CloudSun, Calendar } from 'lucide-react';
 import YatraLogo from '../common/YatraLogo';
+import { useLanguage } from '../../i18n/LanguageContext';
 
 /**
  * Phase 8.6 Modern AI Application Welcome Experience
@@ -8,31 +9,32 @@ import YatraLogo from '../common/YatraLogo';
  * Palette: Royal Plum (#54152D), Champagne Taupe (#A3826C), Warm Ivory (#F7F1EB), Soft Plum (#F0E3E7).
  */
 export default function WelcomeScreen({ onSelectPrompt }) {
+  const { t } = useLanguage();
   const suggestedPrompts = [
     {
       icon: Compass,
-      title: 'Plan my Vaishno Devi trip',
-      query: 'Plan a comfortable two-day Vaishno Devi pilgrimage with transport and Bhawan accommodation',
+      title: t('welcome.prompt1', 'How to get RFID Yatra Parchi?'),
+      query: t('welcome.prompt1', 'How to get RFID Yatra Parchi?'),
     },
     {
       icon: Mountain,
-      title: 'Explore Kashmir',
-      query: 'Tell me about visiting Dal Lake, Pari Mahal, and Gulmarg in Kashmir',
+      title: t('welcome.prompt2', 'Helicopter & Battery Car guide'),
+      query: t('welcome.prompt2', 'Helicopter & Battery Car guide'),
     },
     {
       icon: Train,
-      title: 'Find trains to Katra',
-      query: 'Find trains from Delhi to Katra including Vande Bharat Express',
+      title: t('welcome.prompt4', 'Plan a 3-day Katra trip from Delhi'),
+      query: t('welcome.prompt4', 'Plan a 3-day Katra trip from Delhi'),
     },
     {
       icon: MapPin,
-      title: 'Show nearby attractions',
+      title: t('nav.sightseeing', 'Sightseeing / Places'),
       query: 'Show verified sightseeing attractions and tourist spots around Katra and Jammu',
     },
     {
       icon: CloudSun,
-      title: 'Check weather in Srinagar',
-      query: 'Check current weather, temperature, and seasonal forecast in Srinagar and Katra',
+      title: t('welcome.prompt3', 'Current weather at Katra & Bhawan'),
+      query: t('welcome.prompt3', 'Current weather at Katra & Bhawan'),
     },
   ];
 
@@ -71,7 +73,7 @@ export default function WelcomeScreen({ onSelectPrompt }) {
           marginBottom: '0.5rem',
         }}
       >
-        Jai Mata Di
+        {t('welcome.badge', 'Jai Mata Di')}
       </div>
 
       {/* Primary Heading */}
@@ -86,7 +88,7 @@ export default function WelcomeScreen({ onSelectPrompt }) {
           letterSpacing: '-0.01em',
         }}
       >
-        Where would you like to go?
+        {t('welcome.title', 'Where would you like to go?')}
       </h1>
 
       {/* Supporting Text */}
@@ -94,12 +96,12 @@ export default function WelcomeScreen({ onSelectPrompt }) {
         style={{
           fontSize: 'clamp(0.92rem, 1.8vw, 1.02rem)',
           color: 'var(--text-secondary, #796D69)',
-          maxWidth: '480px',
+          maxWidth: '520px',
           lineHeight: 1.5,
           marginBottom: '2.25rem',
         }}
       >
-        Your journey, thoughtfully planned.
+        {t('welcome.subtitle', 'Your journey, thoughtfully planned.')}
       </p>
 
       {/* Modern Suggestion Chips */}

@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { Edit3, Info, X, Train, Plane, Bus, CheckCircle2, Building2, Mountain, Coins, Calendar, Compass, MapPin, Clock, ArrowRight, Check, ChevronDown, ChevronUp, Car, Users } from 'lucide-react';
 import ItineraryTimeline from './ItineraryTimeline';
 import InteractiveDatePicker from './common/InteractiveDatePicker';
+import { useLanguage } from '../i18n/LanguageContext';
 
 /**
  * RecommendedYatra.jsx
@@ -26,6 +27,7 @@ export default function RecommendedYatra({
   onEditCategory,
   planRevisionNotice = '',
 }) {
+  const { t } = useLanguage();
   const [showCategorySelector, setShowCategorySelector] = useState(false);
   const [showHotelSelector, setShowHotelSelector] = useState(false);
   const [showDatePicker, setShowDatePicker] = useState(false);
@@ -830,7 +832,7 @@ export default function RecommendedYatra({
                 gap: '8px',
               }}
             >
-              <Check size={16} /> Confirm Selections & Continue <ArrowRight size={16} />
+              <Check size={16} /> {t('common.confirm', 'Confirm Selections & Continue')} <ArrowRight size={16} />
             </button>
 
             <button
@@ -867,7 +869,7 @@ export default function RecommendedYatra({
                 gap: '6px',
               }}
             >
-              <Edit3 size={16} /> Change My Selections
+              <Edit3 size={16} /> {t('common.edit', 'Change My Selections')}
             </button>
           </div>
         </div>

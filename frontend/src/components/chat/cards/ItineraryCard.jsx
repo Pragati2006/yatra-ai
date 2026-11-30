@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { Calendar, ChevronUp, ChevronDown, CalendarDays, ArrowRight, Sparkles, MapPin, Users, Coins, BookmarkCheck } from 'lucide-react';
 import { InlineMarkdown } from '../MarkdownContent';
 import { upsertItinerary, getAuthToken } from '../../../services/api';
+import { useLanguage } from '../../../i18n/LanguageContext';
 
 /**
  * Visual Day-by-Day Itinerary Card inside the AI Chat Stream.
@@ -21,6 +22,7 @@ export default function ItineraryCard({
   onSwitchToForm = null,
   onRequestSaveAuth = null,
 }) {
+  const { t } = useLanguage();
   const [isExpanded, setIsExpanded] = useState(false);
   const [saveState, setSaveState] = useState('idle'); // 'idle' | 'saving' | 'saved'
 
@@ -270,7 +272,7 @@ export default function ItineraryCard({
           }}
         >
           <CalendarDays size={15} />
-          <span>View Full Itinerary</span>
+          <span>{t('chat.viewFullItinerary', 'View Full Itinerary')}</span>
           <ArrowRight size={14} />
         </button>
 
@@ -324,7 +326,7 @@ export default function ItineraryCard({
           }}
         >
           <BookmarkCheck size={14} />
-          <span>{saveState === 'saved' ? 'Saved' : saveState === 'saving' ? 'Saving...' : 'Save Itinerary'}</span>
+          <span>{saveState === 'saved' ? t('chat.savedItinerary', 'Saved') : saveState === 'saving' ? t('common.saving', 'Saving...') : t('chat.saveItinerary', 'Save Itinerary')}</span>
         </button>
 
         <button
@@ -345,7 +347,7 @@ export default function ItineraryCard({
             cursor: 'pointer',
           }}
         >
-          <span>{isExpanded ? 'Collapse Timeline' : 'Preview Schedule'}</span>
+          <span>{isExpanded ? t('common.close', 'Collapse Timeline') : t('itineraries.previewEdit', 'Preview Schedule')}</span>
           {isExpanded ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
         </button>
       </div>

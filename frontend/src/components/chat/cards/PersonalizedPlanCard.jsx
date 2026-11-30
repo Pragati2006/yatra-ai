@@ -19,6 +19,7 @@ import {
 } from 'lucide-react';
 import { InlineMarkdown } from '../MarkdownContent';
 import { upsertItinerary, getAuthToken } from '../../../services/api';
+import { useLanguage } from '../../../i18n/LanguageContext';
 
 /**
  * Minimal, high-impact Personalized Plan Card for AI Chat stream.
@@ -41,6 +42,7 @@ export default function PersonalizedPlanCard({
   onExplorePlace,
   onRequestSaveAuth = null,
 }) {
+  const { t } = useLanguage();
   const [saveState, setSaveState] = useState('idle');
   if (!recommendation) return null;
 
@@ -475,7 +477,7 @@ export default function PersonalizedPlanCard({
           }}
         >
           <BookmarkCheck size={14} />
-          <span>{saveState === 'saved' ? 'Saved' : saveState === 'saving' ? 'Saving...' : 'Save Itinerary'}</span>
+          <span>{saveState === 'saved' ? t('chat.savedItinerary', 'Saved') : saveState === 'saving' ? t('common.saving', 'Saving...') : t('chat.saveItinerary', 'Save Itinerary')}</span>
         </button>
       </div>
 

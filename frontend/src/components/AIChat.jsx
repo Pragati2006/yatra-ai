@@ -1,6 +1,7 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { MessageSquare, AlertTriangle, Sparkles } from 'lucide-react';
 import { sendChat, streamChat, getChatHistory, saveConversation, saveLocalGuestConversation } from '../services/api';
+import { useLanguage } from '../i18n/LanguageContext';
 import WelcomeScreen from './chat/WelcomeScreen';
 import MessageItem from './chat/MessageItem';
 import MessageComposer from './chat/MessageComposer';
@@ -29,6 +30,7 @@ export default function AIChat({
   onClearLoadedConversation = null,
   onRequestSaveAuth = null,
 }) {
+  const { chatLanguagePref, t } = useLanguage();
   const [messages, setMessages] = useState(() => {
     try {
       const targetSessionId = sharedSessionId || sessionStorage.getItem('yatra_session_id');
@@ -415,6 +417,7 @@ export default function AIChat({
             last_tourism_place: chatState.last_tourism_place,
             last_itinerary_context: chatState.last_itinerary_context,
             pending_options: chatState.pending_options,
+            conversation_language: chatLanguagePref && chatLanguagePref !== 'auto' ? chatLanguagePref : null,
           },
           {
             onToken: (chunk) => {
@@ -452,6 +455,7 @@ export default function AIChat({
           last_tourism_place: chatState.last_tourism_place,
           last_itinerary_context: chatState.last_itinerary_context,
           pending_options: chatState.pending_options,
+          conversation_language: chatLanguagePref && chatLanguagePref !== 'auto' ? chatLanguagePref : null,
         });
       }
 
@@ -485,6 +489,9 @@ export default function AIChat({
         tool_executions: data.tool_executions || null,
         partial_failure: Boolean(data.partial_failure),
         execution_mode: data.execution_mode || null,
+        detected_language: data.detected_language || null,
+        response_language: data.response_language || null,
+        tts_locale: data.tts_locale || null,
         weather: data.weather || data.live_weather || null,
         destination_images: data.destination_images || data.images || null,
         matched_destination: data.matched_destination || data.destination || null,
@@ -784,7 +791,7 @@ export default function AIChat({
               cursor: 'pointer',
             }}
           >
-            Retry
+            {t('common.retry', 'Retry')}
           </button>
         </div>
       )}
@@ -850,7 +857,7 @@ export default function AIChat({
             }}
           >
             <Sparkles size={18} color="var(--burgundy, #58111A)" />
-            <span style={{ fontWeight: 700 }}>Yatra AI is planning your journey...</span>
+            <span style={{ fontWeight: 700 }}>{t('chat.thinking', 'Yatra AI is planning your journey...')}</span>
             <div className="typing-dots" aria-hidden="true" style={{ display: 'inline-flex', gap: '4px', marginLeft: '4px' }}>
               <span className="dot dot-1" style={{ width: '6px', height: '6px', borderRadius: '50%', background: 'var(--burgundy)' }} />
               <span className="dot dot-2" style={{ width: '6px', height: '6px', borderRadius: '50%', background: 'var(--burgundy)' }} />

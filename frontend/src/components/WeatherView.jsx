@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { CloudSun, Mountain, Wind, Droplets, Compass, RefreshCw, AlertTriangle, ArrowLeft } from 'lucide-react';
 import { getWeather } from '../services/api';
+import { useLanguage } from '../i18n/LanguageContext';
 
 const ELEVATION_ZONES = [
   {
@@ -54,6 +55,7 @@ const ELEVATION_ZONES = [
 ];
 
 export default function WeatherView({ onReturnToAssistant }) {
+  const { isRTL, t } = useLanguage();
   const [zones, setZones] = useState(ELEVATION_ZONES);
   const [loading, setLoading] = useState(false);
   const [lastUpdated, setLastUpdated] = useState(null);
@@ -109,14 +111,14 @@ export default function WeatherView({ onReturnToAssistant }) {
               className="btn btn-secondary"
               style={{ fontSize: '0.82rem', padding: '0.4rem 0.85rem', marginBottom: '0.5rem', display: 'inline-flex', alignItems: 'center', gap: '6px' }}
             >
-              <ArrowLeft size={14} /> Return to Yatra AI Companion
+              <ArrowLeft size={14} style={{ transform: isRTL ? 'rotate(180deg)' : 'none' }} /> {t('common.backToAssistant', 'Return to Yatra AI Companion')}
             </button>
           )}
           <h1 style={{ fontFamily: 'var(--font-serif, Cinzel, serif)', fontSize: '1.65rem', fontWeight: 800, color: 'var(--burgundy, #58111A)', margin: 0 }}>
-            Vaishno Devi Multi-Altitude Weather
+            {t('weather.title', 'Vaishno Devi Multi-Altitude Weather')}
           </h1>
           <p style={{ fontSize: '0.84rem', color: 'var(--text-muted, #6B5C5C)', marginTop: '4px', margin: 0 }}>
-            Live meteorological forecasts and altitude advisories along the 13 km sacred yatra track from Katra to Bhairon Ghati.
+            {t('weather.subtitle', 'Live meteorological forecasts and altitude advisories along the 13 km sacred yatra track from Katra to Bhairon Ghati.')}
           </p>
         </div>
 

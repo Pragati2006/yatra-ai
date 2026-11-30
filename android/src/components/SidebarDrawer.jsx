@@ -37,6 +37,7 @@ import {
 } from './Icons';
 import { fetchChatHistory, getCachedChatHistory, clearUserSessionCaches } from '../services/api';
 import { getLocalGuestConversations, getLocalChatMessages } from '../utils/storage';
+import { useLanguage } from '../i18n/LanguageContext';
 
 export default function SidebarDrawer({
   isOpen,
@@ -51,6 +52,7 @@ export default function SidebarDrawer({
   currentSessionId = null,
   activeRoute = 'Assistant',
 }) {
+  const { shortLang, textAlign, rowDirection, t } = useLanguage();
   const insets = useSafeAreaInsets();
   const { width: windowWidth, height: windowHeight } = useWindowDimensions();
   const screenDimensions = Dimensions.get('window');
@@ -256,7 +258,7 @@ export default function SidebarDrawer({
               <YatraLogo size={28} />
               <View style={styles.brandTextGroup}>
                 <Text style={styles.drawerTitle}>YATRA AI</Text>
-                <Text style={styles.drawerSubtitle}>Pilgrimage & Tourism</Text>
+                <Text style={[styles.drawerSubtitle, { textAlign }]}>{t('header.brandSubtitle', 'Pilgrimage & Tourism')}</Text>
               </View>
             </View>
             <TouchableOpacity
@@ -299,7 +301,11 @@ export default function SidebarDrawer({
                 <View style={styles.newChatIconWrapper}>
                   <PlusIcon size={16} color="#FFFFFF" strokeWidth={2.5} />
                 </View>
-                <Text style={styles.newChatText}>New Chat</Text>
+                {shortLang === 'en' ? (
+                  <Text style={styles.newChatText}>New Chat</Text>
+                ) : (
+                  <Text style={styles.newChatText}>{t('common.newChat', 'New Chat')}</Text>
+                )}
               </TouchableOpacity>
 
               {/* 2. Search Conversations */}
@@ -321,7 +327,11 @@ export default function SidebarDrawer({
                     strokeWidth={2.2}
                   />
                 </View>
-                <Text style={styles.navItemLabel}>Search Conversations</Text>
+                {shortLang === 'en' ? (
+                  <Text style={styles.navItemLabel}>Search Conversations</Text>
+                ) : (
+                  <Text style={styles.navItemLabel}>{t('nav.searchConversations', 'Search Conversations')}</Text>
+                )}
               </TouchableOpacity>
 
               {/* Search Conversations Input Field */}
@@ -334,8 +344,8 @@ export default function SidebarDrawer({
                 <SearchIcon size={14} color={colors.textSecondary} strokeWidth={2} />
                 <TextInput
                   ref={searchInputRef}
-                  style={styles.searchInput}
-                  placeholder="Search conversations..."
+                  style={[styles.searchInput, { textAlign }]}
+                  placeholder={t('nav.searchConversations', 'Search conversations...')}
                   placeholderTextColor={colors.textMuted}
                   value={searchQuery}
                   onChangeText={setSearchQuery}
@@ -376,7 +386,11 @@ export default function SidebarDrawer({
                     strokeWidth={activeRoute === 'History' ? 2.4 : 2}
                   />
                 </View>
-                <Text style={[styles.navItemLabel, activeRoute === 'History' && styles.navItemLabelActive]}>Previous Conversations</Text>
+                {shortLang === 'en' ? (
+                  <Text style={[styles.navItemLabel, activeRoute === 'History' && styles.navItemLabelActive]}>Previous Conversations</Text>
+                ) : (
+                  <Text style={[styles.navItemLabel, activeRoute === 'History' && styles.navItemLabelActive]}>{t('nav.history', 'Previous Conversations')}</Text>
+                )}
                 {activeRoute === 'History' && <View style={styles.activeIndicator} />}
               </TouchableOpacity>
 
@@ -446,12 +460,13 @@ export default function SidebarDrawer({
                 SECTION 2: YATRA SERVICES & EXPLORE (Items 4-9)
             ======================================================== */}
             <View style={styles.sectionBlock}>
-              <Text style={styles.sectionTitle}>YATRA SERVICES & EXPLORE</Text>
+              <Text style={[styles.sectionTitle, { textAlign }]}>{t('nav.yatraServices', 'YATRA SERVICES & EXPLORE')}</Text>
 
               {/* 4. Assistant */}
               <TouchableOpacity
                 style={[
                   styles.navItem,
+                  { flexDirection: rowDirection },
                   activeRoute === 'Assistant' && styles.navItemActive,
                 ]}
                 onPress={() => {
@@ -468,7 +483,11 @@ export default function SidebarDrawer({
                     strokeWidth={activeRoute === 'Assistant' ? 2.4 : 2}
                   />
                 </View>
-                <Text style={[styles.navItemLabel, activeRoute === 'Assistant' && styles.navItemLabelActive]}>Assistant</Text>
+                {shortLang === 'en' ? (
+                  <Text style={[styles.navItemLabel, activeRoute === 'Assistant' && styles.navItemLabelActive]}>Assistant</Text>
+                ) : (
+                  <Text style={[styles.navItemLabel, activeRoute === 'Assistant' && styles.navItemLabelActive]}>{t('nav.assistant', 'Assistant')}</Text>
+                )}
                 {activeRoute === 'Assistant' && <View style={styles.activeIndicator} />}
               </TouchableOpacity>
 
@@ -476,6 +495,7 @@ export default function SidebarDrawer({
               <TouchableOpacity
                 style={[
                   styles.navItem,
+                  { flexDirection: rowDirection },
                   activeRoute === 'Itineraries' && styles.navItemActive,
                 ]}
                 onPress={() => {
@@ -492,7 +512,11 @@ export default function SidebarDrawer({
                     strokeWidth={activeRoute === 'Itineraries' ? 2.4 : 2}
                   />
                 </View>
-                <Text style={[styles.navItemLabel, activeRoute === 'Itineraries' && styles.navItemLabelActive]}>Itineraries</Text>
+                {shortLang === 'en' ? (
+                  <Text style={[styles.navItemLabel, activeRoute === 'Itineraries' && styles.navItemLabelActive]}>Itineraries</Text>
+                ) : (
+                  <Text style={[styles.navItemLabel, activeRoute === 'Itineraries' && styles.navItemLabelActive]}>{t('nav.itineraries', 'Itineraries')}</Text>
+                )}
                 {activeRoute === 'Itineraries' && <View style={styles.activeIndicator} />}
               </TouchableOpacity>
 
@@ -500,6 +524,7 @@ export default function SidebarDrawer({
               <TouchableOpacity
                 style={[
                   styles.navItem,
+                  { flexDirection: rowDirection },
                   activeRoute === 'Booking' && styles.navItemActive,
                 ]}
                 onPress={() => {
@@ -516,7 +541,11 @@ export default function SidebarDrawer({
                     strokeWidth={activeRoute === 'Booking' ? 2.4 : 2}
                   />
                 </View>
-                <Text style={[styles.navItemLabel, activeRoute === 'Booking' && styles.navItemLabelActive]}>Booking / Parchi</Text>
+                {shortLang === 'en' ? (
+                  <Text style={[styles.navItemLabel, activeRoute === 'Booking' && styles.navItemLabelActive]}>Booking / Parchi</Text>
+                ) : (
+                  <Text style={[styles.navItemLabel, activeRoute === 'Booking' && styles.navItemLabelActive]}>{t('nav.booking', 'Booking / Parchi')}</Text>
+                )}
                 {activeRoute === 'Booking' && <View style={styles.activeIndicator} />}
               </TouchableOpacity>
 
@@ -524,6 +553,7 @@ export default function SidebarDrawer({
               <TouchableOpacity
                 style={[
                   styles.navItem,
+                  { flexDirection: rowDirection },
                   (activeRoute === 'Stay' || activeRoute === 'Accommodation') && styles.navItemActive,
                 ]}
                 onPress={() => {
@@ -540,7 +570,11 @@ export default function SidebarDrawer({
                     strokeWidth={activeRoute === 'Stay' || activeRoute === 'Accommodation' ? 2.4 : 2}
                   />
                 </View>
-                <Text style={[styles.navItemLabel, (activeRoute === 'Stay' || activeRoute === 'Accommodation') && styles.navItemLabelActive]}>Accommodation / Bhawans</Text>
+                {shortLang === 'en' ? (
+                  <Text style={[styles.navItemLabel, (activeRoute === 'Stay' || activeRoute === 'Accommodation') && styles.navItemLabelActive]}>Accommodation / Bhawans</Text>
+                ) : (
+                  <Text style={[styles.navItemLabel, (activeRoute === 'Stay' || activeRoute === 'Accommodation') && styles.navItemLabelActive]}>{t('nav.accommodation', 'Accommodation / Bhawans')}</Text>
+                )}
                 {(activeRoute === 'Stay' || activeRoute === 'Accommodation') && (
                   <View style={styles.activeIndicator} />
                 )}
@@ -550,6 +584,7 @@ export default function SidebarDrawer({
               <TouchableOpacity
                 style={[
                   styles.navItem,
+                  { flexDirection: rowDirection },
                   activeRoute === 'Transport' && styles.navItemActive,
                 ]}
                 onPress={() => {
@@ -566,7 +601,11 @@ export default function SidebarDrawer({
                     strokeWidth={activeRoute === 'Transport' ? 2.4 : 2}
                   />
                 </View>
-                <Text style={[styles.navItemLabel, activeRoute === 'Transport' && styles.navItemLabelActive]}>Transport / Schedules</Text>
+                {shortLang === 'en' ? (
+                  <Text style={[styles.navItemLabel, activeRoute === 'Transport' && styles.navItemLabelActive]}>Transport / Schedules</Text>
+                ) : (
+                  <Text style={[styles.navItemLabel, activeRoute === 'Transport' && styles.navItemLabelActive]}>{t('nav.transport', 'Transport / Schedules')}</Text>
+                )}
                 {activeRoute === 'Transport' && <View style={styles.activeIndicator} />}
               </TouchableOpacity>
 
@@ -574,6 +613,7 @@ export default function SidebarDrawer({
               <TouchableOpacity
                 style={[
                   styles.navItem,
+                  { flexDirection: rowDirection },
                   (activeRoute === 'Destinations' || activeRoute === 'Tourism') &&
                     styles.navItemActive,
                 ]}
@@ -593,7 +633,11 @@ export default function SidebarDrawer({
                     }
                   />
                 </View>
-                <Text style={[styles.navItemLabel, (activeRoute === 'Destinations' || activeRoute === 'Tourism') && styles.navItemLabelActive]}>Sightseeing / Destinations</Text>
+                {shortLang === 'en' ? (
+                  <Text style={[styles.navItemLabel, (activeRoute === 'Destinations' || activeRoute === 'Tourism') && styles.navItemLabelActive]}>Sightseeing / Destinations</Text>
+                ) : (
+                  <Text style={[styles.navItemLabel, (activeRoute === 'Destinations' || activeRoute === 'Tourism') && styles.navItemLabelActive]}>{t('nav.sightseeing', 'Sightseeing / Destinations')}</Text>
+                )}
                 {(activeRoute === 'Destinations' || activeRoute === 'Tourism') && (
                   <View style={styles.activeIndicator} />
                 )}
@@ -603,6 +647,7 @@ export default function SidebarDrawer({
               <TouchableOpacity
                 style={[
                   styles.navItem,
+                  { flexDirection: rowDirection },
                   activeRoute === 'Weather' && styles.navItemActive,
                 ]}
                 onPress={() => {
@@ -619,7 +664,11 @@ export default function SidebarDrawer({
                     strokeWidth={activeRoute === 'Weather' ? 2.4 : 2}
                   />
                 </View>
-                <Text style={[styles.navItemLabel, activeRoute === 'Weather' && styles.navItemLabelActive]}>Weather Guidance</Text>
+                {shortLang === 'en' ? (
+                  <Text style={[styles.navItemLabel, activeRoute === 'Weather' && styles.navItemLabelActive]}>Weather Guidance</Text>
+                ) : (
+                  <Text style={[styles.navItemLabel, activeRoute === 'Weather' && styles.navItemLabelActive]}>{t('nav.weather', 'Weather Guidance')}</Text>
+                )}
                 {activeRoute === 'Weather' && <View style={styles.activeIndicator} />}
               </TouchableOpacity>
             </View>
@@ -628,12 +677,13 @@ export default function SidebarDrawer({
                 SECTION 3: SETTINGS & ACCOUNT (Items 10, 11, 12)
             ======================================================== */}
             <View style={[styles.sectionBlock, styles.drawerFooter]}>
-              <Text style={styles.sectionTitle}>SETTINGS & ACCOUNT</Text>
+              <Text style={[styles.sectionTitle, { textAlign }]}>{t('nav.settings', 'SETTINGS & ACCOUNT')}</Text>
 
               {/* 10. Settings / Server */}
               <TouchableOpacity
                 style={[
                   styles.navItem,
+                  { flexDirection: rowDirection },
                   (activeRoute === 'Settings' || activeRoute === 'SettingsModal') &&
                     styles.navItemActive,
                 ]}
@@ -648,13 +698,18 @@ export default function SidebarDrawer({
                 <View style={styles.navIconWrapper}>
                   <SettingsIcon size={18} color={colors.royalPlum} strokeWidth={2} />
                 </View>
-                <Text style={styles.navItemLabel}>Settings / Server</Text>
+                {shortLang === 'en' ? (
+                  <Text style={styles.navItemLabel}>Settings / Server</Text>
+                ) : (
+                  <Text style={styles.navItemLabel}>{t('nav.settings', 'Settings / Server')}</Text>
+                )}
               </TouchableOpacity>
 
               {/* 11. Devotee Profile / Sign In */}
               <TouchableOpacity
                 style={[
                   styles.navItem,
+                  { flexDirection: rowDirection },
                   activeRoute === 'Auth' && styles.navItemActive,
                 ]}
                 onPress={() => {
@@ -669,7 +724,11 @@ export default function SidebarDrawer({
                   <UserIcon size={18} color={colors.royalPlum} strokeWidth={2} />
                 </View>
                 <View style={styles.labelCol}>
-                  <Text style={styles.navItemLabel}>Devotee Profile / Sign In</Text>
+                  {shortLang === 'en' ? (
+                    <Text style={styles.navItemLabel}>Devotee Profile / Sign In</Text>
+                  ) : (
+                    <Text style={styles.navItemLabel}>{t('nav.guestProfile', 'Devotee Profile / Sign In')}</Text>
+                  )}
                   {user ? (
                     <Text style={styles.userSubtitle} numberOfLines={1}>
                       {user.name || user.email || user.phone || 'Devotee Account'}
@@ -680,7 +739,7 @@ export default function SidebarDrawer({
 
               {/* 12. Sign Out */}
               <TouchableOpacity
-                style={styles.navItem}
+                style={[styles.navItem, { flexDirection: rowDirection }]}
                 onPress={() => {
                   onClose();
                   if (onLogout) onLogout();
@@ -691,7 +750,11 @@ export default function SidebarDrawer({
                 <View style={styles.navIconWrapper}>
                   <LogOutIcon size={18} color={colors.danger || '#C75A60'} strokeWidth={2} />
                 </View>
-                <Text style={[styles.navItemLabel, styles.logoutLabel]}>Sign Out</Text>
+                {shortLang === 'en' ? (
+                  <Text style={[styles.navItemLabel, styles.logoutLabel]}>Sign Out</Text>
+                ) : (
+                  <Text style={[styles.navItemLabel, styles.logoutLabel]}>{t('common.signOut', 'Sign Out')}</Text>
+                )}
               </TouchableOpacity>
             </View>
           </ScrollView>
