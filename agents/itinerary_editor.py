@@ -908,6 +908,41 @@ def preview_itinerary_edit(
                 raise ItineraryEditValidationError("travellers_count must be a positive integer.", status_code=400) from exc
             after["travellers_count"] = pax
             diff_summary.append(f"Travellers count updated to {pax}.")
+    # 10. Regenerate entire itinerary (stateless guest & authenticated preview)
+    elif op == "regenerate_itinerary":
+        prefs = dict(after.get("preferences") or {})
+        if isinstance(edit_payload.get("preferences"), dict):
+            prefs.update(edit_payload["preferences"])
+        req_regen = dict(after.get("request") or {})
+        req_regen["destination"] = edit_payload.get("destination") or after.get("destination") or "Shri Mata Vaishno Devi Shrine"
+        req_regen["origin"] = edit_payload.get("origin") or req_regen.get("origin") or "New Delhi"
+        req_regen["duration_days"] = int(edit_payload.get("duration_days") or after.get("duration_days") or len(days) or 4)
+        req_regen["pax"] = int(edit_payload.get("travellers_count") or after.get("travellers_count") or 2)
+        if edit_payload.get("start_date") or after.get("start_date"):
+            req_regen["start_date"] = edit_payload.get("start_date") or after.get("start_date")
+        if prefs.get("pace"):
+            req_regen["pace"] = prefs["pace"]
+        if prefs.get("budget"):
+            req_regen["budget"] = prefs["budget"]
+        regen_full = generate_guest_itinerary_payload({
+            **req_regen,
+            "title": edit_payload.get("title") or after.get("title"),
+            "preferences": prefs,
+            "instruction": edit_payload.get("instruction"),
+        })
+        after["days"] = regen_full["days"]
+        days = after["days"]
+        after["preferences"] = regen_full["preferences"]
+        after["recommendations"] = regen_full.get("recommendations", [])
+        after["budget_evaluation"] = regen_full.get("budget_estimate")
+        if regen_full.get("start_date"):
+            after["start_date"] = regen_full["start_date"]
+        if regen_full.get("end_date"):
+            after["end_date"] = regen_full["end_date"]
+        affected_days = [int(d.get("day_number") or (i + 1)) for i, d in enumerate(days)]
+        diff_summary.append(
+            f"Regenerated complete {len(days)}-day itinerary for {after['destination']} ({prefs.get('pace', 'balanced')} pace)."
+        )
     else:
         raise ItineraryEditValidationError(f"Unsupported edit operation: '{op}'.", status_code=400)
 
@@ -925,4 +960,151 @@ def preview_itinerary_edit(
         "requires_confirmation": requires_confirmation,
         "validation_source": validation_source,
     }
+
+
+def generate_guest_itinerary_payload(spec: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """
+    Statelessly generates a complete, normalized day-by-day pilgrimage itinerary
+    with sightseeing, transport, hotel, and budget recommendations for guest or
+    authenticated preview without writing to any database.
+    """
+    params = dict(spec or {})
+    destination = str(params.get("destination") or "Shri Mata Vaishno Devi Shrine").strip() or "Shri Mata Vaishno Devi Shrine"
+    origin = str(params.get("origin") or "New Delhi").strip() or "New Delhi"
+
+    try:
+        duration_days = itinerary_agent.validate_duration(
+            params.get("duration_days") if params.get("duration_days") is not None else 4,
+            allow_none=False,
+        )
+    except ValueError as exc:
+        raise ItineraryEditValidationError(str(exc), status_code=400) from exc
+
+    try:
+        travellers_count = max(1, min(30, int(params.get("travellers_count") or params.get("pax") or 2)))
+    except (TypeError, ValueError) as exc:
+        raise ItineraryEditValidationError("travellers_count must be a positive integer.", status_code=400) from exc
+
+    prefs = dict(params.get("preferences") or {}) if isinstance(params.get("preferences"), dict) else {}
+    if params.get("pace"):
+        prefs["pace"] = str(params["pace"]).strip().lower()
+    if params.get("budget") is not None and str(params.get("budget")).strip() != "":
+        try:
+            prefs["budget"] = max(1000, int(float(params["budget"])))
+        except (TypeError, ValueError):
+            pass
+    if params.get("travel_style"):
+        prefs["travel_style"] = str(params["travel_style"]).strip().lower()
+    if params.get("instruction"):
+        prefs["instruction"] = str(params["instruction"]).strip()
+
+    pace = prefs.get("pace", "balanced")
+    start_date = str(params.get("start_date") or "").strip() or None
+    mode = str(params.get("mode") or "train").strip().lower()
+    category = str(params.get("category") or "Normal Darshan").strip()
+    sightseeing_places = params.get("sightseeing_places") if isinstance(params.get("sightseeing_places"), list) else []
+
+    raw_days = itinerary_agent.generate_default_itinerary({
+        "destination": destination,
+        "origin": origin,
+        "start_date": start_date,
+        "duration_days": duration_days,
+        "pax": travellers_count,
+        "mode": mode,
+        "category": category,
+        "sightseeing_places": sightseeing_places,
+    })
+
+    # Apply requested destination & pace nuances deterministically
+    normalized_days: List[Dict[str, Any]] = []
+    for idx, d in enumerate(raw_days):
+        day_obj = copy.deepcopy(d) if isinstance(d, dict) else {"day_number": idx + 1, "activities": []}
+        d_num = int(day_obj.get("day_number") or (idx + 1))
+        day_obj["day_number"] = d_num
+        if pace == "relaxed" and isinstance(day_obj.get("activities"), list) and len(day_obj["activities"]) > 2:
+            day_obj["activities"] = day_obj["activities"][:2]
+        elif pace == "devotional" and d_num == 2 and isinstance(day_obj.get("activities"), list):
+            day_obj["activities"].append({
+                "time": "06:30 PM",
+                "duration": "1.5 hrs",
+                "activity": "Attend Evening Atka Aarti at Vaishno Devi Bhawan",
+                "place": "Shri Mata Vaishno Devi Bhawan",
+                "notes": "Requires advance booking at Shrine Board counter/portal.",
+            })
+        elif pace == "packed" and d_num >= 2 and isinstance(day_obj.get("activities"), list):
+            extra_spot = "Baba Dhansar" if d_num % 2 == 1 else "Nau Devi Cave Temple"
+            if not any(extra_spot.lower() in str(a).lower() for a in day_obj["activities"]):
+                day_obj["activities"].append({
+                    "time": "04:30 PM",
+                    "duration": "1.5 hrs",
+                    "activity": f"Evening excursion to {extra_spot}",
+                    "place": extra_spot,
+                    "notes": "Added for comprehensive sightseeing pace.",
+                })
+        if "patnitop" in destination.lower() and d_num == max(2, duration_days - 1):
+            day_obj["title"] = f"Day {d_num}: Patnitop & Sanasar Scenic Hill Excursion"
+            day_obj.setdefault("activities", []).append({
+                "time": "11:00 AM",
+                "duration": "3 hrs",
+                "activity": "Visit Nathatop & Sanasar meadows in Patnitop",
+                "place": "Patnitop",
+                "notes": "",
+            })
+        elif "shiv khori" in destination.lower() and d_num == max(2, duration_days - 1):
+            day_obj["title"] = f"Day {d_num}: Shiv Khori Sacred Cave Yatra"
+            day_obj.setdefault("activities", []).append({
+                "time": "09:30 AM",
+                "duration": "3.5 hrs",
+                "activity": "Darshan at Shiv Khori Cave Shrine (Ransoo)",
+                "place": "Shiv Khori",
+                "notes": "",
+            })
+        normalized_days.append(day_obj)
+
+    title = str(params.get("title") or f"{destination} ({duration_days} Days)").strip()
+    nights = max(1, duration_days - 1)
+    est_transport = (850 if mode == "train" else 4200) * travellers_count * 2
+    est_stay = 2400 * max(1, (travellers_count + 1) // 2) * nights
+    est_meals = 400 * travellers_count * duration_days
+    est_total = est_transport + est_stay + est_meals
+    user_budget = prefs.get("budget")
+
+    normalized = normalize_itinerary_data({
+        "title": title,
+        "destination": destination,
+        "start_date": start_date,
+        "duration_days": duration_days,
+        "travellers_count": travellers_count,
+        "preferences": prefs,
+        "request": {
+            "origin": origin,
+            "destination": destination,
+            "start_date": start_date,
+            "duration_days": duration_days,
+            "pax": travellers_count,
+            "mode": mode,
+            "category": category,
+            "pace": pace,
+            **({"budget": user_budget} if user_budget else {}),
+        },
+        "days": normalized_days,
+        "budget_evaluation": {
+            "transport_estimate": est_transport,
+            "accommodation_estimate": est_stay,
+            "meals_estimate": est_meals,
+            "estimated_total": est_total,
+            "per_person": round(est_total / travellers_count),
+            "target_budget": user_budget,
+            "within_budget": (est_total <= user_budget) if user_budget else True,
+        },
+        "recommendations": [
+            "Collect mandatory RFID Yatra Parchi free at Katra Registration Counter or maavaishnodevi.org.",
+            f"Recommended departure mode from {origin}: Direct/connecting {mode.title()} to Katra (SVDK) / Jammu.",
+            "Book Shrine Board Bhawan (Niharika / Shakti Bhawan) or verified Katra stay in advance.",
+            "Carry warm woollens for Bhawan (~1,585 m) and Bhairon Temple (~2,011 m).",
+        ],
+    }, title_fallback=title)
+    normalized["budget_estimate"] = normalized.get("budget_evaluation")
+    return normalized
+
 

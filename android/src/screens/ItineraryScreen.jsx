@@ -48,6 +48,11 @@ import {
   updateItineraryMemberRole,
   revokeItineraryMember,
   revokeItineraryInvite,
+  getAuthMe,
+  previewGuestItineraryEdit,
+  getGuestItinerarySession,
+  setGuestItinerarySession,
+  clearGuestItinerarySession,
 } from '../services/api';
 import { useLanguage } from '../i18n/LanguageContext';
 
@@ -73,7 +78,17 @@ export default function ItineraryScreen({ route, navigation }) {
 
   // Collaborative saved itinerary state (Phase 8.8.58)
   const [savedRecord, setSavedRecord] = useState(params.savedItinerary || null);
-  const recData = savedRecord?.data || {};
+  const [guestDraft, setGuestDraft] = useState(
+    () =>
+      params.guestItineraryDraft ||
+      params.itinerary ||
+      params.recommendation?.itinerary ||
+      params.plan?.itinerary ||
+      getGuestItinerarySession().draft ||
+      null
+  );
+  const [guestUndoStack, setGuestUndoStack] = useState(() => getGuestItinerarySession().undoStack || []);
+  const recData = savedRecord?.data || guestDraft || {};
 
   const destination =
     savedRecord?.destination ||
@@ -154,6 +169,13 @@ export default function ItineraryScreen({ route, navigation }) {
   const [shareInfo, setShareInfo] = useState({ members: [], invites: [] });
   const [shareRole, setShareRole] = useState('VIEWER');
   const [latestInvite, setLatestInvite] = useState(null);
+  const [isSavingToAccount, setIsSavingToAccount] = useState(false);
+  const [pendingResumeAction, setPendingResumeAction] = useState(null);
+  const savingInFlightRef = useRef(false);
+  const activeResumeKeyRef = useRef(null);
+  const stableDraftSourceKeyRef = useRef(
+    params.sessionId ? `android-itin-${params.sessionId}` : `android-guest-${Date.now().toString(36)}`
+  );
 
   useEffect(() => {
     const id = params.itineraryId || params.savedItinerary?.itinerary_id;
@@ -167,53 +189,160 @@ export default function ItineraryScreen({ route, navigation }) {
   }, [params.itineraryId, params.savedItinerary]);
 
   // Day-wise Schedule data
-  const activeItinSource = savedRecord?.data || params.itinerary || params.recommendation?.itinerary || params.plan?.itinerary || null;
+  const activeItinSource = savedRecord?.data || guestDraft || params.itinerary || params.recommendation?.itinerary || params.plan?.itinerary || null;
   const rawItin = activeItinSource;
   const itinDays = activeItinSource?.days || (Array.isArray(activeItinSource) ? activeItinSource : []);
-  const myRole = savedRecord?.my_role || 'OWNER';
+  const isGuestMode = !savedRecord?.itinerary_id;
+  const myRole = savedRecord?.my_role || 'GUEST';
   const canEdit = savedRecord ? savedRecord.can_edit : true;
-  const isOwner = savedRecord ? savedRecord.is_owner : true;
+  const isOwner = savedRecord ? savedRecord.is_owner : false;
 
-  const handleSaveToAccount = async () => {
+  const buildCurrentDraftPayload = () => {
+    const daysPayload =
+      itinDays && itinDays.length > 0
+        ? itinDays
+        : [
+            { day_number: 1, title: 'Arrival at Katra Base Camp', activities: ['Hotel check-in & RFID card collection'] },
+            { day_number: 2, title: 'Sacred Trek & Mata Vaishno Devi Darshan', activities: ['Trek via Ardhkuwari to Bhawan & Bhairavnath Temple'] },
+          ];
+    return {
+      title: guestDraft?.title || `${destination} (${duration} Days)`,
+      destination,
+      start_date: startDate,
+      duration_days: guestDraft?.duration_days || daysPayload.length || duration,
+      travellers_count: pax,
+      request: req,
+      preferences: guestDraft?.preferences || {},
+      recommendations: guestDraft?.recommendations || [],
+      budget_evaluation: guestDraft?.budget_evaluation,
+      days: daysPayload,
+    };
+  };
+
+  const persistCurrentDraftForUser = async (openShareAfterSave = false) => {
+    if (savingInFlightRef.current) return null;
+    savingInFlightRef.current = true;
+    setIsSavingToAccount(true);
+    const draftPayload = buildCurrentDraftPayload();
+    setGuestItinerarySession(draftPayload, guestUndoStack);
+
     try {
-      const daysPayload =
-        itinDays && itinDays.length > 0
-          ? itinDays
-          : [
-              { day_number: 1, title: 'Arrival at Katra Base Camp', activities: ['Hotel check-in & RFID card collection'] },
-              { day_number: 2, title: 'Sacred Trek & Mata Vaishno Devi Darshan', activities: ['Trek via Ardhkuwari to Bhawan & Bhairavnath Temple'] },
-            ];
       const res = await upsertItinerary({
-        title: `${destination} (${duration} Days)`,
+        title: draftPayload.title,
         itineraryId: savedRecord?.itinerary_id || null,
-        sourceKey: params.sessionId ? `android-itin-${params.sessionId}` : null,
-        itinerary: {
-          title: `${destination} (${duration} Days)`,
-          destination,
-          start_date: startDate,
-          duration_days: duration,
-          travellers_count: pax,
-          request: req,
-          days: daysPayload,
-        },
+        sourceKey: stableDraftSourceKeyRef.current,
+        itinerary: draftPayload,
       });
-      if (res?.itinerary) {
-        setSavedRecord(res.itinerary);
+      if (!res?.itinerary) {
+        throw new Error('Server did not return a saved itinerary record.');
+      }
+      setSavedRecord(res.itinerary);
+      clearGuestItinerarySession();
+      setPendingResumeAction(null);
+      navigation?.setParams?.({ completedAuthAction: undefined, authCompletedAt: undefined });
+      if (openShareAfterSave) {
+        setShareVisible(true);
+        try {
+          const sRes = await listItineraryShares(res.itinerary.itinerary_id);
+          setShareInfo({ members: sRes.members || [], invites: sRes.invites || [] });
+        } catch (shareErr) {
+          Alert.alert(
+            'Itinerary Saved',
+            shareErr?.message || 'Saved to My Itineraries, though share details could not be loaded immediately.'
+          );
+        }
+      } else {
         Alert.alert('Itinerary Saved', 'Saved to My Itineraries cleanly without duplicates.');
       }
+      return res.itinerary;
+    } finally {
+      savingInFlightRef.current = false;
+      setIsSavingToAccount(false);
+    }
+  };
+
+  const clearPendingResume = () => {
+    activeResumeKeyRef.current = null;
+    setPendingResumeAction(null);
+    navigation?.setParams?.({ completedAuthAction: undefined, authCompletedAt: undefined });
+  };
+
+  const runResumeSaveOrShare = async (action) => {
+    setPendingResumeAction(action);
+    try {
+      await persistCurrentDraftForUser(action === 'share');
     } catch (err) {
-      Alert.alert('Sign In Required', err?.message || 'Sign in via Email OTP to save, edit, or share this itinerary.');
+      activeResumeKeyRef.current = null;
+      const draftPayload = buildCurrentDraftPayload();
+      setGuestItinerarySession(draftPayload, guestUndoStack);
+      Alert.alert(
+        action === 'share' ? 'Could Not Complete Share' : 'Could Not Save Itinerary',
+        `${err?.message || 'Unable to save your itinerary right now.'}\n\nYour itinerary and edits remain preserved in this session.`,
+        [
+          { text: 'Cancel', style: 'cancel', onPress: clearPendingResume },
+          { text: 'Retry', onPress: () => runResumeSaveOrShare(action) },
+        ]
+      );
+    }
+  };
+
+  useEffect(() => {
+    const completedAction = route?.params?.completedAuthAction;
+    if (!completedAction || savedRecord?.itinerary_id) return;
+    const resumeKey = `${completedAction}:${route?.params?.authCompletedAt || 'default'}`;
+    if (activeResumeKeyRef.current === resumeKey || savingInFlightRef.current) return;
+    activeResumeKeyRef.current = resumeKey;
+    runResumeSaveOrShare(completedAction);
+  }, [route?.params?.completedAuthAction, route?.params?.authCompletedAt]);
+
+  const handleSaveToAccount = async () => {
+    if (isSavingToAccount || savingInFlightRef.current) return;
+    let me = null;
+    try {
+      me = await getAuthMe();
+    } catch {
+      me = null;
+    }
+    if (!me?.authenticated || !me?.user) {
+      const draftPayload = buildCurrentDraftPayload();
+      setGuestItinerarySession(draftPayload, guestUndoStack);
+      navigation.navigate('Auth', {
+        returnScreen: 'Itinerary',
+        returnAction: 'save',
+        returnParams: { guestItineraryDraft: draftPayload },
+      });
+      return;
+    }
+
+    try {
+      await persistCurrentDraftForUser(false);
+    } catch (err) {
+      Alert.alert(
+        'Save Failed',
+        `${err?.message || 'Unable to save itinerary right now.'}\n\nYour draft and edits remain preserved.`,
+        [
+          { text: 'Cancel', style: 'cancel' },
+          { text: 'Retry', onPress: handleSaveToAccount },
+        ]
+      );
     }
   };
 
   const triggerEditPreview = async (explicitPayload = null) => {
-    if (!savedRecord?.itinerary_id) {
-      Alert.alert('Save First', 'Please tap "Save to Itineraries" before applying partial edits.');
-      return;
-    }
     const payload =
       explicitPayload ||
-      (editOp === 'regenerate_day'
+      (editOp === 'regenerate_itinerary'
+        ? {
+            operation: 'regenerate_itinerary',
+            destination,
+            origin,
+            duration_days: parseInt(durDaysInput, 10) || duration,
+            travellers_count: pax,
+            start_date: startDate,
+            preferences: { pace: guestDraft?.preferences?.pace || 'balanced' },
+            instruction: aiInstruction.trim() || undefined,
+          }
+        : editOp === 'regenerate_day'
         ? { operation: 'regenerate_day', day_number: selectedDayNum, instruction: aiInstruction.trim() || undefined }
         : editOp === 'add_destination'
         ? { operation: 'add_destination', day_number: selectedDayNum, place: editPlace.trim(), time: editTime.trim(), duration: editDurStr.trim() }
@@ -224,6 +353,30 @@ export default function ItineraryScreen({ route, navigation }) {
         : { operation: 'adjust_duration', duration_days: parseInt(durDaysInput, 10) || duration });
     try {
       setConfirmImpact(false);
+      if (!savedRecord?.itinerary_id) {
+        const currentObj = buildCurrentDraftPayload();
+        try {
+          const res = await previewGuestItineraryEdit(currentObj, payload);
+          setPreviewState(res.preview);
+          setPendingPayload(payload);
+        } catch {
+          const before = JSON.parse(JSON.stringify(currentObj));
+          const after = JSON.parse(JSON.stringify(before));
+          if (payload.operation === 'regenerate_day') {
+            const idx = (after.days || []).findIndex((d) => Number(d.day_number) === Number(payload.day_number));
+            if (idx >= 0) after.days[idx].title = `Day ${payload.day_number}: Refined Schedule${payload.instruction ? ` (${payload.instruction})` : ''}`;
+          } else if (payload.operation === 'add_destination') {
+            const idx = (after.days || []).findIndex((d) => Number(d.day_number) === Number(payload.day_number));
+            if (idx >= 0) after.days[idx].activities = [...(after.days[idx].activities || []), { time: payload.time || '02:30 PM', duration: payload.duration || '2 hrs', activity: `Visit ${payload.place}`, place: payload.place }];
+          } else if (payload.operation === 'regenerate_itinerary') {
+            after.days = [...(after.days || [])];
+            if (after.days[0]) after.days[0].title = `${destination} Day 1 (${payload.preferences?.pace || 'balanced'} pace)`;
+          }
+          setPreviewState({ operation: payload.operation, before, after, diff_summary: [`Updated guest draft (${payload.operation}).`], requires_confirmation: false });
+          setPendingPayload(payload);
+        }
+        return;
+      }
       const res = await previewItineraryEdit(savedRecord.itinerary_id, payload);
       setPreviewState(res.preview);
       setPendingPayload(payload);
@@ -233,8 +386,24 @@ export default function ItineraryScreen({ route, navigation }) {
   };
 
   const handleApplyPreview = async () => {
-    if (!savedRecord?.itinerary_id || !pendingPayload) return;
+    if (!pendingPayload) return;
     try {
+      if (!savedRecord?.itinerary_id) {
+        if (previewState?.requires_confirmation && !confirmImpact) {
+          Alert.alert('Confirm Impact', 'Please confirm the schedule impact checkbox before applying.');
+          return;
+        }
+        const prevSnapshot = buildCurrentDraftPayload();
+        const nextStack = [...guestUndoStack, prevSnapshot];
+        setGuestUndoStack(nextStack);
+        setGuestDraft(previewState.after);
+        setGuestItinerarySession(previewState.after, nextStack);
+        if (previewState.after?.duration_days) setDurDaysInput(String(previewState.after.duration_days));
+        if (previewState.after?.start_date) setStartDate(previewState.after.start_date);
+        setPreviewState(null);
+        setPendingPayload(null);
+        return;
+      }
       const res = await applyItineraryEdit(savedRecord.itinerary_id, {
         ...pendingPayload,
         expected_revision: previewState?.expected_revision ?? savedRecord.revision,
@@ -249,7 +418,15 @@ export default function ItineraryScreen({ route, navigation }) {
   };
 
   const handleUndo = async () => {
-    if (!savedRecord?.itinerary_id) return;
+    if (!savedRecord?.itinerary_id) {
+      if (!guestUndoStack.length) return;
+      const nextStack = [...guestUndoStack];
+      const prevSnapshot = nextStack.pop();
+      setGuestUndoStack(nextStack);
+      setGuestDraft(prevSnapshot);
+      setGuestItinerarySession(prevSnapshot, nextStack);
+      return;
+    }
     try {
       const res = await undoItineraryEdit(savedRecord.itinerary_id, savedRecord.revision);
       if (res?.itinerary) setSavedRecord(res.itinerary);
@@ -260,7 +437,35 @@ export default function ItineraryScreen({ route, navigation }) {
 
   const openShares = async () => {
     if (!savedRecord?.itinerary_id) {
-      Alert.alert('Save First', 'Save this itinerary before sharing with travel companions.');
+      if (isSavingToAccount || savingInFlightRef.current) return;
+      let me = null;
+      try {
+        me = await getAuthMe();
+      } catch {
+        me = null;
+      }
+      if (!me?.authenticated || !me?.user) {
+        const draftPayload = buildCurrentDraftPayload();
+        setGuestItinerarySession(draftPayload, guestUndoStack);
+        navigation.navigate('Auth', {
+          returnScreen: 'Itinerary',
+          returnAction: 'share',
+          returnParams: { guestItineraryDraft: draftPayload },
+        });
+        return;
+      }
+      try {
+        await persistCurrentDraftForUser(true);
+      } catch (err) {
+        Alert.alert(
+          'Share Unavailable',
+          `${err?.message || 'Unable to save before sharing right now.'}\n\nYour draft and edits remain preserved.`,
+          [
+            { text: 'Cancel', style: 'cancel' },
+            { text: 'Retry', onPress: openShares },
+          ]
+        );
+      }
       return;
     }
     setShareVisible(true);
@@ -374,10 +579,45 @@ export default function ItineraryScreen({ route, navigation }) {
           {/* Save / Partial Edit / Undo / Share Bar */}
           <View style={styles.collabToolbar}>
             {!savedRecord ? (
-              <TouchableOpacity style={styles.collabPrimaryPill} onPress={handleSaveToAccount}>
-                <CheckIcon size={13} color="#FFFFFF" />
-                <Text style={styles.collabPrimaryText}>Save to Itineraries</Text>
-              </TouchableOpacity>
+              <>
+                <View style={styles.roleBadgePill}>
+                  <Text style={styles.roleBadgeText}>GUEST SESSION</Text>
+                </View>
+                <TouchableOpacity style={styles.collabActionPill} onPress={() => setEditMode((v) => !v)}>
+                  <EditIcon size={13} color={colors.royalPlum} />
+                  <Text style={styles.collabActionText}>{editMode ? 'Close Editor' : 'Smart Edit'}</Text>
+                </TouchableOpacity>
+                {guestUndoStack.length > 0 && (
+                  <TouchableOpacity style={styles.collabActionPill} onPress={handleUndo}>
+                    <UndoIcon size={13} color={colors.royalPlum} />
+                    <Text style={styles.collabActionText}>Undo</Text>
+                  </TouchableOpacity>
+                )}
+                <TouchableOpacity
+                  style={[styles.collabPrimaryPill, isSavingToAccount && { opacity: 0.65 }]}
+                  onPress={handleSaveToAccount}
+                  disabled={isSavingToAccount}
+                >
+                  <CheckIcon size={13} color="#FFFFFF" />
+                  <Text style={styles.collabPrimaryText}>
+                    {isSavingToAccount
+                      ? 'Saving...'
+                      : pendingResumeAction === 'save'
+                      ? 'Retry Save'
+                      : 'Save to Itineraries'}
+                  </Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={[styles.collabActionPill, isSavingToAccount && { opacity: 0.65 }]}
+                  onPress={openShares}
+                  disabled={isSavingToAccount}
+                >
+                  <ShareIcon size={13} color={colors.royalPlum} />
+                  <Text style={styles.collabActionText}>
+                    {pendingResumeAction === 'share' && !isSavingToAccount ? 'Retry Share' : 'Share'}
+                  </Text>
+                </TouchableOpacity>
+              </>
             ) : (
               <>
                 <View style={styles.roleBadgePill}>
@@ -406,8 +646,8 @@ export default function ItineraryScreen({ route, navigation }) {
           </View>
         </View>
 
-        {/* Smart Partial Editor Card (OWNER / EDITOR only) */}
-        {savedRecord && canEdit && editMode && (
+        {/* Smart Partial Editor Card (Guest session OR OWNER/EDITOR) */}
+        {(isGuestMode || canEdit) && editMode && (
           <View style={styles.editorCard}>
             <Text style={styles.editorHeading}>Smart Partial Editor (Selected Day Only)</Text>
             <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginBottom: 8 }}>
@@ -430,6 +670,7 @@ export default function ItineraryScreen({ route, navigation }) {
             <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginBottom: 8 }}>
               {[
                 { key: 'regenerate_day', label: 'Regenerate Day' },
+                { key: 'regenerate_itinerary', label: 'Regenerate All' },
                 { key: 'add_destination', label: 'Add Place' },
                 { key: 'update_preferences', label: 'Relaxed Pace' },
                 { key: 'update_notes', label: 'Day Note' },
@@ -445,7 +686,7 @@ export default function ItineraryScreen({ route, navigation }) {
               ))}
             </View>
 
-            {editOp === 'regenerate_day' && (
+            {(editOp === 'regenerate_day' || editOp === 'regenerate_itinerary') && (
               <TextInput
                 style={styles.editorInput}
                 value={aiInstruction}

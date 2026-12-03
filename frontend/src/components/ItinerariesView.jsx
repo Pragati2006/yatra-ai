@@ -37,8 +37,112 @@ import {
   revokeItineraryMember,
   revokeItineraryInvite,
   acceptItineraryInvite,
+  generateGuestItinerary,
+  previewGuestItineraryEdit,
 } from '../services/api';
 import { useLanguage } from '../i18n/LanguageContext';
+
+const GUEST_ITINERARY_SESSION_KEY = 'yatra_guest_itinerary_session';
+
+function readGuestSessionState() {
+  try {
+    const raw = sessionStorage.getItem(GUEST_ITINERARY_SESSION_KEY);
+    if (!raw) return { record: null, undoStack: [] };
+    const parsed = JSON.parse(raw);
+    return {
+      record: parsed?.record || null,
+      undoStack: Array.isArray(parsed?.undoStack) ? parsed.undoStack : [],
+    };
+  } catch {
+    return { record: null, undoStack: [] };
+  }
+}
+
+function writeGuestSessionState(record, undoStack) {
+  try {
+    if (!record) {
+      sessionStorage.removeItem(GUEST_ITINERARY_SESSION_KEY);
+      return;
+    }
+    sessionStorage.setItem(
+      GUEST_ITINERARY_SESSION_KEY,
+      JSON.stringify({ record, undoStack: Array.isArray(undoStack) ? undoStack.slice(-15) : [] })
+    );
+  } catch {
+    // ignore sessionStorage quota errors
+  }
+}
+
+function buildLocalFallbackGuestItinerary({
+  title,
+  destination = 'Shri Mata Vaishno Devi Shrine',
+  origin = 'New Delhi',
+  start_date = '',
+  duration_days = 4,
+  travellers_count = 2,
+  budget = '',
+  pace = 'balanced',
+}) {
+  const dur = Math.max(1, Math.min(30, Number(duration_days) || 4));
+  const pax = Math.max(1, Number(travellers_count) || 2);
+  const days = Array.from({ length: dur }, (_, idx) => {
+    const dNum = idx + 1;
+    if (dNum === 1) {
+      return {
+        day_number: 1,
+        title: 'Arrival at Katra & Yatra Parchi Registration',
+        activities: [
+          { time: '10:00 AM', duration: '2 hrs', activity: 'Check-in at Katra hotel & RFID registration', place: 'Banganga Temple', notes: '' },
+          { time: '04:00 PM', duration: '1.5 hrs', activity: 'Darshani Deodi viewpoint walk & local bazaar', place: 'Darshani Deodi', notes: '' },
+        ],
+      };
+    }
+    if (dNum === 2) {
+      return {
+        day_number: 2,
+        title: 'Holy Mata Vaishno Devi Trek & Bhawan Darshan',
+        activities: [
+          { time: '06:00 AM', duration: '5 hrs', activity: 'Begin sacred trek via Ardhkuwari Cave to Bhawan', place: 'Ardhkuwari Cave', notes: '' },
+          { time: '02:00 PM', duration: '2 hrs', activity: 'Mata Vaishno Devi Bhawan Darshan & Bhairavnath Temple', place: 'Bhairavnath Temple', notes: '' },
+        ],
+      };
+    }
+    if (dNum === dur) {
+      return {
+        day_number: dNum,
+        title: 'Departure with Divine Blessings',
+        activities: [
+          { time: '09:00 AM', duration: '1.5 hrs', activity: 'Morning Prasad shopping & hotel checkout in Katra', notes: '' },
+        ],
+      };
+    }
+    return {
+      day_number: dNum,
+      title: `Day ${dNum} Recovery & Regional Pilgrimage`,
+      activities: [
+        { time: '10:00 AM', duration: '2.5 hrs', activity: 'Excursion to Baba Dhansar sacred waterfall', place: 'Baba Dhansar', notes: '' },
+      ],
+    };
+  });
+
+  const cleanTitle = (title || `${destination} (${dur} Days)`).trim();
+  const estTotal = 1700 * pax + 2400 * Math.ceil(pax / 2) * Math.max(1, dur - 1) + 400 * pax * dur;
+  return {
+    title: cleanTitle,
+    destination,
+    start_date: start_date || undefined,
+    duration_days: dur,
+    travellers_count: pax,
+    preferences: { pace, ...(budget ? { budget: Number(budget) } : {}) },
+    request: { origin, destination, start_date: start_date || undefined, duration_days: dur, pax, pace },
+    days,
+    budget_evaluation: { estimated_total: estTotal, per_person: Math.round(estTotal / pax) },
+    recommendations: [
+      'Collect free mandatory RFID Yatra Parchi at Katra Registration Counter or maavaishnodevi.org.',
+      `Plan departure from ${origin} to Katra (SVDK) or Jammu (JAT).`,
+    ],
+  };
+}
 
 const PLACE_SUGGESTIONS = [
   'Ardhkuwari Cave',
@@ -94,6 +198,9 @@ function RoleBadge({ role }) {
 export default function ItinerariesView({
   user = null,
   onOpenAuthModal,
+  onRequestItineraryAuth = null,
+  postAuthItineraryHandoff = null,
+  onPostAuthHandoffConsumed = null,
   onReturnToAssistant,
   onProceedToBooking,
   initialItineraryId = null,
@@ -106,6 +213,16 @@ export default function ItinerariesView({
   const [error, setError] = useState(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [roleFilter, setRoleFilter] = useState('ALL');
+
+  const [guestDraftState, setGuestDraftState] = useState(() => readGuestSessionState());
+  const [guestDestination, setGuestDestination] = useState('Shri Mata Vaishno Devi Shrine');
+  const [guestOrigin, setGuestOrigin] = useState('New Delhi');
+  const [guestStartDate, setGuestStartDate] = useState('');
+  const [guestDuration, setGuestDuration] = useState(4);
+  const [guestPax, setGuestPax] = useState(2);
+  const [guestBudget, setGuestBudget] = useState('18000');
+  const [guestPace, setGuestPace] = useState('balanced');
+  const [generatingGuest, setGeneratingGuest] = useState(false);
 
   const [selectedId, setSelectedId] = useState(initialItineraryId || null);
   const [selectedDetail, setSelectedDetail] = useState(null);
@@ -244,10 +361,126 @@ export default function ItinerariesView({
     }
   }, [pendingInviteToken, user, handleAcceptInviteToken]);
 
+  const makeGuestRecord = (itineraryData, prevRev = 0, undoCount = 0) => ({
+    itinerary_id: 'guest-session-itinerary',
+    is_guest: true,
+    title: itineraryData.title || 'Guest Yatra Itinerary',
+    destination: itineraryData.destination || 'Shri Mata Vaishno Devi Shrine',
+    destinations: itineraryData.destinations || [itineraryData.destination || 'Shri Mata Vaishno Devi Shrine'],
+    start_date: itineraryData.start_date || '',
+    end_date: itineraryData.end_date || '',
+    duration_days: itineraryData.duration_days || itineraryData.days?.length || 4,
+    travellers_count: itineraryData.travellers_count || 2,
+    revision: prevRev + 1,
+    updated_at: new Date().toISOString(),
+    sharing_status: 'Guest Session Draft (Sign in to Save or Share)',
+    my_role: 'GUEST',
+    can_edit: true,
+    can_undo: undoCount > 0,
+    is_owner: false,
+    data: itineraryData,
+  });
+
+  useEffect(() => {
+    if (postAuthItineraryHandoff?.itinerary && user) {
+      const savedItem = postAuthItineraryHandoff.itinerary;
+      setGuestDraftState({ record: null, undoStack: [] });
+      writeGuestSessionState(null, []);
+      loadList();
+      setSelectedId(savedItem.itinerary_id);
+      setSelectedDetail(savedItem);
+      setMetaTitle(savedItem.title || '');
+      setMetaStartDate(savedItem.start_date || '');
+      setMetaPax(savedItem.travellers_count || 2);
+      setNewDurationDays(savedItem.duration_days || savedItem.data?.days?.length || 4);
+      if (postAuthItineraryHandoff.openShare) {
+        openShareModalFor(savedItem.itinerary_id);
+      }
+      onPostAuthHandoffConsumed?.();
+    }
+  }, [postAuthItineraryHandoff, user, loadList, onPostAuthHandoffConsumed]);
+
+  const handleGenerateGuestItinerary = async (e) => {
+    if (e?.preventDefault) e.preventDefault();
+    setGeneratingGuest(true);
+    setError(null);
+    const params = {
+      title: `${guestDestination.trim() || 'Vaishno Devi Yatra'} (${Number(guestDuration) || 4} Days)`,
+      destination: guestDestination.trim() || 'Shri Mata Vaishno Devi Shrine',
+      origin: guestOrigin.trim() || 'New Delhi',
+      start_date: guestStartDate || undefined,
+      duration_days: Math.max(1, Math.min(30, Number(guestDuration) || 4)),
+      travellers_count: Math.max(1, Number(guestPax) || 2),
+      budget: guestBudget ? Number(guestBudget) : undefined,
+      pace: guestPace,
+    };
+    let generatedData = null;
+    try {
+      const res = await generateGuestItinerary(params);
+      generatedData = res?.itinerary || null;
+    } catch {
+      generatedData = buildLocalFallbackGuestItinerary(params);
+    } finally {
+      setGeneratingGuest(false);
+    }
+    if (generatedData) {
+      const rec = makeGuestRecord(generatedData, 0, 0);
+      setGuestDraftState({ record: rec, undoStack: [] });
+      writeGuestSessionState(rec, []);
+      setSelectedId(rec.itinerary_id);
+      setSelectedDetail(rec);
+      setActiveDayNum(1);
+      setMetaTitle(rec.title);
+      setMetaStartDate(rec.start_date || '');
+      setMetaPax(rec.travellers_count || 2);
+      setNewDurationDays(rec.duration_days || 4);
+      setIsEditing(false);
+    }
+  };
+
+  const handleGuestProtectedAction = (actionType) => {
+    if (!selectedDetail) return;
+    const payload = {
+      title: selectedDetail.title || 'Guest Yatra Itinerary',
+      itinerary: selectedDetail.data,
+    };
+    if (onRequestItineraryAuth) {
+      onRequestItineraryAuth({ action: actionType, itineraryPayload: payload });
+    } else if (onOpenAuthModal) {
+      onOpenAuthModal();
+    }
+  };
+
   const handleCreateItinerary = async (e) => {
     e.preventDefault();
     if (!user) {
-      onOpenAuthModal?.();
+      setShowCreateModal(false);
+      setGeneratingGuest(true);
+      try {
+        const params = {
+          title: createTitle.trim() || 'Sacred Vaishno Devi Yatra',
+          destination: 'Shri Mata Vaishno Devi Shrine',
+          origin: guestOrigin || 'New Delhi',
+          start_date: createStartDate || undefined,
+          duration_days: Math.max(1, Math.min(30, Number(createDays) || 4)),
+          travellers_count: Math.max(1, Number(createPax) || 2),
+          pace: guestPace,
+        };
+        let data = null;
+        try {
+          const res = await generateGuestItinerary(params);
+          data = res?.itinerary;
+        } catch {
+          data = buildLocalFallbackGuestItinerary(params);
+        }
+        const rec = makeGuestRecord(data, 0, 0);
+        setGuestDraftState({ record: rec, undoStack: [] });
+        writeGuestSessionState(rec, []);
+        setSelectedId(rec.itinerary_id);
+        setSelectedDetail(rec);
+      } finally {
+        setGeneratingGuest(false);
+      }
       return;
     }
     const dur = Math.max(1, Math.min(90, Number(createDays) || 4));
@@ -339,6 +572,18 @@ export default function ItinerariesView({
   };
 
   const buildCurrentEditPayload = () => {
+    if (editOp === 'regenerate_itinerary') {
+      return {
+        operation: 'regenerate_itinerary',
+        destination: guestDestination,
+        origin: guestOrigin,
+        duration_days: Number(newDurationDays) || selectedDetail?.duration_days || 4,
+        travellers_count: Number(metaPax) || selectedDetail?.travellers_count || 2,
+        start_date: metaStartDate || undefined,
+        preferences: { pace: dayPace, ...(guestBudget ? { budget: Number(guestBudget) } : {}) },
+        instruction: aiInstruction.trim() || undefined,
+      };
+    }
     if (editOp === 'regenerate_day') {
       return { operation: 'regenerate_day', day_number: activeDayNum, instruction: aiInstruction.trim() || undefined };
     }
@@ -380,6 +625,50 @@ export default function ItinerariesView({
     setEditError(null);
     setConfirmImpactChecked(false);
     try {
+      if (selectedDetail.is_guest || !user) {
+        try {
+          const res = await previewGuestItineraryEdit(selectedDetail.data, payload);
+          setPreviewData(res.preview);
+          setPendingPayload(payload);
+        } catch {
+          // Offline stateless fallback preview for guest session edits
+          const before = JSON.parse(JSON.stringify(selectedDetail.data || {}));
+          const after = JSON.parse(JSON.stringify(before));
+          if (payload.operation === 'regenerate_itinerary') {
+            const regen = buildLocalFallbackGuestItinerary({
+              title: after.title,
+              destination: payload.destination || after.destination,
+              origin: payload.origin || after.request?.origin,
+              start_date: payload.start_date || after.start_date,
+              duration_days: payload.duration_days || after.duration_days,
+              travellers_count: payload.travellers_count || after.travellers_count,
+              pace: payload.preferences?.pace || after.preferences?.pace || 'balanced',
+            });
+            Object.assign(after, regen);
+          } else if (payload.operation === 'regenerate_day') {
+            const dIdx = (after.days || []).findIndex((d) => Number(d.day_number) === Number(payload.day_number));
+            if (dIdx >= 0) {
+              after.days[dIdx].title = `Day ${payload.day_number}: Refined Schedule${payload.instruction ? ` (${payload.instruction})` : ''}`;
+            }
+          } else if (payload.operation === 'add_destination') {
+            const dIdx = (after.days || []).findIndex((d) => Number(d.day_number) === Number(payload.day_number));
+            if (dIdx >= 0) {
+              after.days[dIdx].activities = [...(after.days[dIdx].activities || []), { time: payload.time || '02:30 PM', duration: payload.duration || '2 hrs', activity: `Visit ${payload.place}`, place: payload.place, notes: '' }];
+            }
+          }
+          setPreviewData({
+            operation: payload.operation,
+            before,
+            after,
+            diff_summary: [`Updated guest itinerary (${payload.operation}).`],
+            affected_days: payload.day_number ? [Number(payload.day_number)] : (after.days || []).map((d) => d.day_number),
+            requires_confirmation: false,
+            expected_revision: selectedDetail.revision,
+          });
+          setPendingPayload(payload);
+        }
+        return;
+      }
       const res = await previewItineraryEdit(selectedDetail.itinerary_id, payload);
       setPreviewData(res.preview);
       setPendingPayload(payload);
@@ -396,6 +685,24 @@ export default function ItinerariesView({
     setEditBusy(true);
     setEditError(null);
     try {
+      if (selectedDetail.is_guest || !user) {
+        if (previewData?.requires_confirmation && !confirmImpactChecked) {
+          setEditError('Please confirm impact before applying changes.');
+          return;
+        }
+        const nextUndo = [...(guestDraftState.undoStack || []), selectedDetail.data];
+        const nextRec = makeGuestRecord(previewData.after, selectedDetail.revision, nextUndo.length);
+        setGuestDraftState({ record: nextRec, undoStack: nextUndo });
+        writeGuestSessionState(nextRec, nextUndo);
+        setSelectedDetail(nextRec);
+        setMetaTitle(nextRec.title || '');
+        setMetaStartDate(nextRec.start_date || '');
+        setMetaPax(nextRec.travellers_count || 2);
+        setNewDurationDays(nextRec.duration_days || nextRec.data?.days?.length || 4);
+        setPreviewData(null);
+        setPendingPayload(null);
+        return;
+      }
       const applyBody = {
         ...pendingPayload,
         expected_revision: previewData?.expected_revision ?? selectedDetail.revision,
@@ -423,6 +730,16 @@ export default function ItinerariesView({
     setEditBusy(true);
     setEditError(null);
     try {
+      if (selectedDetail.is_guest || !user) {
+        const stack = [...(guestDraftState.undoStack || [])];
+        if (stack.length === 0) return;
+        const previousData = stack.pop();
+        const restored = makeGuestRecord(previousData, selectedDetail.revision, stack.length);
+        setGuestDraftState({ record: restored, undoStack: stack });
+        writeGuestSessionState(restored, stack);
+        setSelectedDetail(restored);
+        return;
+      }
       const res = await undoItineraryEdit(selectedDetail.itinerary_id, selectedDetail.revision);
       setSelectedDetail(res.itinerary);
       await loadList();
@@ -631,6 +948,50 @@ export default function ItinerariesView({
                 <span>{t('common.share', 'Share')}</span>
               </button>
             )}
+            {selectedDetail.is_guest && (
+              <>
+                <button
+                  type="button"
+                  data-testid="guest-save-itinerary-btn"
+                  onClick={() => handleGuestProtectedAction('save')}
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '5px',
+                    background: '#F2EAE4',
+                    color: '#54152D',
+                    border: '1px solid #54152D',
+                    borderRadius: '10px',
+                    padding: '0.45rem 0.85rem',
+                    fontWeight: 700,
+                    cursor: 'pointer',
+                  }}
+                >
+                  <Check size={14} />
+                  <span>{t('common.save', 'Save to Account')}</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="guest-share-itinerary-btn"
+                  onClick={() => handleGuestProtectedAction('share')}
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '5px',
+                    background: '#FFFCF9',
+                    color: '#54152D',
+                    border: '1px solid #E9DED6',
+                    borderRadius: '10px',
+                    padding: '0.45rem 0.85rem',
+                    fontWeight: 700,
+                    cursor: 'pointer',
+                  }}
+                >
+                  <Share2 size={14} />
+                  <span>{t('common.share', 'Share')}</span>
+                </button>
+              </>
+            )}
             {onProceedToBooking && (
               <button
                 type="button"
@@ -682,6 +1043,21 @@ export default function ItinerariesView({
           {selectedDetail.data?.notes ? (
             <div style={{ marginTop: '0.75rem', padding: '0.6rem 0.8rem', background: '#F2EAE4', borderRadius: '10px', fontSize: '0.84rem', color: '#30272A' }}>
               <strong>Trip Notes:</strong> {selectedDetail.data.notes}
+            </div>
+          ) : null}
+          {selectedDetail.data?.budget_evaluation?.estimated_total ? (
+            <div data-testid="itinerary-budget-summary" style={{ marginTop: '0.65rem', padding: '0.55rem 0.8rem', background: '#FAF5F0', border: '1px solid #E9DED6', borderRadius: '10px', fontSize: '0.82rem', color: '#54152D', fontWeight: 700 }}>
+              Estimated Total: ₹{Number(selectedDetail.data.budget_evaluation.estimated_total).toLocaleString()} (₹{Number(selectedDetail.data.budget_evaluation.per_person || 0).toLocaleString()} / pilgrim)
+            </div>
+          ) : null}
+          {Array.isArray(selectedDetail.data?.recommendations) && selectedDetail.data.recommendations.length > 0 ? (
+            <div data-testid="itinerary-recommendations-box" style={{ marginTop: '0.65rem', padding: '0.65rem 0.85rem', background: '#F8F4EE', border: '1px solid #E9DED6', borderRadius: '10px', fontSize: '0.8rem', color: '#30272A' }}>
+              <strong style={{ color: '#54152D' }}>Pilgrimage Recommendations:</strong>
+              <ul style={{ margin: '4px 0 0', paddingLeft: '1.1rem' }}>
+                {selectedDetail.data.recommendations.map((recTxt, rIdx) => (
+                  <li key={rIdx}>{recTxt}</li>
+                ))}
+              </ul>
             </div>
           ) : null}
         </div>
@@ -756,6 +1132,7 @@ export default function ItinerariesView({
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px', marginBottom: '0.9rem' }}>
               {[
                 { key: 'regenerate_day', label: 'Regenerate Day' },
+                { key: 'regenerate_itinerary', label: 'Regenerate All' },
                 { key: 'add_destination', label: 'Add Destination' },
                 { key: 'replace_destination', label: 'Replace Place' },
                 { key: 'update_timing', label: 'Timings & Duration' },
@@ -787,6 +1164,28 @@ export default function ItinerariesView({
 
             {/* Operation Form Controls */}
             <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+              {editOp === 'regenerate_itinerary' && (
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: '8px' }}>
+                  <div>
+                    <label style={{ fontSize: '0.76rem', fontWeight: 700 }}>Pace / Preference</label>
+                    <select value={dayPace} onChange={(e) => setDayPace(e.target.value)} style={{ width: '100%', padding: '0.45rem', borderRadius: '8px', border: '1px solid #E9DED6' }}>
+                      <option value="balanced">Balanced</option>
+                      <option value="relaxed">Relaxed (Elderly Friendly)</option>
+                      <option value="devotional">Devotional (Aarti Focus)</option>
+                      <option value="packed">Comprehensive Sightseeing</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label style={{ fontSize: '0.76rem', fontWeight: 700 }}>Duration (Days)</label>
+                    <input type="number" min={1} max={30} value={newDurationDays} onChange={(e) => setNewDurationDays(e.target.value)} style={{ width: '100%', padding: '0.45rem', borderRadius: '8px', border: '1px solid #E9DED6', boxSizing: 'border-box' }} />
+                  </div>
+                  <div>
+                    <label style={{ fontSize: '0.76rem', fontWeight: 700 }}>Refinement Note</label>
+                    <input value={aiInstruction} onChange={(e) => setAiInstruction(e.target.value)} placeholder="e.g., Slower ascent with evening Aarti" style={{ width: '100%', padding: '0.45rem', borderRadius: '8px', border: '1px solid #E9DED6', boxSizing: 'border-box' }} />
+                  </div>
+                </div>
+              )}
+
               {editOp === 'regenerate_day' && (
                 <div>
                   <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 700, marginBottom: '4px', color: '#54152D' }}>
@@ -1245,7 +1644,7 @@ export default function ItinerariesView({
         </div>
 
         <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
-          {user && (
+          {user ? (
             <>
               <button
                 type="button"
@@ -1264,6 +1663,15 @@ export default function ItinerariesView({
                 <Plus size={15} /> {t('itineraries.createNew', 'Create Itinerary')}
               </button>
             </>
+          ) : (
+            <button
+              type="button"
+              data-testid="create-itinerary-btn"
+              onClick={() => setShowCreateModal(true)}
+              style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', padding: '0.5rem 1rem', borderRadius: '10px', border: 'none', background: '#54152D', color: '#FFFFFF', fontWeight: 800, cursor: 'pointer' }}
+            >
+              <Plus size={15} /> {t('itineraries.createNew', 'Create Itinerary')}
+            </button>
           )}
         </div>
       </div>
@@ -1281,19 +1689,187 @@ export default function ItinerariesView({
       )}
 
       {!user ? (
-        <div data-testid="itineraries-signin-prompt" style={{ background: '#FFFCF9', border: '1.5px solid #E9DED6', borderRadius: '16px', padding: '2rem', textAlign: 'center' }}>
-          <Map size={34} color="#54152D" style={{ marginBottom: '8px' }} />
-          <h3 style={{ margin: '0 0 6px', color: '#54152D' }}>{t('itineraries.emptyGuestTitle', 'Sign in to save, edit & share your Itineraries')}</h3>
-          <p style={{ margin: '0 0 1rem', fontSize: '0.88rem', color: '#796D69' }}>
-            {t('itineraries.emptyGuestDesc', 'Guest planning remains open anytime, while signing in syncs saved trips and lets you accept group collaboration invites.')}
-          </p>
-          <button
-            type="button"
-            onClick={onOpenAuthModal}
-            style={{ background: '#54152D', color: '#FFF', border: 'none', borderRadius: '10px', padding: '0.6rem 1.3rem', fontWeight: 800, cursor: 'pointer' }}
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '1.1rem' }}>
+          {/* Guest Itinerary Generator (No Login Required) */}
+          <form
+            data-testid="guest-itinerary-generator-form"
+            onSubmit={handleGenerateGuestItinerary}
+            style={{ background: '#FFFCF9', border: '1.5px solid #E9DED6', borderRadius: '16px', padding: '1.35rem', display: 'flex', flexDirection: 'column', gap: '12px' }}
           >
-            {t('common.signInRegister', 'Sign In with Email OTP')}
-          </button>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '8px' }}>
+              <div>
+                <h2 style={{ margin: 0, fontSize: '1.12rem', color: '#54152D', fontWeight: 800 }}>
+                  Guest Pilgrimage Itinerary Generator
+                </h2>
+                <p style={{ margin: '3px 0 0', fontSize: '0.82rem', color: '#796D69' }}>
+                  Generate, view, edit, and regenerate your complete day-by-day itinerary without signing in. Sign in only when you want to Save or Share.
+                </p>
+              </div>
+              <span style={{ fontSize: '0.72rem', fontWeight: 800, padding: '3px 10px', borderRadius: '999px', background: '#F2EAE4', color: '#54152D' }}>
+                No Login Required
+              </span>
+            </div>
+
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(190px, 1fr))', gap: '10px' }}>
+              <div>
+                <label style={{ display: 'block', fontSize: '0.76rem', fontWeight: 700, marginBottom: '4px' }}>Destination</label>
+                <input
+                  data-testid="guest-gen-destination"
+                  value={guestDestination}
+                  onChange={(e) => setGuestDestination(e.target.value)}
+                  style={{ width: '100%', padding: '0.48rem', borderRadius: '8px', border: '1px solid #E9DED6', boxSizing: 'border-box' }}
+                />
+              </div>
+              <div>
+                <label style={{ display: 'block', fontSize: '0.76rem', fontWeight: 700, marginBottom: '4px' }}>Departure City</label>
+                <input
+                  data-testid="guest-gen-origin"
+                  value={guestOrigin}
+                  onChange={(e) => setGuestOrigin(e.target.value)}
+                  style={{ width: '100%', padding: '0.48rem', borderRadius: '8px', border: '1px solid #E9DED6', boxSizing: 'border-box' }}
+                />
+              </div>
+              <div>
+                <label style={{ display: 'block', fontSize: '0.76rem', fontWeight: 700, marginBottom: '4px' }}>Start Date</label>
+                <input
+                  type="date"
+                  data-testid="guest-gen-date"
+                  value={guestStartDate}
+                  onChange={(e) => setGuestStartDate(e.target.value)}
+                  style={{ width: '100%', padding: '0.48rem', borderRadius: '8px', border: '1px solid #E9DED6', boxSizing: 'border-box' }}
+                />
+              </div>
+              <div>
+                <label style={{ display: 'block', fontSize: '0.76rem', fontWeight: 700, marginBottom: '4px' }}>Duration (Days)</label>
+                <input
+                  type="number"
+                  min={1}
+                  max={30}
+                  data-testid="guest-gen-duration"
+                  value={guestDuration}
+                  onChange={(e) => setGuestDuration(e.target.value)}
+                  style={{ width: '100%', padding: '0.48rem', borderRadius: '8px', border: '1px solid #E9DED6', boxSizing: 'border-box' }}
+                />
+              </div>
+              <div>
+                <label style={{ display: 'block', fontSize: '0.76rem', fontWeight: 700, marginBottom: '4px' }}>Travellers</label>
+                <input
+                  type="number"
+                  min={1}
+                  max={30}
+                  data-testid="guest-gen-pax"
+                  value={guestPax}
+                  onChange={(e) => setGuestPax(e.target.value)}
+                  style={{ width: '100%', padding: '0.48rem', borderRadius: '8px', border: '1px solid #E9DED6', boxSizing: 'border-box' }}
+                />
+              </div>
+              <div>
+                <label style={{ display: 'block', fontSize: '0.76rem', fontWeight: 700, marginBottom: '4px' }}>Target Budget (₹)</label>
+                <input
+                  type="number"
+                  data-testid="guest-gen-budget"
+                  value={guestBudget}
+                  onChange={(e) => setGuestBudget(e.target.value)}
+                  style={{ width: '100%', padding: '0.48rem', borderRadius: '8px', border: '1px solid #E9DED6', boxSizing: 'border-box' }}
+                />
+              </div>
+              <div>
+                <label style={{ display: 'block', fontSize: '0.76rem', fontWeight: 700, marginBottom: '4px' }}>Pace & Preferences</label>
+                <select
+                  data-testid="guest-gen-pace"
+                  value={guestPace}
+                  onChange={(e) => setGuestPace(e.target.value)}
+                  style={{ width: '100%', padding: '0.48rem', borderRadius: '8px', border: '1px solid #E9DED6', boxSizing: 'border-box' }}
+                >
+                  <option value="balanced">Balanced</option>
+                  <option value="relaxed">Relaxed (Senior Friendly)</option>
+                  <option value="devotional">Devotional (Atka Aarti)</option>
+                  <option value="packed">Comprehensive Sightseeing</option>
+                </select>
+              </div>
+            </div>
+
+            <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap', alignItems: 'center' }}>
+              <button
+                type="submit"
+                data-testid="guest-generate-itinerary-btn"
+                disabled={generatingGuest}
+                style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', background: '#54152D', color: '#FFF', border: 'none', borderRadius: '10px', padding: '0.58rem 1.25rem', fontWeight: 800, cursor: 'pointer' }}
+              >
+                <Sparkles size={15} />
+                <span>{generatingGuest ? 'Generating...' : 'Generate Itinerary'}</span>
+              </button>
+              {onOpenAuthModal && (
+                <button
+                  type="button"
+                  data-testid="itineraries-signin-btn"
+                  onClick={onOpenAuthModal}
+                  style={{ background: '#F2EAE4', color: '#54152D', border: '1px solid #E9DED6', borderRadius: '10px', padding: '0.55rem 1rem', fontWeight: 700, cursor: 'pointer' }}
+                >
+                  {t('common.signInRegister', 'Sign In to Sync Saved Trips')}
+                </button>
+              )}
+            </div>
+          </form>
+
+          {/* Active Session Guest Itinerary Card */}
+          {guestDraftState?.record && (
+            <div data-testid="guest-session-itinerary-card" style={{ background: '#FFFCF9', border: '1.5px solid #54152D', borderRadius: '16px', padding: '1rem 1.15rem' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px', marginBottom: '6px' }}>
+                <div>
+                  <span style={{ fontSize: '0.7rem', fontWeight: 800, padding: '2px 8px', borderRadius: '999px', background: '#F0E3E7', color: '#54152D', marginRight: '8px' }}>
+                    ACTIVE GUEST DRAFT
+                  </span>
+                  <strong style={{ color: '#54152D', fontSize: '1rem' }}>{guestDraftState.record.title}</strong>
+                </div>
+                <span style={{ fontSize: '0.78rem', color: '#796D69', fontWeight: 700 }}>
+                  {guestDraftState.record.duration_days} Days · {guestDraftState.record.travellers_count} Travellers
+                </span>
+              </div>
+              <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', marginTop: '8px' }}>
+                <button
+                  type="button"
+                  data-testid="open-guest-draft-btn"
+                  onClick={() => {
+                    setSelectedId(guestDraftState.record.itinerary_id);
+                    setSelectedDetail(guestDraftState.record);
+                    setIsEditing(false);
+                  }}
+                  style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', background: '#54152D', color: '#FFF', border: 'none', borderRadius: '8px', padding: '0.45rem 0.9rem', fontWeight: 700, cursor: 'pointer' }}
+                >
+                  <Eye size={14} /> View & Edit Days
+                </button>
+                <button
+                  type="button"
+                  data-testid="guest-card-save-btn"
+                  onClick={() => {
+                    setSelectedId(guestDraftState.record.itinerary_id);
+                    setSelectedDetail(guestDraftState.record);
+                    if (onRequestItineraryAuth) {
+                      onRequestItineraryAuth({ action: 'save', itineraryPayload: { title: guestDraftState.record.title, itinerary: guestDraftState.record.data } });
+                    } else onOpenAuthModal?.();
+                  }}
+                  style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', background: '#F2EAE4', color: '#54152D', border: '1px solid #54152D', borderRadius: '8px', padding: '0.45rem 0.9rem', fontWeight: 700, cursor: 'pointer' }}
+                >
+                  <Check size={14} /> Save to Account
+                </button>
+                <button
+                  type="button"
+                  data-testid="guest-card-share-btn"
+                  onClick={() => {
+                    setSelectedId(guestDraftState.record.itinerary_id);
+                    setSelectedDetail(guestDraftState.record);
+                    if (onRequestItineraryAuth) {
+                      onRequestItineraryAuth({ action: 'share', itineraryPayload: { title: guestDraftState.record.title, itinerary: guestDraftState.record.data } });
+                    } else onOpenAuthModal?.();
+                  }}
+                  style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', background: '#FFFCF9', color: '#54152D', border: '1px solid #E9DED6', borderRadius: '8px', padding: '0.45rem 0.9rem', fontWeight: 700, cursor: 'pointer' }}
+                >
+                  <Share2 size={14} /> Share
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       ) : (
         <>

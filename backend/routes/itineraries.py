@@ -32,7 +32,11 @@ from agents.itinerary_collab_service import (
     ItineraryConflictError,
     itinerary_collab_service,
 )
-from agents.itinerary_editor import ItineraryEditValidationError
+from agents.itinerary_editor import (
+    ItineraryEditValidationError,
+    generate_guest_itinerary_payload,
+    preview_itinerary_edit,
+)
 from backend.routes.auth import require_authenticated_user
 
 logger = logging.getLogger(__name__)
@@ -95,6 +99,29 @@ class AcceptInviteBody(BaseModel):
     token: str = Field(..., description="Invitation token")
 
 
+class GuestItineraryGenerateRequest(BaseModel):
+    title: Optional[str] = Field(default=None)
+    destination: str = Field(default="Shri Mata Vaishno Devi Shrine")
+    origin: str = Field(default="New Delhi")
+    start_date: Optional[str] = Field(default=None)
+    duration_days: int = Field(default=4)
+    travellers_count: int = Field(default=2)
+    budget: Optional[float] = Field(default=None)
+    pace: str = Field(default="balanced")
+    travel_style: Optional[str] = Field(default=None)
+    mode: str = Field(default="train")
+    category: str = Field(default="Normal Darshan")
+    preferences: Optional[Dict[str, Any]] = Field(default=None)
+    sightseeing_places: Optional[list] = Field(default=None)
+    instruction: Optional[str] = Field(default=None)
+
+
+class GuestItineraryEditRequest(ItineraryEditRequest):
+    itinerary: Any = Field(..., description="Session-scoped guest itinerary payload")
+    destination: Optional[str] = Field(default=None)
+    origin: Optional[str] = Field(default=None)
+
+
 def _raise_collab_http_error(exc: Exception):
     if isinstance(exc, ItineraryConflictError):
         raise HTTPException(
@@ -106,6 +133,43 @@ def _raise_collab_http_error(exc: Exception):
     if isinstance(exc, ItineraryEditValidationError):
         raise HTTPException(status_code=exc.status_code, detail={"message": str(exc), **exc.details})
     raise exc
+
+
+@router.post("/guest/generate")
+def generate_guest_itinerary(payload: GuestItineraryGenerateRequest):
+    """
+    Guest-accessible stateless itinerary generation.
+    Does NOT require login and performs zero database writes.
+    """
+    try:
+        generated = generate_guest_itinerary_payload(payload.model_dump(exclude_none=True))
+        return {
+            "status": "success",
+            "is_guest": True,
+            "itinerary": generated,
+        }
+    except (CollabServiceError, ItineraryEditValidationError) as exc:
+        _raise_collab_http_error(exc)
+
+
+@router.post("/guest/edit/preview")
+def preview_guest_itinerary_edit(payload: GuestItineraryEditRequest):
+    """
+    Guest-accessible stateless Before/After edit & regeneration preview.
+    Does NOT require login and performs zero database writes.
+    """
+    try:
+        preview = preview_itinerary_edit(
+            payload.itinerary,
+            payload.model_dump(exclude_none=True, exclude={"itinerary"}),
+        )
+        return {
+            "status": "success",
+            "is_guest": True,
+            "preview": preview,
+        }
+    except (CollabServiceError, ItineraryEditValidationError) as exc:
+        _raise_collab_http_error(exc)
 
 
 @router.get("")

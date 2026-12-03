@@ -58,6 +58,30 @@
   --font-sans: 'Plus Jakarta Sans', 'Noto Sans Devanagari', 'Noto Sans Arabic', 'Noto Sans Gurmukhi', system-ui, -apple-system, sans-serif;
 }
 
+:root[data-yatra-theme="soft-cream"] {
+  --warm-ivory: #FFFFFF;
+  --surface-white: #FAF6F0;
+  --secondary-bg: #F3ECE4;
+  --text-primary: #211A1D;
+  --royal-plum: #4A1026;
+  --bg-main: #FFFFFF;
+  --bg-subtle: #F3ECE4;
+  --card-bg: #FAF6F0;
+  --text-dark: #211A1D;
+  --burgundy: #4A1026;
+}
+
+:root[data-yatra-theme="twilight-sand"] {
+  --warm-ivory: #F3ECE4;
+  --surface-white: #FCF8F3;
+  --secondary-bg: #EAE0D5;
+  --text-primary: #2A2023;
+  --bg-main: #F3ECE4;
+  --bg-subtle: #EAE0D5;
+  --card-bg: #FCF8F3;
+  --text-dark: #2A2023;
+}
+
 .ltr-keep {
   direction: ltr;
   unicode-bidi: isolate;

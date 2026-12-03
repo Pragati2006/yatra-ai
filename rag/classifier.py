@@ -256,12 +256,15 @@ class DomainRelevanceClassifier:
                 confidence="high",
             )
 
-        lower_query = cleaned.lower()
+        from agents.multilingual_canonicalizer import augment_query_for_routing
+
+        augmented = augment_query_for_routing(cleaned)
+        lower_query = augmented.lower()
         tokens = [w for w in re.sub(r"[^a-zA-Z0-9\s]", " ", lower_query).split() if len(w) > 1]
 
         # 1. Check Adversarial Patterns (highest priority reject)
         for pattern, reason in self.ADVERSARIAL_PATTERNS:
-            if pattern.search(cleaned):
+            if pattern.search(augmented):
                 return ClassificationResult(
                     status="unsupported",
                     rationale=f"Rejected by adversarial pattern guard: {reason}",
@@ -279,7 +282,7 @@ class DomainRelevanceClassifier:
 
         # 3. Check for Context-Dependent Follow-Up Queries
         for cd_pattern in self.CONTEXT_DEPENDENT_PATTERNS:
-            if cd_pattern.search(cleaned):
+            if cd_pattern.search(augmented):
                 # Try to resolve using conversation context (handling both top-level and state dict)
                 st = (conversation_context.get("state") or {}) if isinstance(conversation_context, dict) else {}
                 ctx_place = conversation_context.get("last_tourism_place") or st.get("last_tourism_place") if conversation_context else None
@@ -306,13 +309,13 @@ class DomainRelevanceClassifier:
                     )
 
         # 4. Extract Entities
-        detected_entities = self._extract_entities(cleaned)
+        detected_entities = self._extract_entities(augmented)
 
         # 5. Calculate Domain Match Hits
         domain_scores: Dict[str, int] = {d: 0 for d in self.SUPPORTED_DOMAINS}
         for domain, patterns in self.compiled_domain_phrases.items():
             for p in patterns:
-                if p.search(cleaned):
+                if p.search(augmented):
                     domain_scores[domain] += 1
 
         best_domain = max(domain_scores, key=domain_scores.get)

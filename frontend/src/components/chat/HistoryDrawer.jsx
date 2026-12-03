@@ -14,6 +14,7 @@ import {
   MapPin,
   CloudSun,
   Settings,
+  SlidersHorizontal,
   User,
   LogOut,
 } from 'lucide-react';
@@ -46,6 +47,7 @@ export default function HistoryDrawer({
   user = null,
   onOpenAuthModal = null,
   onOpenSettings = null,
+  onOpenAppSettings = null,
   onLogout = null,
   activeSessionId = null,
 }) {
@@ -515,7 +517,35 @@ export default function HistoryDrawer({
             gap: '6px',
           }}
         >
-          {/* Settings / Server Connection */}
+          {/* Application Settings (separate from Server Settings) */}
+          <button
+            type="button"
+            data-testid="sidebar-footer-app-settings"
+            onClick={() => {
+              if (onOpenAppSettings) onOpenAppSettings();
+              else handleNavClick('app-settings');
+            }}
+            style={{
+              padding: '6px 8px',
+              borderRadius: '8px',
+              border: 'none',
+              background: activeTab === 'app-settings' ? 'var(--soft-plum-surface, #F0E3E7)' : 'transparent',
+              display: 'flex',
+              alignItems: 'center',
+              gap: '8px',
+              cursor: 'pointer',
+              fontSize: '0.78rem',
+              fontWeight: 600,
+              color: 'var(--text-primary, #30272A)',
+            }}
+            onMouseEnter={(e) => (e.currentTarget.style.background = 'var(--secondary-bg, #F2EAE4)')}
+            onMouseLeave={(e) => (e.currentTarget.style.background = activeTab === 'app-settings' ? 'var(--soft-plum-surface, #F0E3E7)' : 'transparent')}
+          >
+            <SlidersHorizontal size={15} color="var(--royal-plum, #54152D)" strokeWidth={2} />
+            <span>{t('nav.appSettings', 'Application Settings')}</span>
+          </button>
+
+          {/* Server Settings */}
           <button
             type="button"
             data-testid="sidebar-footer-settings"
@@ -527,7 +557,7 @@ export default function HistoryDrawer({
               padding: '6px 8px',
               borderRadius: '8px',
               border: 'none',
-              background: 'transparent',
+              background: activeTab === 'settings' ? 'var(--soft-plum-surface, #F0E3E7)' : 'transparent',
               display: 'flex',
               alignItems: 'center',
               gap: '8px',
@@ -537,10 +567,10 @@ export default function HistoryDrawer({
               color: 'var(--text-primary, #30272A)',
             }}
             onMouseEnter={(e) => (e.currentTarget.style.background = 'var(--secondary-bg, #F2EAE4)')}
-            onMouseLeave={(e) => (e.currentTarget.style.background = 'transparent')}
+            onMouseLeave={(e) => (e.currentTarget.style.background = activeTab === 'settings' ? 'var(--soft-plum-surface, #F0E3E7)' : 'transparent')}
           >
             <Settings size={15} color="var(--royal-plum, #54152D)" strokeWidth={2} />
-            <span>{t('nav.settings', 'Settings / Server')}</span>
+            <span>{t('nav.serverSettings', 'Server Settings')}</span>
           </button>
 
           {/* Profile / Sign In */}

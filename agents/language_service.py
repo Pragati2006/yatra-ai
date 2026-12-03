@@ -16,7 +16,7 @@ requests, or an explicit conversation_language preference (default 'auto').
 """
 
 import re
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, Tuple
 
 SUPPORTED_LANGS = ("en", "hi", "ur", "pa")
 
@@ -61,15 +61,62 @@ _SWITCH_PATTERNS = (
     ("en", re.compile(
         r"(?:\b(?:in|to|use|speak|reply\s+in|respond\s+in|answer\s+in|write\s+in|switch\s+to)\s+english\b|"
         r"\benglish\s+(?:mein|me|main|mai|language|please)\b|"
-        r"अंग्रेजी\s*में|انگریزی\s*میں|ਅੰਗਰੇਜ਼ੀ\s*ਵਿੱਚ)",
+        r"अंग्रेजी\s*में|अंग्रेज़ी\s*में|انگریزی\s*میں|ਅੰਗਰੇਜ਼ੀ\s*ਵਿੱਚ)",
         re.IGNORECASE,
     )),
 )
 
+# Explicit unsupported language names mapped to clean display labels
+UNSUPPORTED_LANGUAGE_ALIASES: Dict[str, str] = {
+    "french": "French", "français": "French", "francais": "French", "फ्रेंच": "French", "फ़्रेंच": "French", "فرینچ": "French", "فرانسیسی": "French", "ਫ੍ਰੈਂਚ": "French", "ਫਰਾਂਸੀਸੀ": "French",
+    "spanish": "Spanish", "español": "Spanish", "espanol": "Spanish", "स्पैनिश": "Spanish", "स्पेनिश": "Spanish", "ہسپانوی": "Spanish", "سپینش": "Spanish", "ਸਪੈਨਿਸ਼": "Spanish",
+    "german": "German", "deutsch": "German", "जर्मन": "German", "جرمن": "German", "ਜਰਮਨ": "German",
+    "italian": "Italian", "italiano": "Italian", "इतालवी": "Italian", "इटालियन": "Italian", "اطالوی": "Italian", "ਇਤਾਲਵੀ": "Italian",
+    "portuguese": "Portuguese", "पुर्तगाली": "Portuguese", "پرتگالی": "Portuguese", "ਪੁਰਤਗਾਲੀ": "Portuguese",
+    "arabic": "Arabic", "अरबी": "Arabic", "عربی": "Arabic", "ਅਰਬੀ": "Arabic",
+    "persian": "Persian", "farsi": "Persian", "फ़ारसी": "Persian", "फारसी": "Persian", "فارسی": "Persian", "ਫ਼ਾਰਸੀ": "Persian",
+    "turkish": "Turkish", "तुर्की": "Turkish", "ترکی": "Turkish", "ਤੁਰਕੀ": "Turkish",
+    "russian": "Russian", "रूसी": "Russian", "روسی": "Russian", "ਰੂਸੀ": "Russian",
+    "japanese": "Japanese", "जापानी": "Japanese", "جاپانی": "Japanese", "ਜਪਾਨੀ": "Japanese",
+    "korean": "Korean", "कोरियाई": "Korean", "کوریائی": "Korean", "ਕੋਰੀਆਈ": "Korean",
+    "chinese": "Chinese", "mandarin": "Mandarin Chinese", "चीनी": "Chinese", "چینی": "Chinese", "ਚੀਨੀ": "Chinese",
+    "tamil": "Tamil", "तमिल": "Tamil", "تمل": "Tamil", "ਤਮਿਲ": "Tamil",
+    "telugu": "Telugu", "तेलुगु": "Telugu", "तीलगू": "Telugu", "تیلگو": "Telugu", "ਤੇਲਗੂ": "Telugu",
+    "bengali": "Bengali", "bangla": "Bengali", "बंगाली": "Bengali", "बांग्ला": "Bengali", "بنگالی": "Bengali", "ਬੰਗਾਲੀ": "Bengali",
+    "marathi": "Marathi", "मराठी": "Marathi", "مراٹھی": "Marathi", "ਮਰਾਠੀ": "Marathi",
+    "gujarati": "Gujarati", "गुजराती": "Gujarati", "گجراتی": "Gujarati", "ਗੁਜਰਾਤੀ": "Gujarati",
+    "kannada": "Kannada", "कन्नड़": "Kannada", "کنڑ": "Kannada", "ਕੰਨੜ": "Kannada",
+    "malayalam": "Malayalam", "मलयालम": "Malayalam", "ملیالم": "Malayalam", "ਮਲਿਆਲਮ": "Malayalam",
+    "odia": "Odia", "oriya": "Odia", "उड़िया": "Odia", "ਓਡੀਆ": "Odia",
+    "assamese": "Assamese", "असमिया": "Assamese", "آسامی": "Assamese", "ਅਸਾਮੀ": "Assamese",
+    "nepali": "Nepali", "नेपाली": "Nepali", "نیپالی": "Nepali", "ਨੇਪਾਲੀ": "Nepali",
+    "sindhi": "Sindhi", "सिंधी": "Sindhi", "سندھی": "Sindhi", "ਸਿੰਧੀ": "Sindhi",
+    "kashmiri": "Kashmiri", "कश्मीरी": "Kashmiri", "کشمیری": "Kashmiri", "کشميري": "Kashmiri", "ਕਸ਼ਮੀਰੀ": "Kashmiri",
+    "dogri": "Dogri", "डोगरी": "Dogri", "ڈوگری": "Dogri", "ਡੋਗਰੀ": "Dogri",
+    "sanskrit": "Sanskrit", "संस्कृत": "Sanskrit", "سنسکرت": "Sanskrit", "ਸੰਸਕ੍ਰਿਤ": "Sanskrit",
+    "bhojpuri": "Bhojpuri", "भोजपुरी": "Bhojpuri", "بھوجپوری": "Bhojpuri", "ਭੋਜਪੁਰੀ": "Bhojpuri",
+    "thai": "Thai", "indonesian": "Indonesian", "dutch": "Dutch", "polish": "Polish",
+    "swedish": "Swedish", "vietnamese": "Vietnamese", "hebrew": "Hebrew", "greek": "Greek",
+}
+
+_UNSUPPORTED_SCRIPT_RANGES = (
+    ("Bengali", re.compile(r"[\u0980-\u09FF]{3,}")),
+    ("Tamil", re.compile(r"[\u0B80-\u0BFF]{3,}")),
+    ("Telugu", re.compile(r"[\u0C00-\u0C7F]{3,}")),
+    ("Kannada", re.compile(r"[\u0C80-\u0CFF]{3,}")),
+    ("Malayalam", re.compile(r"[\u0D00-\u0D7F]{3,}")),
+    ("Gujarati", re.compile(r"[\u0A80-\u0AFF]{3,}")),
+    ("Odia", re.compile(r"[\u0B00-\u0B7F]{3,}")),
+    ("Japanese", re.compile(r"[\u3040-\u30FF]{2,}")),
+    ("Korean", re.compile(r"[\uAC00-\uD7AF]{2,}")),
+    ("Chinese", re.compile(r"[\u4E00-\u9FFF]{2,}")),
+    ("Russian", re.compile(r"[\u0400-\u04FF]{3,}")),
+)
+
 _ROMAN_CUES = {
-    "pa": re.compile(r"\b(?:sat\s*sri\s*akal|satsriakal|tussi|tuhada|tuhanu|kiven|kinne|kithe|chahida|dasso|dasso\s*ji|paji|veere)\b", re.I),
-    "ur": re.compile(r"\b(?:assalam[\s-]*o?[\s-]*alaikum|aslam|walaikum|shukriya|meherbani|mehrbani|khuda\s*hafiz|allah\s*hafiz|adaab|janab|baraye\s*meharbani|taashreef)\b", re.I),
-    "hi": re.compile(r"\b(?:namaste|namaskar|pranam|dhanyawad|dhanyavaad|kaise|kaisa|kaisi|kitna|kitne|kitni|kahan|kab|batao|bataiye|bataye|chahiye|kripya|yatra\s+kaise)\b", re.I),
+    "pa": re.compile(r"\b(?:sat\s*sri\s*akal|satsriakal|tussi|tuhada|tuhade|tuhanu|kiven|kinne|kithe|chahida|dasso|dasso\s*ji|paji|veere|kiddan|sadda|vich\s+dasso)\b", re.I),
+    "ur": re.compile(r"\b(?:assalam[\s-]*o?[\s-]*alaikum|aslam|walaikum|shukriya|meherbani|mehrbani|khuda\s*hafiz|allah\s*hafiz|adaab|janab|baraye\s*meharbani|taashreef|rahaish|waqt|maloomat)\b", re.I),
+    "hi": re.compile(r"\b(?:namaste|namaskar|pranam|dhanyawad|dhanyavaad|kaise|kaisa|kaisi|kitna|kitne|kitni|kahan|kab|batao|bataiye|bataye|chahiye|chahie|kripya|yatra\s+kaise|mausam\s+kaisa|mujhe|humko|hamen)\b", re.I),
 }
 
 _SHORT_FOLLOWUP_TOKENS = {
@@ -114,13 +161,130 @@ def normalize_lang_code(value: Optional[str]) -> Optional[str]:
 
 
 def detect_explicit_language_switch(user_text: str) -> Optional[str]:
-    """Detects explicit user requests to switch response language."""
+    """Detects explicit user requests to switch response language to a supported language."""
     if not user_text:
         return None
     for code, pat in _SWITCH_PATTERNS:
         if pat.search(user_text):
             return code
     return None
+
+
+def detect_unsupported_language_request(user_text: str) -> Optional[str]:
+    """
+    Detects when the user explicitly asks for a reply in an unsupported language
+    or submits text primarily in an unsupported script (e.g., French, Spanish, Tamil,
+    Bengali, Arabic, Japanese, etc.). Returns the canonical language label or None.
+    """
+    if not user_text or not isinstance(user_text, str):
+        return None
+    raw = user_text.strip()
+    lower = raw.lower()
+
+    # 1. Explicit instruction verbs/prepositions targeting an unsupported language name
+    for alias, label in sorted(UNSUPPORTED_LANGUAGE_ALIASES.items(), key=lambda kv: -len(kv[0])):
+        esc = re.escape(alias)
+        # Match Latin instruction frames OR Hindi/Urdu/Punjabi postpositions around language name
+        if alias.isascii():
+            pat = re.compile(
+                rf"(?:\b(?:in|to|use|speak|talk|reply|respond|answer|write|explain|switch|translate(?:\s+it)?(?:\s+to|\s+into)?)\b(?:\s+\w+){{0,2}}\s+{esc}\b|"
+                rf"\b{esc}\s+(?:mein|me|mai|main|vich|bhasha|zaban|language|please)\b|"
+                rf"^\s*{esc}\s*[?.!]*\s*$)",
+                re.IGNORECASE,
+            )
+        else:
+            pat = re.compile(
+                rf"(?:{esc}\s*(?:में|मे|भाषा|ज़बान|زبان|میں|ਵਿੱਚ|ਵਿਚ|ਭਾਸ਼ਾ|बोलो|बताओ|बताएं|بتائیں|دੱਸੋ)|"
+                rf"^\s*{esc}\s*[?.!।۔]*\s*$)",
+                re.IGNORECASE,
+            )
+        if pat.search(raw if not alias.isascii() else lower):
+            return label
+
+    # 2. Unsupported native Unicode scripts when user did not provide supported script query
+    for label, script_rx in _UNSUPPORTED_SCRIPT_RANGES:
+        if script_rx.search(raw):
+            return label
+
+    return None
+
+
+def detect_ambiguous_language_request(user_text: str) -> bool:
+    """True when user asks to switch to an unspecified/ambiguous language ('local language', 'my language')."""
+    if not user_text or not isinstance(user_text, str):
+        return False
+    if detect_explicit_language_switch(user_text) or detect_unsupported_language_request(user_text):
+        return False
+    return bool(
+        re.search(
+            r"\b(?:in|to|use|speak|reply\s+in|respond\s+in|answer\s+in|switch\s+to)\s+(?:my|our|the|a)?\s*(?:local|regional|native|mother|another|other)\s+(?:language|tongue)\b|"
+            r"\b(?:hinglish|punglish|urdulish)\b",
+            user_text,
+            re.IGNORECASE,
+        )
+    )
+
+
+def get_unsupported_language_reply(
+    requested_language: str,
+    response_language: str = "en",
+    user_question: str = "",
+) -> str:
+    """Returns a polite localized refusal in the last supported language explaining supported languages."""
+    lang = response_language if response_language in SUPPORTED_LANGS else "en"
+    req_name = requested_language or "that language"
+    templates = {
+        "en": (
+            f"🙏 **Jai Mata Di!** I am unable to respond in **{req_name}** because Yatra AI currently "
+            f"supports only **four languages**: **English**, **Hindi (हिन्दी)**, **Urdu (اردو)**, and **Punjabi (ਪੰਜਾਬੀ)**.\n\n"
+            f"I will not guess or generate unverified translations in {req_name}. "
+            f"Your pilgrimage query and session context have been preserved — please let me know which of the "
+            f"supported languages (**English, Hindi, Urdu, or Punjabi**) you would like me to use."
+        ),
+        "hi": (
+            f"🙏 **जय माता दी!** मैं **{req_name}** में उत्तर नहीं दे सकता, क्योंकि Yatra AI वर्तमान में केवल "
+            f"**चार भाषाओं** का समर्थन करता है: **अंग्रेज़ी (English)**, **हिन्दी**, **उर्दू (اردو)** और **पंजाबी (ਪੰਜਾਬੀ)**।\n\n"
+            f"मैं {req_name} में अपूर्ण या गलत अनुवाद नहीं बनाऊँगा। आपका प्रश्न और बातचीत की जानकारी सुरक्षित है — "
+            f"कृपया बताएं कि आप इन चार समर्थित भाषाओं में से किस भाषा में उत्तर चाहते हैं।"
+        ),
+        "ur": (
+            f"🙏 **جے ماتا دی!** میں **{req_name}** میں جواب نہیں دے سکتا کیونکہ Yatra AI فی الحال صرف "
+            f"**چار زبانوں** کی حمایت کرتا ہے: **انگریزی (English)**، **ہندی (हिन्दी)**، **اردو** اور **پنجابی (ਪੰਜਾਬੀ)**۔\n\n"
+            f"میں {req_name} میں غیر مستند ترجمہ پیش نہیں کروں گا۔ آپ کا سوال اور سیشن محفوظ ہے — "
+            f"براہ کرم بتائیں کہ آپ ان چار زبانوں میں سے کس زبان میں رہنمائی چاہتے ہیں۔"
+        ),
+        "pa": (
+            f"🙏 **ਜੈ ਮਾਤਾ ਦੀ!** ਮੈਂ **{req_name}** ਵਿੱਚ ਜਵਾਬ ਨਹੀਂ ਦੇ ਸਕਦਾ ਕਿਉਂਕਿ Yatra AI ਇਸ ਵੇਲੇ ਸਿਰਫ਼ "
+            f"**ਚਾਰ ਭਾਸ਼ਾਵਾਂ** ਦਾ ਸਮਰਥਨ ਕਰਦਾ ਹੈ: **ਅੰਗਰੇਜ਼ੀ (English)**, **ਹਿੰਦੀ (हिन्दी)**, **ਉਰਦੂ (اردو)** ਅਤੇ **ਪੰਜਾਬੀ**।\n\n"
+            f"ਮੈਂ {req_name} ਵਿੱਚ ਗਲਤ ਜਾਂ ਅਧੂਰਾ ਅਨੁਵਾਦ ਨਹੀਂ ਕਰਾਂਗਾ। ਤੁਹਾਡਾ ਸਵਾਲ ਅਤੇ ਗੱਲਬਾਤ ਦੀ ਸਥਿਤੀ ਸੁਰੱਖਿਅਤ ਹੈ — "
+            f"ਕਿਰਪਾ ਕਰਕੇ ਦੱਸੋ ਕਿ ਤੁਸੀਂ ਇਨ੍ਹਾਂ ਚਾਰ ਸਮਰਥਿਤ ਭਾਸ਼ਾਵਾਂ ਵਿੱਚੋਂ ਕਿਸ ਵਿੱਚ ਜਵਾਬ ਚਾਹੁੰਦੇ ਹੋ।"
+        ),
+    }
+    return templates[lang]
+
+
+def get_ambiguous_language_reply(response_language: str = "en") -> str:
+    """Clarifies the 4 supported languages when the user requests an ambiguous language name."""
+    lang = response_language if response_language in SUPPORTED_LANGS else "en"
+    templates = {
+        "en": (
+            "🙏 **Jai Mata Di!** Please let me know which supported language you prefer. "
+            "Yatra AI responds fluently in **English**, **Hindi (हिन्दी)**, **Urdu (اردو)**, and **Punjabi (ਪੰਜਾਬੀ)**."
+        ),
+        "hi": (
+            "🙏 **जय माता दी!** कृपया स्पष्ट बताएं कि आप किस भाषा में उत्तर चाहते हैं। "
+            "Yatra AI **अंग्रेज़ी (English)**, **हिन्दी**, **उर्दू (اردو)** और **पंजाबी (ਪੰਜਾਬੀ)** में सहायता करता है।"
+        ),
+        "ur": (
+            "🙏 **جے ماتا دی!** براہ کرم واضح کریں کہ آپ کس زبان میں جواب چاہتے ہیں۔ "
+            "Yatra AI **انگریزی (English)**، **ہندی (हिन्दी)**، **اردو** اور **پنجابی (ਪੰਜਾਬੀ)** میں رہنمائی فراہم کرتا ہے۔"
+        ),
+        "pa": (
+            "🙏 **ਜੈ ਮਾਤਾ ਦੀ!** ਕਿਰਪਾ ਕਰਕੇ ਦੱਸੋ ਕਿ ਤੁਸੀਂ ਕਿਸ ਭਾਸ਼ਾ ਵਿੱਚ ਜਵਾਬ ਚਾਹੁੰਦੇ ਹੋ। "
+            "Yatra AI **ਅੰਗਰੇਜ਼ੀ (English)**, **ਹਿੰਦੀ (हिन्दी)**, **ਉਰਦੂ (اردو)** ਅਤੇ **ਪੰਜਾਬੀ** ਵਿੱਚ ਸਹਾਇਤਾ ਕਰਦਾ ਹੈ।"
+        ),
+    }
+    return templates[lang]
 
 
 def detect_text_script_language(user_text: str) -> Optional[str]:
@@ -152,35 +316,76 @@ def resolve_turn_language(
     user_text: str,
     session_language: Optional[str] = None,
     explicit_conversation_lang: Optional[str] = None,
+    persisted_explicit_lang: Optional[str] = None,
 ) -> Dict[str, Any]:
     """
     Determines detected_language, response_language, and tts_locale for a chat turn.
 
-    Priority:
-    1. Explicit switch command in user_text (e.g. 'reply in Urdu').
-    2. If user_text carries native Devanagari/Urdu/Gurmukhi script or strong Romanized cues -> match it.
-    3. If user set an explicit AI conversation language preference (not 'auto') -> honor it.
-    4. Substantive English input -> 'en' (supports seamless mid-chat switching back to English).
-    5. Short/ambiguous follow-ups ('ok', '4 days', 'yes') -> preserve session_language, else 'en'.
+    Strict Priority Order:
+    1. Explicit language instruction in latest user_text (supported switch OR unsupported refusal).
+    2. Explicit conversation-level preference (UI/API conversation_language OR persisted in-chat switch).
+    3. Automatic language detection of current user_text (native script, Romanized cues, or English).
+    4. Short/ambiguous follow-ups preserve session_language; otherwise English ('en') default.
     """
+    unsupported_req = detect_unsupported_language_request(user_text)
     switch_lang = detect_explicit_language_switch(user_text)
+    ambiguous_req = False if (unsupported_req or switch_lang) else detect_ambiguous_language_request(user_text)
     script_lang = detect_text_script_language(user_text)
     pref_lang = normalize_lang_code(explicit_conversation_lang)
+    persisted_pref = normalize_lang_code(persisted_explicit_lang)
     sess_lang = normalize_lang_code(session_language)
+
+    last_supported = pref_lang or persisted_pref or sess_lang or (script_lang if script_lang in SUPPORTED_LANGS else None) or "en"
+
+    if unsupported_req:
+        return {
+            "detected_language": script_lang or last_supported,
+            "response_language": last_supported,
+            "tts_locale": TTS_LOCALE_BY_LANG[last_supported],
+            "explicit_switch": False,
+            "explicit_language_persisted": persisted_pref or pref_lang,
+            "unsupported_language_requested": unsupported_req,
+            "ambiguous_language_requested": False,
+            "supported_languages": list(SUPPORTED_LANGS),
+        }
 
     if switch_lang:
         target = switch_lang
         detected = script_lang or switch_lang
-    elif script_lang in ("hi", "ur", "pa"):
-        target = pref_lang if pref_lang else script_lang
+        return {
+            "detected_language": detected,
+            "response_language": target,
+            "tts_locale": TTS_LOCALE_BY_LANG[target],
+            "explicit_switch": True,
+            "explicit_language_persisted": switch_lang,
+            "unsupported_language_requested": None,
+            "ambiguous_language_requested": False,
+            "supported_languages": list(SUPPORTED_LANGS),
+        }
+
+    if ambiguous_req:
+        return {
+            "detected_language": script_lang or last_supported,
+            "response_language": last_supported,
+            "tts_locale": TTS_LOCALE_BY_LANG[last_supported],
+            "explicit_switch": False,
+            "explicit_language_persisted": persisted_pref or pref_lang,
+            "unsupported_language_requested": None,
+            "ambiguous_language_requested": True,
+            "supported_languages": list(SUPPORTED_LANGS),
+        }
+
+    # Priority 2: Explicit conversation-level preference or prior explicit in-chat switch
+    active_explicit = pref_lang or persisted_pref
+    if active_explicit:
+        target = active_explicit
+        detected = script_lang or active_explicit
+    # Priority 3: Automatic language detection of current user message
+    elif script_lang in SUPPORTED_LANGS:
+        target = script_lang
         detected = script_lang
-    elif pref_lang:
-        target = pref_lang
-        detected = script_lang or pref_lang
-    elif script_lang == "en":
-        target = "en"
-        detected = "en"
-    elif sess_lang:
+    # Priority 4: Session language for short follow-ups, else English default
+    elif sess_lang in SUPPORTED_LANGS:
         target = sess_lang
         detected = sess_lang
     else:
@@ -191,27 +396,39 @@ def resolve_turn_language(
         "detected_language": detected,
         "response_language": target,
         "tts_locale": TTS_LOCALE_BY_LANG[target],
-        "explicit_switch": bool(switch_lang),
+        "explicit_switch": False,
+        "explicit_language_persisted": persisted_pref or pref_lang,
+        "unsupported_language_requested": None,
+        "ambiguous_language_requested": False,
+        "supported_languages": list(SUPPORTED_LANGS),
     }
 
 
 def build_llm_language_instruction(lang_info: Dict[str, Any]) -> str:
-    """Constructs strict natural-response language instructions for the LLM system prompt."""
+    """Constructs strict natural-response & factual-parity instructions for the LLM system prompt."""
     target = lang_info.get("response_language", "en")
     meta = LANGUAGE_PROMPT_META.get(target, LANGUAGE_PROMPT_META["en"])
+    parity_clause = (
+        "\nCANONICAL FACTUAL PARITY RULE:\n"
+        "- Retrieve/use exact tool facts once; NEVER alter locations, dates, temperatures (°C), percentages (%), wind speeds (km/h), "
+        "elevations (m), train/flight numbers, ₹ fares/prices, advisories, warnings, or recommendation order across languages.\n"
+        "- Never invent weather readings, availability slots, prices, or timetables."
+    )
     if target == "en" and not lang_info.get("explicit_switch"):
         return (
             "\nLANGUAGE POLICY:\n"
             "- Respond in clear, natural English matching the pilgrim's phrasing.\n"
             "- If the pilgrim later asks in Hindi, Urdu, or Punjabi (or asks to switch language), respond seamlessly in that language and script."
+            + parity_clause
         )
     return (
         f"\nSTRICT MULTILINGUAL RESPONSE POLICY:\n"
         f"- Target response language: {meta['name']} written in {meta['script']}.\n"
         f"- Understand the pilgrim's actual question fully — DO NOT merely translate their sentence word-for-word.\n"
         f"- Answer naturally, warmly, and factually in {meta['name']} using {meta['script']} script throughout your reply.\n"
-        f"- Preserve exact official identifiers unchanged in Latin/digits: URLs (maavaishnodevi.org), phone/helpline numbers, dates, train numbers, airport codes, booking IDs, and ₹ prices.\n"
+        f"- Preserve exact official identifiers unchanged in Latin/digits: URLs (maavaishnodevi.org), phone/helpline numbers, dates, train numbers, airport codes, booking IDs, °C/km/h/% units, and ₹ prices.\n"
         f"- Maintain conversation context from prior turns even if the language changed mid-conversation."
+        + parity_clause
     )
 
 
@@ -500,12 +717,229 @@ def build_multilingual_domain_fallback(user_text: str, target_lang: str) -> Opti
     return None
 
 
+_WEATHER_CONDITION_TRANS: Dict[str, Dict[str, str]] = {
+    "clear sky": {"hi": "साफ आसमान", "ur": "صاف آسمان", "pa": "ਸਾਫ਼ ਆਸਮਾਨ"},
+    "mainly clear": {"hi": "मुख्यतः साफ आसमान", "ur": "زیادہ تر صاف", "pa": "ਮੁੱਖ ਤੌਰ 'ਤੇ ਸਾਫ਼"},
+    "partly cloudy": {"hi": "आंशिक रूप से बादल", "ur": "جزوی طور پر ابر آلود", "pa": "ਅੰਸ਼ਕ ਬੱਦਲਵਾਈ"},
+    "overcast": {"hi": "घने बादल", "ur": "مکمل ابر آلود", "pa": "ਘਣੇ ਬੱਦਲ"},
+    "foggy": {"hi": "कोहरा", "ur": "دھند", "pa": "ਧੁੰਦ"},
+    "light drizzle": {"hi": "हल्की बूंदाबांदी", "ur": "ہلکی بوندا باندی", "pa": "ਹਲਕੀ ਬੂੰਦਾਬਾਂਦੀ"},
+    "moderate drizzle": {"hi": "मध्यम बूंदाबांदी", "ur": "درمیانی بوندا باندی", "pa": "ਦਰਮਿਆਨੀ ਬੂੰਦਾਬਾਂਦੀ"},
+    "slight rain": {"hi": "हल्की बारिश", "ur": "ہلکی بارش", "pa": "ਹਲਕੀ ਬਾਰਿਸ਼"},
+    "moderate rain": {"hi": "मध्यम बारिश", "ur": "درمیانی بارش", "pa": "ਦਰਮਿਆਨੀ ਬਾਰਿਸ਼"},
+    "heavy rain": {"hi": "तेज बारिश", "ur": "تیز بارش", "pa": "ਭਾਰੀ ਮੀਂਹ"},
+    "slight snowfall": {"hi": "हल्की बर्फबारी", "ur": "ہلکی برفباری", "pa": "ਹਲਕੀ ਬਰਫ਼ਬਾਰੀ"},
+    "moderate snowfall": {"hi": "मध्यम बर्फबारी", "ur": "درمیانی برفباری", "pa": "ਦਰਮਿਆਨੀ ਬਰਫ਼ਬਾਰੀ"},
+    "heavy snowfall": {"hi": "भारी बर्फबारी", "ur": "شدید برفباری", "pa": "ਭਾਰੀ ਬਰਫ਼ਬਾਰੀ"},
+    "thunderstorm": {"hi": "आंधी-तूफान", "ur": "آندھی اور طوفان", "pa": "ਤੂਫ਼ਾਨ"},
+    "pleasant and cool": {"hi": "सुहावना और ठंडा", "ur": "خوشگوار اور ٹھنڈا", "pa": "ਸੁਹਾਵਣਾ ਅਤੇ ਠੰਡਾ"},
+}
+
+_LOC_NAME_TRANS: Dict[str, Dict[str, str]] = {
+    "katra": {"hi": "कटरा नगर", "ur": "کٹرا شہر", "pa": "ਕਟਰਾ ਸ਼ਹਿਰ"},
+    "ardhkuwari": {"hi": "अर्धकुवारी", "ur": "اردھ کنواری", "pa": "ਅਰਧਕੁਵਾਰੀ"},
+    "bhawan": {"hi": "वैष्णो देवी भवन", "ur": "ویشنو دیوی بھون", "pa": "ਵੈਸ਼ਨੋ ਦੇਵੀ ਭਵਨ"},
+    "bhairon": {"hi": "भैरों मंदिर", "ur": "بھیروں مندر", "pa": "ਭੈਰੋਂ ਮੰਦਰ"},
+}
+
+
+def _translate_condition(cond: str, target_lang: str) -> str:
+    c = (cond or "").strip()
+    mapped = _WEATHER_CONDITION_TRANS.get(c.lower(), {}).get(target_lang)
+    return f"{mapped} ({c})" if mapped else c
+
+
+def _translate_loc_name(loc_key: str, default_name: str, target_lang: str) -> str:
+    mapped = _LOC_NAME_TRANS.get((loc_key or "").lower(), {}).get(target_lang)
+    return mapped or default_name
+
+
+def render_localized_weather_reply(weather_data: Dict[str, Any], target_lang: str) -> Optional[str]:
+    """
+    Deterministically renders canonical weather_data into hi/ur/pa while preserving
+    100% of numerical measurements (°C, %, km/h, elevation m, dates), locations, and advisories.
+    """
+    if not isinstance(weather_data, dict) or target_lang not in ("hi", "ur", "pa"):
+        return None
+
+    if weather_data.get("status") == "UNRECOGNIZED_LOCATION":
+        unrec = weather_data.get("unrecognized_location") or weather_data.get("location") or ""
+        msgs = {
+            "hi": (
+                f"🙏 **जय माता दी!** Yatra AI विशेष रूप से श्री माता वैष्णो देवी यात्रा मार्ग के लिए पहाड़ी मौसम पूर्वानुमान प्रदान करता है। "
+                f"'{unrec}' इस तीर्थ मार्ग पर मान्यता प्राप्त स्थान नहीं है।\n\n"
+                "समर्थित यात्रा स्थान:\n"
+                "1. **कटरा नगर** (~750 m)\n"
+                "2. **अर्धकुवारी** (~1,400 m)\n"
+                "3. **वैष्णो देवी भवन** (~1,585 m)\n"
+                "4. **भैरों मंदिर** (~2,011 m)\n\n"
+                "कृपया इनमें से किसी स्थान के बारे में पूछें या उनकी तुलना करें।"
+            ),
+            "ur": (
+                f"🙏 **جے ماتا دی!** Yatra AI خاص طور پر شری ماتا ویشنو دیوی یاترا کے راستے کے لیے پہاڑی موسم کی پیش گوئی فراہم کرتا ہے۔ "
+                f"'{unrec}' اس یاترا راستے پر تسلیم شدہ مقام نہیں ہے۔\n\n"
+                "دستیاب یاترا مقامات:\n"
+                "1. **کٹرا شہر** (~750 m)\n"
+                "2. **اردھ کنواری** (~1,400 m)\n"
+                "3. **ویشنو دیوی بھون** (~1,585 m)\n"
+                "4. **بھیروں مندر** (~2,011 m)\n\n"
+                "براہ کرم ان میں سے کسی مقام کے بارے میں پوچھیں یا موازنہ کریں۔"
+            ),
+            "pa": (
+                f"🙏 **ਜੈ ਮਾਤਾ ਦੀ!** Yatra AI ਖ਼ਾਸ ਤੌਰ 'ਤੇ ਸ਼੍ਰੀ ਮਾਤਾ ਵੈਸ਼ਨੋ ਦੇਵੀ ਯਾਤਰਾ ਮਾਰਗ ਲਈ ਪਹਾੜੀ ਮੌਸਮ ਦੀ ਜਾਣਕਾਰੀ ਦਿੰਦਾ ਹੈ। "
+                f"'{unrec}' ਇਸ ਯਾਤਰਾ ਮਾਰਗ 'ਤੇ ਮਾਨਤਾ ਪ੍ਰਾਪਤ ਸਥਾਨ ਨਹੀਂ ਹੈ।\n\n"
+                "ਸਮਰਥਿਤ ਯਾਤਰਾ ਸਥਾਨ:\n"
+                "1. **ਕਟਰਾ ਸ਼ਹਿਰ** (~750 m)\n"
+                "2. **ਅਰਧਕੁਵਾਰੀ** (~1,400 m)\n"
+                "3. **ਵੈਸ਼ਨੋ ਦੇਵੀ ਭਵਨ** (~1,585 m)\n"
+                "4. **ਭੈਰੋਂ ਮੰਦਰ** (~2,011 m)\n\n"
+                "ਕਿਰਪਾ ਕਰਕੇ ਇਨ੍ਹਾਂ ਵਿੱਚੋਂ ਕਿਸੇ ਸਥਾਨ ਬਾਰੇ ਪੁੱਛੋ ਜਾਂ ਤੁਲਨਾ ਕਰੋ।"
+            ),
+        }
+        return msgs[target_lang]
+
+    locations = weather_data.get("locations") or [weather_data]
+    labels = {
+        "hi": {
+            "hdr": "🙏 **जय माता दी!** श्री माता वैष्णो देवी यात्रा मार्ग का आधिकारिक मौसम विवरण:",
+            "temp": "तापमान", "range": "न्यूनतम–अधिकतम", "cond": "मौसम स्थिति",
+            "rain": "बारिश की संभावना", "wind": "हवा की गति", "date": "दिनांक",
+            "elev": "ऊंचाई", "adv": "सलाह",
+            "disclaimer": "पहाड़ी मौसम तेजी से बदल सकता है; यात्रा शुरू करने से पहले ताजा सलाह जांचें।",
+        },
+        "ur": {
+            "hdr": "🙏 **جے ماتا دی!** شری ماتا ویشنو دیوی یاترا کے راستے کا مستند موسمی حال:",
+            "temp": "درجہ حرارت", "range": "کم سے کم – زیادہ سے زیادہ", "cond": "موسمی صورتحال",
+            "rain": "بارش کا امکان", "wind": "ہوا کی رفتار", "date": "تاریخ",
+            "elev": "بلندی", "adv": "ہدایت",
+            "disclaimer": "پہاڑی موسم تیزی سے بدل سکتا ہے؛ یاترا شروع کرنے سے پہلے تازہ ہدایت ضرور دیکھیں۔",
+        },
+        "pa": {
+            "hdr": "🙏 **ਜੈ ਮਾਤਾ ਦੀ!** ਸ਼੍ਰੀ ਮਾਤਾ ਵੈਸ਼ਨੋ ਦੇਵੀ ਯਾਤਰਾ ਮਾਰਗ ਦਾ ਪ੍ਰਮਾਣਿਤ ਮੌਸਮ ਵੇਰਵਾ:",
+            "temp": "ਤਾਪਮਾਨ", "range": "ਘੱਟੋ-ਘੱਟ – ਵੱਧ ਤੋਂ ਵੱਧ", "cond": "ਮੌਸਮ ਹਾਲਤ",
+            "rain": "ਮੀਂਹ ਦੀ ਸੰਭਾਵਨਾ", "wind": "ਹਵਾ ਦੀ ਗਤੀ", "date": "ਤਾਰੀਖ",
+            "elev": "ਉਚਾਈ", "adv": "ਸਲਾਹ",
+            "disclaimer": "ਪਹਾੜੀ ਮੌਸਮ ਤੇਜ਼ੀ ਨਾਲ ਬਦਲ ਸਕਦਾ ਹੈ; ਯਾਤਰਾ ਸ਼ੁਰੂ ਕਰਨ ਤੋਂ ਪਹਿਲਾਂ ਤਾਜ਼ਾ ਸਲਾਹ ਜ਼ਰੂਰ ਦੇਖੋ।",
+        },
+    }[target_lang]
+
+    lines = [labels["hdr"], ""]
+    for loc in locations:
+        loc_key = loc.get("location_key") or ""
+        loc_name = _translate_loc_name(loc_key, loc.get("location") or "Katra", target_lang)
+        elev = loc.get("elevation_m")
+        date_str = loc.get("date") or ""
+        cond = _translate_condition(loc.get("condition") or loc.get("summary") or "Pleasant", target_lang)
+        low_c = loc.get("low_c")
+        high_c = loc.get("high_c")
+        cur_c = loc.get("temperature_c")
+        precip = loc.get("precipitation_probability_pct", 0)
+        wind = loc.get("wind_speed_kmh", 0.0)
+        adv = loc.get("advisory") or ""
+
+        elev_part = f" ({elev} m)" if elev is not None else ""
+        date_part = f" · {labels['date']}: {date_str}" if date_str else ""
+        lines.append(f"📍 **{loc_name}{elev_part}**{date_part}")
+        lines.append(f"• **{labels['cond']}:** {cond}")
+        if cur_c is not None:
+            lines.append(f"• **{labels['temp']}:** {cur_c}°C ({labels['range']}: {low_c}°C – {high_c}°C)")
+        elif low_c is not None and high_c is not None:
+            lines.append(f"• **{labels['range']}:** {low_c}°C – {high_c}°C")
+        lines.append(f"• **{labels['rain']}:** {precip}% | **{labels['wind']}:** {wind} km/h")
+        if adv:
+            lines.append(f"• **{labels['adv']}:** {adv}")
+        lines.append("")
+
+    lines.append(f"ℹ️ {labels['disclaimer']}")
+    return "\n".join(lines).strip()
+
+
+_CARD_PHRASE_TRANS: Dict[str, Tuple[Tuple[str, str], ...]] = {
+    "hi": (
+        ("### ", "### "),
+        ("**Overview**", "**संक्षिप्त विवरण**"),
+        ("**Significance & Background**", "**महत्व और पृष्ठभूमि**"),
+        ("**Pilgrimage Route Position**", "**यात्रा मार्ग पर स्थिति**"),
+        ("**Practical Information**", "**व्यावहारिक जानकारी**"),
+        ("**Darshan Timings:**", "**दर्शन समय:**"),
+        ("**Aarti Timings:**", "**आरती समय:**"),
+        ("**Visiting Hours:**", "**दर्शन / खुलने का समय:**"),
+        ("**Best Time to Visit:**", "**भ्रमण का उत्तम समय:**"),
+        ("**Accessibility:**", "**पहुँच / सुविधा:**"),
+        ("**Altitude:**", "**ऊंचाई:**"),
+        ("**Entry Fee:**", "**प्रवेश शुल्क:**"),
+        ("**Local Travel:**", "**स्थानीय यात्रा:**"),
+        ("battery car", "बैटरी कार (Battery Car)"),
+        ("Helicopter", "हेलीकॉप्टर (Helicopter)"),
+        ("Ardhkuwari Cave", "अर्धकुवारी गुफा (Ardhkuwari Cave)"),
+    ),
+    "ur": (
+        ("**Overview**", "**مختصر تعارف**"),
+        ("**Significance & Background**", "**اہمیت اور پس منظر**"),
+        ("**Pilgrimage Route Position**", "**یاترا راستے پر مقام**"),
+        ("**Practical Information**", "**عملی معلومات**"),
+        ("**Darshan Timings:**", "**درشن اوقات:**"),
+        ("**Aarti Timings:**", "**آرتی اوقات:**"),
+        ("**Visiting Hours:**", "**زیارت کے اوقات:**"),
+        ("**Best Time to Visit:**", "**بہترین وقت:**"),
+        ("**Accessibility:**", "**رسائی / سہولت:**"),
+        ("**Altitude:**", "**بلندی:**"),
+        ("**Entry Fee:**", "**داخلہ فیس:**"),
+        ("**Local Travel:**", "**مقامی سفر:**"),
+        ("battery car", "بیٹری کار (Battery Car)"),
+        ("Helicopter", "ہیلی کاپٹر (Helicopter)"),
+        ("Ardhkuwari Cave", "اردھ کنواری غار (Ardhkuwari Cave)"),
+    ),
+    "pa": (
+        ("**Overview**", "**ਸੰਖੇਪ ਜਾਣਕਾਰੀ**"),
+        ("**Significance & Background**", "**ਮਹੱਤਵ ਅਤੇ ਪਿਛੋਕੜ**"),
+        ("**Pilgrimage Route Position**", "**ਯਾਤਰਾ ਮਾਰਗ 'ਤੇ ਸਥਿਤੀ**"),
+        ("**Practical Information**", "**ਵਿਹਾਰਕ ਜਾਣਕਾਰੀ**"),
+        ("**Darshan Timings:**", "**ਦਰਸ਼ਨ ਸਮਾਂ:**"),
+        ("**Aarti Timings:**", "**ਆਰਤੀ ਸਮਾਂ:**"),
+        ("**Visiting Hours:**", "**ਖੁੱਲ੍ਹਣ ਦਾ ਸਮਾਂ:**"),
+        ("**Best Time to Visit:**", "**ਘੁੰਮਣ ਦਾ ਵਧੀਆ ਸਮਾਂ:**"),
+        ("**Accessibility:**", "**ਪਹੁੰਚ / ਸਹੂਲਤ:**"),
+        ("**Altitude:**", "**ਉਚਾਈ:**"),
+        ("**Entry Fee:**", "**ਦਾਖਲਾ ਫ਼ੀਸ:**"),
+        ("**Local Travel:**", "**ਸਥਾਨਕ ਸਫ਼ਰ:**"),
+        ("battery car", "ਬੈਟਰੀ ਕਾਰ (Battery Car)"),
+        ("Helicopter", "ਹੈਲੀਕਾਪਟਰ (Helicopter)"),
+        ("Ardhkuwari Cave", "ਅਰਧਕੁਵਾਰੀ ਗੁਫਾ (Ardhkuwari Cave)"),
+    ),
+}
+
+
+def _localize_english_card_headings(text: str, target_lang: str) -> str:
+    out = text or ""
+    for src, dst in _CARD_PHRASE_TRANS.get(target_lang, ()):
+        out = re.sub(re.escape(src), dst, out, flags=re.IGNORECASE if src.islower() else 0)
+    return out
+
+
+def render_localized_structured_summary(res: Dict[str, Any], target_lang: str) -> Optional[str]:
+    """Deterministically localizes structured plan, hotel, or itinerary payloads preserving exact figures."""
+    if not isinstance(res, dict) or target_lang not in ("hi", "ur", "pa"):
+        return None
+    if res.get("weather"):
+        return render_localized_weather_reply(res["weather"], target_lang)
+    return None
+
+
 def localize_fallback_reply(res: Dict[str, Any], user_text: str, target_lang: str) -> Dict[str, Any]:
     """
     Ensures deterministic orchestrator fallback responses respect non-English languages
-    instead of silently dropping back to English-only boilerplate.
+    instead of silently dropping back to English-only boilerplate, while preserving
+    100% factual and numerical parity across structured payloads.
     """
     if not isinstance(res, dict) or target_lang not in ("hi", "ur", "pa"):
+        return res
+
+    # Always prioritize canonical structured weather rendering when weather data is present
+    # so numeric values, dates, elevations, and advisories are identical across all 4 languages.
+    structured_reply = render_localized_structured_summary(res, target_lang)
+    if structured_reply:
+        res["reply"] = structured_reply
         return res
 
     reply = str(res.get("reply") or "")
@@ -517,17 +951,39 @@ def localize_fallback_reply(res: Dict[str, Any], user_text: str, target_lang: st
     if target_lang == "pa" and len(_GURMUKHI_RE.findall(reply)) >= 8:
         return res
 
+    has_structured = bool(
+        res.get("itinerary")
+        or res.get("recommendation")
+        or (isinstance(res.get("plan"), dict) and res["plan"].get("options"))
+        or res.get("weather")
+        or res.get("destination_images")
+        or res.get("hotel")
+    )
+
+    prefixes = {
+        "hi": "🙏 **जय माता दी!** आपकी आधिकारिक व सत्यापित जानकारी नीचे प्रस्तुत है (संख्याएँ, तिथियाँ, किराया ₹ और कोड मूल रूप में सुरक्षित हैं):\n\n",
+        "ur": "🙏 **جے ماتا دی!** آپ کی مستند معلومات نیچے پیش کی جا رہی ہیں (اعداد، تاریخیں، کرایہ ₹ اور حوالہ جات اصل صورت میں محفوظ ہیں):\n\n",
+        "pa": "🙏 **ਜੈ ਮਾਤਾ ਦੀ!** ਤੁਹਾਡੀ ਪ੍ਰਮਾਣਿਤ ਜਾਣਕਾਰੀ ਹੇਠਾਂ ਦਿੱਤੀ ਗਈ ਹੈ (ਅੰਕੜੇ, ਤਾਰੀਖਾਂ, ਕਿਰਾਇਆ ₹ ਅਤੇ ਹਵਾਲੇ ਅਸਲ ਰੂਪ ਵਿੱਚ ਸੁਰੱਖਿਅਤ ਹਨ):\n\n",
+    }
+
     topic_reply = build_multilingual_domain_fallback(user_text, target_lang)
+
+    if has_structured and reply:
+        localized_body = _localize_english_card_headings(reply, target_lang)
+        if topic_reply:
+            res["reply"] = f"{topic_reply}\n\n---\n{prefixes[target_lang]}{localized_body}"
+        else:
+            res["reply"] = prefixes[target_lang] + localized_body
+        return res
+
     if topic_reply:
         res["reply"] = topic_reply
         return res
 
-    # If orchestrator built structured itinerary / plan / tourism cards in English, localize wrapper
-    prefixes = {
-        "hi": "🙏 **जय माता दी!** आपकी जानकारी नीचे प्रस्तुत है (सटीक आधिकारिक कोड व संदर्भ मूल रूप में सुरक्षित हैं):\n\n",
-        "ur": "🙏 **جے ماتا دی!** آپ کی معلومات نیچے پیش کی جا رہی ہیں (حوالہ جات اور تاریخیں اصل صورت میں محفوظ ہیں):\n\n",
-        "pa": "🙏 **ਜੈ ਮਾਤਾ ਦੀ!** ਤੁਹਾਡੀ ਜਾਣਕਾਰੀ ਹੇਠਾਂ ਦਿੱਤੀ ਗਈ ਹੈ (ਅਧਿਕਾਰਤ ਹਵਾਲੇ ਅਤੇ ਤਾਰੀਖਾਂ ਅਸਲ ਰੂਪ ਵਿੱਚ ਸੁਰੱਖਿਅਤ ਹਨ):\n\n",
-    }
+    if len(reply.strip()) >= 180 and res.get("status") != "NEEDS_INFO":
+        res["reply"] = prefixes[target_lang] + _localize_english_card_headings(reply, target_lang)
+        return res
+
     generic_prompts = {
         "hi": (
             "🙏 **जय माता दी!** मैं श्री माता वैष्णो देवी यात्रा (RFID पर्ची, हेलीकॉप्टर, बैटरी कार, ट्रेन/बस/फ्लाइट, कटरा होटल, "
@@ -542,10 +998,6 @@ def localize_fallback_reply(res: Dict[str, Any], user_text: str, target_lang: st
             "ਜੰਮੂ-ਕਸ਼ਮੀਰ ਦਰਸ਼ਨ ਅਤੇ ਯਾਤਰਾ ਯੋਜਨਾ) ਵਿੱਚ ਤੁਹਾਡੀ ਮਦਦ ਲਈ ਤਿਆਰ ਹਾਂ। ਕਿਰਪਾ ਕਰਕੇ ਆਪਣਾ ਸਵਾਲ ਜਾਂ ਸ਼ਹਿਰ ਅਤੇ ਦਿਨ ਦੱਸੋ।"
         ),
     }
-    has_structured = bool(res.get("itinerary") or res.get("recommendation") or res.get("plan") or res.get("weather") or res.get("destination_images"))
-    if (has_structured or len(reply.strip()) >= 180) and reply:
-        res["reply"] = prefixes[target_lang] + reply
-    else:
-        res["reply"] = generic_prompts[target_lang]
+    res["reply"] = generic_prompts[target_lang]
     return res
 

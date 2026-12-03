@@ -20,6 +20,8 @@ LABELED_OTP_REGEX = re.compile(r"(?i)\b(otp|otp_code|code|verification_code)\s*[
 PHONE_REGEX = re.compile(r"\b(?:\+91[\s-]?)?[6789]\d{9}\b")
 SERPAPI_KEY_QUERY_PARAM_REGEX = re.compile(r"(?i)([?&](?:api_key|api-key|key|secret)=)[^&\s\"'\)]+")
 RAILCORE_KEY_HEADER_REGEX = re.compile(r"(?i)\b(X-RailCore-Key|X-API-Key)\s*[:=]\s*['\"]?[A-Za-z0-9_\-\.]{8,}['\"]?")
+LABELED_SECRET_REGEX = re.compile(r"(?i)\b(password|passwd|auth_hmac_secret|smtp_password|private_key)\s*[:=]\s*(['\"]?)([^\s'\",;]+)\2")
+CARD_NUMBER_REGEX = re.compile(r"\b(?:\d{4}[-\s]?){3}\d{4}\b")
 
 # Keys classified as sensitive across payloads and dictionaries
 SENSITIVE_KEY_PATTERNS = {
@@ -205,5 +207,15 @@ def sanitize_log_message(message: str) -> str:
 
     # 8. Redact RailCore and provider API key headers
     scrubbed = RAILCORE_KEY_HEADER_REGEX.sub(r"\1: [REDACTED]", scrubbed)
+
+    # 9. Redact labeled passwords / secrets and 16-digit payment card numbers
+    scrubbed = LABELED_SECRET_REGEX.sub(r"\1=[REDACTED]", scrubbed)
+    scrubbed = CARD_NUMBER_REGEX.sub("[REDACTED_CARD]", scrubbed)
+
+    # 10. Mask Indian mobile/phone numbers in freeform logs
+    def _phone_replacer(match):
+        return mask_phone(match.group(0))
+
+    scrubbed = PHONE_REGEX.sub(_phone_replacer, scrubbed)
 
     return scrubbed

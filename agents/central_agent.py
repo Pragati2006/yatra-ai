@@ -7670,16 +7670,17 @@ def select_tools_for_turn(
     """Selects a focused, domain-relevant subset of tools for the current turn.
     Reduces prompt size, token consumption, and Groq LLM latency.
     """
-    txt = (user_text or "").lower()
+    from agents.multilingual_canonicalizer import augment_query_for_routing
+    txt = augment_query_for_routing(user_text or "").lower()
 
-    # Domain indicators
-    is_weather = any(w in txt for w in ["weather", "temperature", "forecast", "rain", "snow", "cold", "climate", "mausam"])
-    is_transport = any(w in txt for w in ["train", "flight", "bus", "travel", "reach", "journey", "transport", "route", "how to go", "how to reach", "fare", "ticket", "vande bharat", "railway", "airport"])
-    is_accommodation = any(w in txt for w in ["hotel", "stay", "room", "bhavan", "accommodation", "dharamshala", "guest house", "lodge"])
-    is_yatra = any(w in txt for w in ["yatra", "darshan", "aarti", "trek", "track", "rfid", "parchi", "helicopter", "battery car", "palki", "bhawan", "ardhkuwari", "sanctum", "shrine", "history", "timings", "guidelines", "rules"])
-    is_contact = any(w in txt for w in ["contact", "helpline", "phone", "number", "emergency", "call", "reach board"])
-    is_notices = any(w in txt for w in ["notice", "advisory", "closed", "open", "landslide", "status", "operation", "warning"])
-    is_booking = any(w in txt for w in ["book", "reserve", "slot", "availability", "payment"])
+    # Domain indicators (word-boundary safe so e.g. 'train' never matches 'rain')
+    is_weather = bool(re.search(r"\b(?:weather|temperature|forecast|rain|rainfall|snow|snowfall|cold|climate|mausam)\b", txt))
+    is_transport = bool(re.search(r"\b(?:train|trains|flight|flights|bus|buses|travel|reach|journey|transport|route|how to go|how to reach|fare|ticket|vande bharat|railway|airport)\b", txt))
+    is_accommodation = bool(re.search(r"\b(?:hotel|hotels|stay|stays|room|rooms|bhavan|bhawan|accommodation|dharamshala|guest house|lodge)\b", txt))
+    is_yatra = bool(re.search(r"\b(?:yatra|darshan|aarti|trek|track|rfid|parchi|helicopter|battery car|palki|bhawan|ardhkuwari|sanctum|shrine|history|timings|guidelines|rules)\b", txt))
+    is_contact = bool(re.search(r"\b(?:contact|helpline|phone|number|emergency|call|reach board)\b", txt))
+    is_notices = bool(re.search(r"\b(?:notice|advisory|closed|open|landslide|status|operation|warning)\b", txt))
+    is_booking = bool(re.search(r"\b(?:book|booking|reserve|slot|slots|availability|payment)\b", txt))
 
     selected: List[Any] = []
 
@@ -7808,6 +7809,8 @@ def get_groq_llm(model: Optional[str] = None, temperature: float = 0.1) -> Optio
 
             api_key=api_key,
 
+            max_tokens=1024,
+
             request_timeout=4.0,
 
             max_retries=1,
@@ -7847,6 +7850,8 @@ def get_fallback_groq_llm(temperature: float = 0.1) -> Optional[Any]:
             temperature=temperature,
 
             api_key=api_key,
+
+            max_tokens=1024,
 
             request_timeout=4.0,
 
@@ -13244,18 +13249,28 @@ def process_conversational_turn(
     from agents import language_service
 
     _existing_sess_lang = None
+    _persisted_explicit_lang = None
+    _last_client_pref = None
     if session_id:
         try:
             _existing_sess = session_store.get_session(session_id)
             if _existing_sess and isinstance(_existing_sess.get("state"), dict):
-                _existing_sess_lang = _existing_sess["state"].get("language")
+                _st = _existing_sess["state"]
+                _existing_sess_lang = _st.get("language")
+                _persisted_explicit_lang = _st.get("explicit_language")
+                _last_client_pref = _st.get("client_language_pref")
         except Exception:
             pass
+
+    _norm_client_pref = language_service.normalize_lang_code(conversation_language)
+    if conversation_language is not None and _norm_client_pref != _last_client_pref:
+        _persisted_explicit_lang = None
 
     lang_info = language_service.resolve_turn_language(
         user_text=user_text,
         session_language=_existing_sess_lang,
         explicit_conversation_lang=conversation_language,
+        persisted_explicit_lang=_persisted_explicit_lang,
     )
     target_lang = lang_info["response_language"]
 
@@ -13275,15 +13290,63 @@ def process_conversational_turn(
     )
     if isinstance(res, dict):
         if "response_language" not in res:
-            if target_lang != "en" and res.get("execution_mode") != "llm_tool_calling":
-                res = language_service.localize_fallback_reply(res, user_text, target_lang)
+            if (
+                target_lang != "en"
+                and res.get("execution_mode") != "llm_tool_calling"
+                and res.get("intent") not in ("UNSUPPORTED_LANGUAGE", "LANGUAGE_CLARIFICATION", "GENERAL", "GREETING", "ACKNOWLEDGMENT", "HELP")
+            ):
+                if res.get("weather"):
+                    res = language_service.localize_fallback_reply(res, user_text, target_lang)
+                else:
+                    _synth_llm = llm if llm is not None else get_groq_llm()
+                    _raw_reply = str(res.get("reply") or "").strip()
+                    if (
+                        _synth_llm is not None
+                        and hasattr(_synth_llm, "invoke")
+                        and llm_circuit_breaker.can_attempt()
+                        and len(_raw_reply) >= 30
+                    ):
+                        try:
+                            from langchain_core.messages import HumanMessage, SystemMessage
+                            _lang_instr = language_service.build_llm_language_instruction(lang_info)
+                            _synth_msgs = [
+                                SystemMessage(
+                                    content=(
+                                        "You are Yatra AI. Render the canonical verified backend response below into the requested target language. "
+                                        "PRESERVE EVERY NUMBER, DATE, TEMPERATURE, PERCENTAGE, WIND SPEED, ELEVATION, TRAIN/FLIGHT CODE, ₹ PRICE, URL, "
+                                        "WARNING, AND ITEM ORDER EXACTLY WITHOUT ADDING OR REMOVING FACTS.\n"
+                                        + _lang_instr
+                                    )
+                                ),
+                                HumanMessage(content=f"User question: {user_text}\n\nCanonical verified answer:\n{_raw_reply}"),
+                            ]
+                            _synth_out = _synth_llm.invoke(_synth_msgs)
+                            _synth_text = (_synth_out.content if hasattr(_synth_out, "content") else str(_synth_out or "")).strip()
+                            if _synth_text:
+                                res["reply"] = _synth_text
+                            else:
+                                res = language_service.localize_fallback_reply(res, user_text, target_lang)
+                        except Exception:
+                            res = language_service.localize_fallback_reply(res, user_text, target_lang)
+                    else:
+                        res = language_service.localize_fallback_reply(res, user_text, target_lang)
             res["detected_language"] = lang_info["detected_language"]
             res["response_language"] = target_lang
             res["tts_locale"] = lang_info["tts_locale"]
         try:
             sid_out = res.get("session_id") or session_id
             if sid_out:
-                session_store.update_session(sid_out, updates={"language": res["response_language"]})
+                _sess_updates: Dict[str, Any] = {
+                    "language": res["response_language"],
+                }
+                if conversation_language is not None:
+                    _sess_updates["client_language_pref"] = _norm_client_pref
+                if not lang_info.get("unsupported_language_requested"):
+                    if lang_info.get("explicit_switch"):
+                        _sess_updates["explicit_language"] = res["response_language"]
+                    elif _persisted_explicit_lang is None and conversation_language is not None and _norm_client_pref != _last_client_pref:
+                        _sess_updates["explicit_language"] = None
+                session_store.update_session(sid_out, updates=_sess_updates)
                 session_store.merge_latest_assistant_metadata(
                     sid_out,
                     {
@@ -13491,36 +13554,107 @@ def _process_conversational_turn_impl(
     t_start = time.perf_counter()
 
     _existing_sess_lang = None
+    _persisted_explicit_lang = None
+    _last_client_pref = None
     if session_id:
         try:
             _existing_sess = session_store.get_session(session_id)
             if _existing_sess and isinstance(_existing_sess.get("state"), dict):
-                _existing_sess_lang = _existing_sess["state"].get("language")
+                _st = _existing_sess["state"]
+                _existing_sess_lang = _st.get("language")
+                _persisted_explicit_lang = _st.get("explicit_language")
+                _last_client_pref = _st.get("client_language_pref")
         except Exception:
             pass
+
+    _norm_client_pref = language_service.normalize_lang_code(conversation_language)
+    if conversation_language is not None and _norm_client_pref != _last_client_pref:
+        _persisted_explicit_lang = None
 
     lang_info = language_service.resolve_turn_language(
         user_text=user_text,
         session_language=_existing_sess_lang,
         explicit_conversation_lang=conversation_language,
+        persisted_explicit_lang=_persisted_explicit_lang,
     )
     target_lang = lang_info["response_language"]
 
     timing: Dict[str, Any] = {
-
         "intent_ms": 0.0,
-
         "rag_ms": 0.0,
-
         "tools_ms": 0.0,
-
         "llm_ttft_ms": 0.0,
-
         "llm_total_ms": 0.0,
-
         "total_ms": 0.0,
-
     }
+
+    # Unsupported / Ambiguous Language Guard (preserves session state and last supported language)
+    if lang_info.get("unsupported_language_requested") or lang_info.get("ambiguous_language_requested"):
+        sid = session_id or session_store.create_session()["session_id"]
+        is_unsupported = bool(lang_info.get("unsupported_language_requested"))
+        reply_txt = (
+            language_service.get_unsupported_language_reply(
+                lang_info["unsupported_language_requested"],
+                response_language=target_lang,
+                user_question=user_text,
+            )
+            if is_unsupported
+            else language_service.get_ambiguous_language_reply(response_language=target_lang)
+        )
+        try:
+            _lm = session_store.get_messages(sid)
+            if not _lm or _lm[-1].get("role") != "user" or _lm[-1].get("content") != user_text:
+                session_store.add_message(
+                    session_id=sid,
+                    role="user",
+                    content=user_text,
+                    metadata={"intent": "UNSUPPORTED_LANGUAGE" if is_unsupported else "LANGUAGE_CLARIFICATION"},
+                )
+            session_store.add_message(
+                session_id=sid,
+                role="assistant",
+                content=reply_txt,
+                metadata={
+                    "detected_language": lang_info["detected_language"],
+                    "response_language": target_lang,
+                    "tts_locale": lang_info["tts_locale"],
+                },
+            )
+        except Exception:
+            pass
+        timing["total_ms"] = round((time.perf_counter() - t_start) * 1000.0, 2)
+        res = {
+            "reply": reply_txt,
+            "intent": "UNSUPPORTED_LANGUAGE" if is_unsupported else "LANGUAGE_CLARIFICATION",
+            "status": "UNSUPPORTED_LANGUAGE" if is_unsupported else "LANGUAGE_CLARIFICATION",
+            "session_id": sid,
+            "detected_language": lang_info["detected_language"],
+            "response_language": target_lang,
+            "tts_locale": lang_info["tts_locale"],
+            "unsupported_language_requested": lang_info.get("unsupported_language_requested"),
+            "supported_languages": list(language_service.SUPPORTED_LANGS),
+            "preserved_question": user_text,
+            "request": current_request or {},
+            "plan": None,
+            "itinerary": current_itinerary,
+            "recommendation": None,
+            "action": None,
+            "hotel": None,
+            "budget_evaluation": None,
+            "knowledge_sources": [],
+            "last_tourism_place": last_tourism_place,
+            "last_itinerary_context": last_itinerary_context,
+            "source": "central_agent_language_guard",
+            "response_source": "central_agent",
+            "knowledge_source": "language_support_policy",
+            "tool_executions": [],
+            "execution_mode": "deterministic_unsupported_language" if is_unsupported else "deterministic_language_clarification",
+            "partial_failure": False,
+            "circuit_breaker_state": llm_circuit_breaker.current_state,
+            "timing": timing,
+        }
+        from utils.provenance import attach_provenance_to_response
+        return attach_provenance_to_response(res)
 
 
 
@@ -15136,19 +15270,9 @@ def _execute_llm_tool_calling_turn(
         state_summary = conversation_state.format_state_summary({"requirements": req})
 
         system_prompt += (
-
             f"\n\nCURRENT CONFIRMED CONVERSATION STATE:\n{state_summary}\n"
-
-            f"Requirements Details: {json.dumps(req)}\n\n"
-
-            "CRITICAL CONVERSATIONAL RULES:\n"
-
-            "1. NEVER ask the pilgrim for any detail already present in CURRENT CONFIRMED CONVERSATION STATE (origin, destination, pilgrim count, travel style, etc.).\n"
-
-            "2. Acknowledge supplied details warmly and ask ONLY for the next missing information (e.g. travel dates/duration) if needed.\n"
-
-            "3. If the user enters ANY Indian city as origin (e.g. Pune, Jaipur, Chandigarh, Lucknow), accept it and provide authentic route guidance.\n"
-
+            f"Requirements: {json.dumps(req)}\n"
+            "Use confirmed details above directly without re-asking; ask at most one missing detail if needed."
         )
 
 

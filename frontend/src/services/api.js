@@ -721,6 +721,19 @@ export const acceptItineraryInvite = async (token) => {
   return response.data;
 };
 
+export const generateGuestItinerary = async (params) => {
+  const response = await client.post('/api/itineraries/guest/generate', params);
+  return response.data;
+};
+
+export const previewGuestItineraryEdit = async (itineraryData, editPayload) => {
+  const response = await client.post('/api/itineraries/guest/edit/preview', {
+    itinerary: itineraryData,
+    ...editPayload,
+  });
+  return response.data;
+};
+
 export const getLocalGuestConversations = () => {
   try {
     const raw = localStorage.getItem('yatra_guest_conversations');
@@ -882,6 +895,8 @@ export default {
   revokeItineraryMember,
   revokeItineraryInvite,
   acceptItineraryInvite,
+  generateGuestItinerary,
+  previewGuestItineraryEdit,
   saveConversation,
   getSavedConversations,
   getSavedConversation,

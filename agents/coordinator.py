@@ -568,17 +568,31 @@ def process_weather_message(user_text, current_request=None):
     summary = w.get("summary") or w.get("condition", "Pleasant")
     low_c = w.get("low_c", 12)
     high_c = w.get("high_c", 24)
+    cur_c = w.get("temperature_c")
+    precip_pct = w.get("precipitation_probability_pct", 0)
+    wind_kmh = w.get("wind_speed_kmh", 0.0)
+    date_str = w.get("date") or ""
     advisory = w.get("advisory", "")
     source = w.get("source", "seasonal_average")
     loc_name = w.get("location_name") or w.get("location") or "Katra"
 
-    src_label = "Live Forecast (Open-Meteo)" if source == "forecast" else "Seasonal Climate Estimate"
+    src_label = (
+        "Live Forecast (Open-Meteo)"
+        if str(source).lower() in ("forecast", "open_meteo", "open_meteo_live", "live")
+        else "Seasonal Climate Estimate"
+    )
+    temp_detail = f"{cur_c}°C (Range: {low_c}°C to {high_c}°C)" if cur_c is not None else f"{low_c}°C to {high_c}°C"
+    metrics_line = f"• **Precipitation & Wind:** {precip_pct}% chance | Wind: {wind_kmh} km/h"
+    date_line = f"• **Forecast Date:** {date_str}\n" if date_str else ""
+
+    from agents.multilingual_canonicalizer import augment_query_for_routing
+    q_canon = augment_query_for_routing(str(user_text or "")).lower()
 
     # Multi-location or comparison reply formatting
     if w.get("is_multi_location") and w.get("comparison"):
         comp = w["comparison"]
         loc_bullets = "\n".join([
-            f"• **{l['location']} (~{l['elevation_m']} m):** {l.get('condition', 'Clear')}, {l['low_c']}°C to {l['high_c']}°C"
+            f"• **{l['location']} (~{l['elevation_m']} m):** {l.get('condition', 'Clear')}, {l['low_c']}°C to {l['high_c']}°C (Rain: {l.get('precipitation_probability_pct', 0)}%, Wind: {l.get('wind_speed_kmh', 0.0)} km/h)"
             for l in w.get("locations", [])
         ])
         reply = (
@@ -589,35 +603,41 @@ def process_weather_message(user_text, current_request=None):
             f"• **Pilgrim Advisory:** {advisory}\n\n"
             f"_{w.get('disclaimer', weather.MOUNTAIN_WEATHER_DISCLAIMER)}_"
         )
-    elif "bhawan" in str(user_text).lower():
+    elif "bhawan" in q_canon:
         elev_val = w.get('elevation_m', 1585)
         reply = (
             "🙏 **Jai Mata Di! Vaishno Devi Bhawan Weather Guidance:**\n\n"
             f"• **Elevation:** ~{elev_val:,} m (~5,200 ft)\n"
+            f"{date_line}"
             f"• **Condition:** {summary}\n"
-            f"• **Temperature Range:** {low_c}°C to {high_c}°C\n"
+            f"• **Temperature Range:** {temp_detail}\n"
+            f"{metrics_line}\n"
             f"• **Data Source:** {src_label}\n"
             f"• **Pilgrim Advisory:** {advisory}\n\n"
             "_The Bhawan shrine (~5,200 ft) runs significantly colder than Katra town. Warm woollens and thermal wear are strongly recommended._"
         )
-    elif "ardhkuwari" in str(user_text).lower() or "garbh" in str(user_text).lower():
+    elif "ardhkuwari" in q_canon or "garbh" in q_canon:
         elev_val = w.get('elevation_m', 1400)
         reply = (
             "🙏 **Jai Mata Di! Ardhkuwari Weather Guidance:**\n\n"
             f"• **Elevation:** ~{elev_val:,} m\n"
+            f"{date_line}"
             f"• **Condition:** {summary}\n"
-            f"• **Temperature Range:** {low_c}°C to {high_c}°C\n"
+            f"• **Temperature Range:** {temp_detail}\n"
+            f"{metrics_line}\n"
             f"• **Data Source:** {src_label}\n"
             f"• **Pilgrim Advisory:** {advisory}\n\n"
             "_Midway trek milestone — keep a light jacket accessible while waiting for Garbh Joon cave Darshan._"
         )
-    elif "bhairon" in str(user_text).lower():
+    elif "bhairon" in q_canon:
         elev_val = w.get('elevation_m', 2011)
         reply = (
             "🙏 **Jai Mata Di! Bhairon Temple Weather Guidance:**\n\n"
             f"• **Elevation:** ~{elev_val:,} m (~6,600 ft)\n"
+            f"{date_line}"
             f"• **Condition:** {summary}\n"
-            f"• **Temperature Range:** {low_c}°C to {high_c}°C\n"
+            f"• **Temperature Range:** {temp_detail}\n"
+            f"{metrics_line}\n"
             f"• **Data Source:** {src_label}\n"
             f"• **Pilgrim Advisory:** {advisory}\n\n"
             "_Highest point of pilgrimage (~6,600 ft) — high wind exposure and sub-zero night chills in winter. Heavy woollens and windproof jacket required._"
@@ -628,8 +648,10 @@ def process_weather_message(user_text, current_request=None):
         reply = (
             "🙏 **Jai Mata Di! Katra Weather Guidance:**\n\n"
             f"• **Location:** {loc_name} (~{w.get('elevation_m', 750)} m){default_note}\n"
+            f"{date_line}"
             f"• **Condition:** {summary}\n"
-            f"• **Temperature Range:** {low_c}°C to {high_c}°C\n"
+            f"• **Temperature Range:** {temp_detail}\n"
+            f"{metrics_line}\n"
             f"• **Data Source:** {src_label}\n"
             f"• **Pilgrim Advisory:** {advisory}\n\n"
             "_The Bhawan shrine (~5,200 ft) runs several degrees cooler than Katra town — pack an extra warm layer for evening treks._"

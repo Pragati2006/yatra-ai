@@ -14,6 +14,7 @@ const WeatherView = lazy(() => import('./components/WeatherView'));
 const AccommodationView = lazy(() => import('./components/AccommodationView'));
 const TransportView = lazy(() => import('./components/TransportView'));
 const SettingsView = lazy(() => import('./components/SettingsView'));
+const ApplicationSettingsView = lazy(() => import('./components/ApplicationSettingsView'));
 const ItinerariesView = lazy(() => import('./components/ItinerariesView'));
 const AuthModal = lazy(() => import('./components/AuthModal'));
 const SavedTripsModal = lazy(() => import('./components/SavedTripsModal'));
@@ -158,6 +159,8 @@ export default function App() {
   const [showAuthModal, setShowAuthModal] = useState(false);
   const [showSavedTripsModal, setShowSavedTripsModal] = useState(false);
   const [pendingSaveItinerary, setPendingSaveItinerary] = useState(null);
+  const [pendingItineraryAction, setPendingItineraryAction] = useState(null);
+  const [postAuthItineraryHandoff, setPostAuthItineraryHandoff] = useState(null);
   const [pendingInviteToken, setPendingInviteToken] = useState(() => {
     try {
       if (typeof window !== 'undefined') {
@@ -662,6 +665,12 @@ export default function App() {
               <ItinerariesView
                 user={currentUser}
                 onOpenAuthModal={() => setShowAuthModal(true)}
+                onRequestItineraryAuth={(actionObj) => {
+                  setPendingItineraryAction(actionObj || null);
+                  setShowAuthModal(true);
+                }}
+                postAuthItineraryHandoff={postAuthItineraryHandoff}
+                onPostAuthHandoffConsumed={() => setPostAuthItineraryHandoff(null)}
                 onReturnToAssistant={() => setActiveTab('assistant')}
                 onProceedToBooking={(itinData) => {
                   handleStartBooking(normalizeBookingHandoffPayload(itinData));
@@ -680,7 +689,18 @@ export default function App() {
           </div>
         )}
 
-        {/* 4. Dedicated Settings & Account Management View */}
+        {/* 4a. Dedicated Application Settings View */}
+        {activeTab === 'app-settings' && (
+          <div style={{ flex: 1, overflowY: 'auto' }}>
+            <Suspense fallback={<ViewLoadingFallback label={t('common.loading', 'Loading Application Settings...')} />}>
+              <ApplicationSettingsView
+                onReturnToAssistant={() => setActiveTab('assistant')}
+              />
+            </Suspense>
+          </div>
+        )}
+
+        {/* 4b. Dedicated Server Settings & Account Management View */}
         {activeTab === 'settings' && (
           <div style={{ flex: 1, overflowY: 'auto' }}>
             <Suspense fallback={<ViewLoadingFallback label={t('common.loading', 'Loading Settings...')} />}>
@@ -718,6 +738,11 @@ export default function App() {
         onOpenSettings={() => {
           setHasStartedJourney(true);
           setActiveTab('settings');
+          setIsHistoryOpen(false);
+        }}
+        onOpenAppSettings={() => {
+          setHasStartedJourney(true);
+          setActiveTab('app-settings');
           setIsHistoryOpen(false);
         }}
         onLogout={handleLogout}
@@ -758,6 +783,26 @@ export default function App() {
                   setPendingSaveItinerary(null);
                 } catch (saveErr) {
                   console.debug('Error completing deferred itinerary save after sign-in:', saveErr);
+                }
+              }
+              if (pendingItineraryAction?.itineraryPayload) {
+                try {
+                  const savedRes = await upsertItinerary(pendingItineraryAction.itineraryPayload);
+                  const savedItem = savedRes?.itinerary || null;
+                  try {
+                    sessionStorage.removeItem('yatra_guest_itinerary_session');
+                  } catch {
+                    // ignore
+                  }
+                  if (savedItem) {
+                    setPostAuthItineraryHandoff({
+                      itinerary: savedItem,
+                      openShare: pendingItineraryAction.action === 'share',
+                    });
+                  }
+                  setPendingItineraryAction(null);
+                } catch (itinErr) {
+                  console.debug('Error completing deferred guest itinerary save/share after sign-in:', itinErr);
                 }
               }
             }}

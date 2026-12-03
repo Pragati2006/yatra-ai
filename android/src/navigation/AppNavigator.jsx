@@ -26,6 +26,7 @@ import WeatherScreen from '../screens/WeatherScreen';
 import AccommodationScreen from '../screens/AccommodationScreen';
 import BookingScreen from '../screens/BookingScreen';
 import SettingsScreen from '../screens/SettingsScreen';
+import ApplicationSettingsScreen from '../screens/ApplicationSettingsScreen';
 import ItineraryScreen from '../screens/ItineraryScreen';
 import ItinerariesScreen from '../screens/ItinerariesScreen';
 
@@ -155,6 +156,11 @@ export default function AppNavigator() {
         <Stack.Screen
           name="Accommodation"
           component={AccommodationScreen}
+          options={{ animation: 'slide_from_right' }}
+        />
+        <Stack.Screen
+          name="ApplicationSettings"
+          component={ApplicationSettingsScreen}
           options={{ animation: 'slide_from_right' }}
         />
         <Stack.Screen

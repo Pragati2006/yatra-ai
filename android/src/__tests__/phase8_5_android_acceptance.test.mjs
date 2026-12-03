@@ -188,7 +188,7 @@ test('Phase 8.5 Acceptance - SidebarDrawer: Search filtering, resume conversatio
 
   // Devotee footer
   assert.ok(code.includes('drawerFooter'), 'Must define drawerFooter');
-  assert.ok(code.includes('Settings & Server'), 'Must render Settings & Server option');
+  assert.ok(code.includes('Server Settings') && code.includes('Application Settings'), 'Must render separate Application Settings and Server Settings options');
   assert.ok(code.includes('Devotee Sign In') || code.includes('Devotee Profile'), 'Must render Devotee account profile entry');
   assert.ok(code.includes('onOpenSettings'), 'Must support onOpenSettings handler');
 });

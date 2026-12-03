@@ -22,6 +22,8 @@ import {
   verifyOtp,
   logoutUser,
   getStoredAuthToken,
+  getAuthMe,
+  subscribeAuthInvalidation,
   saveConversation,
 } from '../services/api';
 import {
@@ -46,6 +48,14 @@ export default function AuthScreen({ navigation, route }) {
 
   useEffect(() => {
     checkCurrentAuth();
+    const unsubInvalidation = subscribeAuthInvalidation(() => {
+      setCurrentUser(null);
+      setStep('email');
+      setOtp('');
+    });
+    return () => {
+      unsubInvalidation();
+    };
   }, []);
 
   useEffect(() => {
@@ -61,9 +71,36 @@ export default function AuthScreen({ navigation, route }) {
   const checkCurrentAuth = async () => {
     const token = await getStoredAuthToken();
     const user = await getStoredUser();
-    if (token && user) {
+    if (!token) {
+      if (user) {
+        await removeStoredUser();
+      }
+      setCurrentUser(null);
+      setStep('email');
+      return;
+    }
+
+    if (user) {
       setCurrentUser(user);
       setStep('authenticated');
+    }
+
+    try {
+      const me = await getAuthMe();
+      if (me?.authenticated && me?.user) {
+        await setStoredUser(me.user);
+        setCurrentUser(me.user);
+        setStep('authenticated');
+      } else if (me && me.authenticated === false) {
+        setCurrentUser(null);
+        setStep('email');
+      }
+    } catch (err) {
+      if (err?.status === 401 || err?.authInvalidated) {
+        setCurrentUser(null);
+        setStep('email');
+      }
+      // Preserve offline/cold-start cached session on transient network errors
     }
   };
 
@@ -146,7 +183,12 @@ export default function AuthScreen({ navigation, route }) {
               if (route?.params?.returnScreen) {
                 navigation.navigate(route.params.returnScreen, {
                   returnStep: route.params.returnStep || 1,
-                  ...route.params.returnParams,
+                  ...(route.params.returnParams || {}),
+                  completedAuthAction:
+                    route.params.returnAction ||
+                    route.params.returnParams?.resumeAuthAction ||
+                    null,
+                  authCompletedAt: Date.now(),
                 });
               } else if (navigation.canGoBack()) {
                 navigation.goBack();

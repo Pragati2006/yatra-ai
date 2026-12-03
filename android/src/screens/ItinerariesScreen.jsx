@@ -35,6 +35,10 @@ import {
   deleteItineraryById,
   acceptItineraryInvite,
   getAuthMe,
+  subscribeAuthInvalidation,
+  generateGuestItinerary,
+  getGuestItinerarySession,
+  setGuestItinerarySession,
 } from '../services/api';
 import { useLanguage } from '../i18n/LanguageContext';
 
@@ -68,10 +72,22 @@ export default function ItinerariesScreen({ navigation }) {
   const [newPax, setNewPax] = useState('2');
   const [newStartDate, setNewStartDate] = useState('');
 
+  // Guest generator state (no auth required)
+  const [guestSessionDraft, setGuestSessionDraft] = useState(() => getGuestItinerarySession().draft);
+  const [guestDest, setGuestDest] = useState('Shri Mata Vaishno Devi Shrine');
+  const [guestOrigin, setGuestOrigin] = useState('New Delhi');
+  const [guestStartDate, setGuestStartDate] = useState('');
+  const [guestDuration, setGuestDuration] = useState('4');
+  const [guestPax, setGuestPax] = useState('2');
+  const [guestBudget, setGuestBudget] = useState('18000');
+  const [guestPace, setGuestPace] = useState('balanced');
+  const [generatingGuest, setGeneratingGuest] = useState(false);
+
   const loadData = useCallback(async (isRefresh = false) => {
     if (isRefresh) setRefreshing(true);
     else setLoading(true);
     setError(null);
+    setGuestSessionDraft(getGuestItinerarySession().draft);
     try {
       const me = await getAuthMe();
       if (!me?.authenticated || !me?.user) {
@@ -93,7 +109,14 @@ export default function ItinerariesScreen({ navigation }) {
   useEffect(() => {
     loadData();
     const unsub = navigation?.addListener?.('focus', () => loadData());
-    return unsub;
+    const unsubInvalidation = subscribeAuthInvalidation(() => {
+      setUser(null);
+      setItems([]);
+    });
+    return () => {
+      if (typeof unsub === 'function') unsub();
+      unsubInvalidation();
+    };
   }, [loadData, navigation]);
 
   const handleOpenItinerary = (item, openEditor = false, openShare = false) => {
@@ -132,9 +155,79 @@ export default function ItinerariesScreen({ navigation }) {
     );
   };
 
+  const handleOpenGuestDraft = (draftObj, openEditor = false) => {
+    if (!draftObj) return;
+    navigation.navigate('Itinerary', {
+      guestItineraryDraft: draftObj,
+      destination: draftObj.destination || draftObj.title,
+      duration: draftObj.duration_days,
+      pax: draftObj.travellers_count,
+      origin: draftObj.request?.origin || 'New Delhi',
+      startDate: draftObj.start_date,
+      itinerary: draftObj,
+      initialEditMode: openEditor,
+    });
+  };
+
+  const handleGenerateGuest = async (overrideParams = null) => {
+    setGeneratingGuest(true);
+    const params = overrideParams || {
+      title: `${guestDest.trim() || 'Vaishno Devi Yatra'} (${parseInt(guestDuration, 10) || 4} Days)`,
+      destination: guestDest.trim() || 'Shri Mata Vaishno Devi Shrine',
+      origin: guestOrigin.trim() || 'New Delhi',
+      start_date: guestStartDate.trim() || undefined,
+      duration_days: Math.max(1, Math.min(30, parseInt(guestDuration, 10) || 4)),
+      travellers_count: Math.max(1, parseInt(guestPax, 10) || 2),
+      budget: guestBudget ? Number(guestBudget) : undefined,
+      pace: guestPace,
+    };
+    let generated = null;
+    try {
+      const res = await generateGuestItinerary(params);
+      generated = res?.itinerary || null;
+    } catch {
+      const dur = params.duration_days || 4;
+      const days = Array.from({ length: dur }, (_, idx) => {
+        const dNum = idx + 1;
+        return {
+          day_number: dNum,
+          title: dNum === 1 ? 'Arrival at Katra & RFID Parchi' : dNum === 2 ? 'Sacred Bhawan Darshan' : dNum === dur ? 'Morning Prasad & Departure' : `Day ${dNum} Local Excursion`,
+          activities: dNum === 2
+            ? [{ time: '06:00 AM', duration: '5 hrs', activity: 'Sacred Bhawan trek via Ardhkuwari Cave', place: 'Ardhkuwari Cave', notes: '' }]
+            : [{ time: '09:30 AM', duration: '2 hrs', activity: `Day ${dNum} scheduled pilgrimage program`, notes: '' }],
+        };
+      });
+      generated = {
+        ...params,
+        days,
+        recommendations: ['Collect mandatory free RFID Yatra Parchi at Katra registration counter.'],
+      };
+    } finally {
+      setGeneratingGuest(false);
+    }
+    if (generated) {
+      setGuestItinerarySession(generated, []);
+      setGuestSessionDraft(generated);
+      handleOpenGuestDraft(generated, false);
+    }
+  };
+
   const handleCreate = async () => {
     const dur = Math.max(1, Math.min(90, parseInt(newDays, 10) || 4));
     const pax = Math.max(1, parseInt(newPax, 10) || 2);
+    if (!user) {
+      setCreateVisible(false);
+      await handleGenerateGuest({
+        title: newTitle.trim() || 'Sacred Vaishno Devi Yatra',
+        destination: 'Shri Mata Vaishno Devi Shrine',
+        origin: guestOrigin.trim() || 'New Delhi',
+        start_date: newStartDate.trim() || undefined,
+        duration_days: dur,
+        travellers_count: pax,
+        pace: guestPace,
+      });
+      return;
+    }
     const days = Array.from({ length: dur }, (_, idx) => {
       const dNum = idx + 1;
       return {
@@ -222,15 +315,139 @@ export default function ItinerariesScreen({ navigation }) {
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => loadData(true)} tintColor={colors.royalPlum} />}
       >
         {!user && !loading ? (
-          <View style={styles.emptyCard}>
-            <MapIcon size={34} color={colors.royalPlum} />
-            <Text style={[styles.emptyTitle, { textAlign }]}>{t('itineraries.emptyGuestTitle', 'Sign in to manage & share itineraries')}</Text>
-            <Text style={[styles.emptySub, { textAlign }]}>
-              {t('itineraries.subtitle', 'Authenticate via Email OTP to save trips, customize individual days, and join shared family yatra links.')}
-            </Text>
-            <TouchableOpacity style={styles.primaryBtn} onPress={() => navigation.navigate('Auth')}>
-              <Text style={styles.primaryBtnText}>{t('common.signInRegister', 'Sign In with Email OTP')}</Text>
-            </TouchableOpacity>
+          <View>
+            <View style={styles.card}>
+              <View style={styles.cardHeader}>
+                <Text style={styles.cardTitle}>Guest Itinerary Generator</Text>
+                <View style={styles.roleChip}>
+                  <Text style={styles.roleChipText}>NO LOGIN REQUIRED</Text>
+                </View>
+              </View>
+              <Text style={styles.metaText}>
+                Generate, view, edit, and regenerate your complete pilgrimage itinerary without signing in. Sign in only when you choose Save or Share.
+              </Text>
+              <TextInput
+                style={styles.modalInput}
+                value={guestDest}
+                onChangeText={setGuestDest}
+                placeholder="Destination (e.g., Shri Mata Vaishno Devi Shrine)"
+              />
+              <TextInput
+                style={styles.modalInput}
+                value={guestOrigin}
+                onChangeText={setGuestOrigin}
+                placeholder="Departure City (e.g., New Delhi)"
+              />
+              <View style={styles.modalRow}>
+                <TextInput
+                  style={[styles.modalInput, { flex: 1 }]}
+                  value={guestDuration}
+                  onChangeText={setGuestDuration}
+                  keyboardType="numeric"
+                  placeholder="Days"
+                />
+                <TextInput
+                  style={[styles.modalInput, { flex: 1 }]}
+                  value={guestPax}
+                  onChangeText={setGuestPax}
+                  keyboardType="numeric"
+                  placeholder="Travellers"
+                />
+                <TextInput
+                  style={[styles.modalInput, { flex: 1 }]}
+                  value={guestBudget}
+                  onChangeText={setGuestBudget}
+                  keyboardType="numeric"
+                  placeholder="Budget ₹"
+                />
+              </View>
+              <TextInput
+                style={styles.modalInput}
+                value={guestStartDate}
+                onChangeText={setGuestStartDate}
+                placeholder="Start Date YYYY-MM-DD (optional)"
+              />
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginBottom: 10 }}>
+                {['balanced', 'relaxed', 'devotional', 'packed'].map((p) => (
+                  <TouchableOpacity
+                    key={p}
+                    style={[styles.filterPill, guestPace === p && styles.filterPillActive]}
+                    onPress={() => setGuestPace(p)}
+                  >
+                    <Text style={[styles.filterText, guestPace === p && styles.filterTextActive]}>
+                      {p.toUpperCase()}
+                    </Text>
+                  </TouchableOpacity>
+                ))}
+              </View>
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+                <TouchableOpacity
+                  style={[styles.primaryBtn, { flex: 1, alignItems: 'center' }]}
+                  onPress={() => handleGenerateGuest()}
+                  disabled={generatingGuest}
+                >
+                  <Text style={styles.primaryBtnText}>
+                    {generatingGuest ? 'Generating...' : 'Generate Itinerary'}
+                  </Text>
+                </TouchableOpacity>
+                <TouchableOpacity style={styles.joinBtn} onPress={() => setCreateVisible(true)}>
+                  <Text style={styles.joinBtnText}>Create Itinerary</Text>
+                </TouchableOpacity>
+              </View>
+            </View>
+
+            {guestSessionDraft && (
+              <View style={[styles.card, { borderColor: colors.royalPlum || '#54152D' }]}>
+                <View style={styles.cardHeader}>
+                  <RoleChip role="GUEST DRAFT" />
+                  <Text style={styles.sharingText}>Session Draft</Text>
+                </View>
+                <Text style={styles.cardTitle}>{guestSessionDraft.title || guestSessionDraft.destination}</Text>
+                <Text style={styles.metaText}>
+                  {guestSessionDraft.duration_days} Days · {guestSessionDraft.travellers_count} Travellers
+                </Text>
+                <View style={styles.cardActions}>
+                  <TouchableOpacity style={styles.viewBtn} onPress={() => handleOpenGuestDraft(guestSessionDraft, false)}>
+                    <Text style={styles.viewBtnText}>View & Edit</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    style={styles.actionPill}
+                    onPress={() =>
+                      navigation.navigate('Auth', {
+                        returnScreen: 'Itinerary',
+                        returnAction: 'save',
+                        returnParams: { guestItineraryDraft: guestSessionDraft },
+                      })
+                    }
+                  >
+                    <Text style={styles.actionPillText}>Save</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    style={styles.actionPill}
+                    onPress={() =>
+                      navigation.navigate('Auth', {
+                        returnScreen: 'Itinerary',
+                        returnAction: 'share',
+                        returnParams: { guestItineraryDraft: guestSessionDraft },
+                      })
+                    }
+                  >
+                    <Text style={styles.actionPillText}>Share</Text>
+                  </TouchableOpacity>
+                </View>
+              </View>
+            )}
+
+            <View style={styles.emptyCard}>
+              <MapIcon size={28} color={colors.royalPlum} />
+              <Text style={[styles.emptyTitle, { textAlign }]}>{t('itineraries.emptyGuestTitle', 'Sign in to save, sync & share itineraries')}</Text>
+              <Text style={[styles.emptySub, { textAlign }]}>
+                {t('itineraries.subtitle', 'Authenticate via Email OTP to save trips permanently and collaborate with family members.')}
+              </Text>
+              <TouchableOpacity style={styles.primaryBtn} onPress={() => navigation.navigate('Auth')}>
+                <Text style={styles.primaryBtnText}>{t('common.signInRegister', 'Sign In with Email OTP')}</Text>
+              </TouchableOpacity>
+            </View>
           </View>
         ) : loading ? (
           <View style={styles.centerBox}>

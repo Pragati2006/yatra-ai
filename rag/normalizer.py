@@ -168,7 +168,9 @@ class QueryTerminologyNormalizer:
         if not query or not query.strip():
             return ""
 
-        text = query.replace("-", " ").strip()
+        from agents.multilingual_canonicalizer import augment_query_for_routing
+
+        text = augment_query_for_routing(query).replace("-", " ").strip()
 
         # 1. Apply multi-word phrase mappings
         for pattern, replacement in self._compiled_phrases:

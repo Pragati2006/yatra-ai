@@ -67,6 +67,7 @@ def get_groq_llm() -> Optional[Any]:
             model=os.environ.get("GROQ_MODEL", "openai/gpt-oss-20b"),
             temperature=0.2,
             api_key=api_key,
+            max_tokens=512,
             request_timeout=3.0,
             max_retries=1,
         )

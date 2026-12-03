@@ -26,7 +26,7 @@ import {
 } from '../utils/destinationImages';
 
 function ChatBubble({ message, onNavigateToBooking, onActionPress, onViewFullItinerary }) {
-  const { t, rowDirection, textAlign } = useLanguage();
+  const { t, rowDirection, textAlign, speechSpeed } = useLanguage();
   const isUser = message.role === 'user';
   const ttsOwnerId = message.id || 'chat-bubble';
   const [ttsSnapshot, setTtsSnapshot] = useState(() => getAndroidTtsSnapshot());
@@ -94,6 +94,7 @@ function ChatBubble({ message, onNavigateToBooking, onActionPress, onViewFullIti
           tts_locale: message.tts_locale,
           response_language: message.response_language,
         },
+        speechSpeed,
         onError: notifyTtsFailure,
       },
       { speech: Speech }

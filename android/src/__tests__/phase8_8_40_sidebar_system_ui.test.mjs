@@ -29,7 +29,8 @@ test('Phase 8.8.40 — Sidebar: All 12 exact readable text labels are rendered i
     'Transport / Schedules',
     'Sightseeing / Destinations',
     'Weather Guidance',
-    'Settings / Server',
+    'Application Settings',
+    'Server Settings',
     'Devotee Profile / Sign In',
     'Sign Out',
   ];
@@ -62,6 +63,7 @@ test('Phase 8.8.40 — Sidebar: Icons do not replace text labels (Both icon and 
     'TrainIcon',
     'MountainIcon',
     'CloudSunIcon',
+    'SlidersIcon',
     'SettingsIcon',
     'UserIcon',
     'LogOutIcon',
@@ -128,7 +130,8 @@ test('Phase 8.8.40 — Sidebar: Actions map to correct routes and handlers', () 
   assert.ok(code.includes("'Transport'"), 'Transport / Schedules must navigate to Transport');
   assert.ok(code.includes("'Destinations'"), 'Sightseeing / Destinations must navigate to Destinations');
   assert.ok(code.includes("'Weather'"), 'Weather Guidance must navigate to Weather');
-  assert.ok(code.includes('onOpenSettings'), 'Settings / Server must trigger onOpenSettings');
+  assert.ok(code.includes('onOpenSettings'), 'Server Settings must trigger onOpenSettings');
+  assert.ok(code.includes('onOpenAppSettings'), 'Application Settings must trigger onOpenAppSettings');
   assert.ok(code.includes('onOpenAuth'), 'Devotee Profile / Sign In must trigger onOpenAuth');
   assert.ok(code.includes('onLogout'), 'Sign Out must trigger onLogout');
 

@@ -31,9 +31,12 @@ import {
   getRuntimeApiUrl,
   saveConversation,
   getChatHistory,
+  getAuthMe,
+  subscribeAuthInvalidation,
 } from '../services/api';
 import {
   getStoredUser,
+  setStoredUser,
   removeStoredUser,
   clearAuthToken,
   saveLocalChatMessages,
@@ -58,7 +61,7 @@ const INITIAL_WELCOME_MESSAGE = {
 };
 
 export default function ChatScreen({ navigation, route }) {
-  const { t, chatLanguagePref, textAlign, rowDirection, shortLang } = useLanguage();
+  const { t, chatLanguagePref, textAlign, rowDirection, shortLang, themeColors } = useLanguage();
   const [messages, setMessages] = useState(() => chatManager.getState().messages);
   const [loading, setLoading] = useState(() => chatManager.getState().isGenerating);
   const [backendUrl, setBackendUrl] = useState('');
@@ -79,6 +82,10 @@ export default function ChatScreen({ navigation, route }) {
     checkHealth();
     loadUser();
 
+    const unsubAuthInvalidation = subscribeAuthInvalidation(() => {
+      setUser(null);
+    });
+
     // Subscribe to singleton chatManager for persistent generation across navigation
     const unsubscribe = chatManager.subscribe((state) => {
       setMessages(state.messages);
@@ -96,6 +103,7 @@ export default function ChatScreen({ navigation, route }) {
       : null;
 
     return () => {
+      unsubAuthInvalidation();
       unsubscribe();
       if (typeof blurUnsubscribe === 'function') blurUnsubscribe();
       stopAndroidSpeech({ speech: Speech });
@@ -190,8 +198,29 @@ export default function ChatScreen({ navigation, route }) {
   }, [messages, sessionId]);
 
   const loadUser = async () => {
+    const token = await getAuthToken();
     const u = await getStoredUser();
+    if (!token) {
+      if (u) await removeStoredUser();
+      setUser(null);
+      return;
+    }
     if (u) setUser(u);
+
+    try {
+      const me = await getAuthMe();
+      if (me?.authenticated && me?.user) {
+        await setStoredUser(me.user);
+        setUser(me.user);
+      } else if (me && me.authenticated === false) {
+        setUser(null);
+      }
+    } catch (err) {
+      if (err?.status === 401 || err?.authInvalidated) {
+        setUser(null);
+      }
+      // Keep cached profile on transient network/cold-start errors
+    }
   };
 
   const checkHealth = async (retryCount = 0) => {
@@ -255,7 +284,7 @@ export default function ChatScreen({ navigation, route }) {
 
   return (
     <KeyboardAvoidingView
-      style={styles.container}
+      style={[styles.container, { backgroundColor: themeColors?.background || colors.background }]}
       behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
       keyboardVerticalOffset={Platform.OS === 'ios' ? 90 : 0}
     >
@@ -378,6 +407,7 @@ export default function ChatScreen({ navigation, route }) {
         onSelectConversation={handleSelectConversation}
         onNavigate={(screen) => navigation.navigate(screen)}
         onOpenSettings={() => setModalVisible(true)}
+        onOpenAppSettings={() => navigation.navigate('ApplicationSettings')}
         onOpenAuth={() => navigation.navigate('Auth')}
         onLogout={handleLogout}
         user={user}

@@ -77,9 +77,26 @@ export function normalizeBcp47Tag(tag) {
   return tag.trim().replace(/_/g, '-').toLowerCase();
 }
 
-export function getProsodyForLocale(locale) {
+export const SPEECH_SPEED_OPTIONS = [
+  { id: 'slow', value: 0.75, label: '0.75x' },
+  { id: 'calm', value: 0.9, label: '0.9x' },
+  { id: 'normal', value: 1.0, label: '1.0x' },
+  { id: 'brisk', value: 1.15, label: '1.15x' },
+  { id: 'fast', value: 1.25, label: '1.25x' },
+];
+
+export function normalizeSpeechSpeed(raw) {
+  const num = Number(raw);
+  if (!Number.isFinite(num)) return 1.0;
+  return Math.min(1.35, Math.max(0.65, Number(num.toFixed(2))));
+}
+
+export function getProsodyForLocale(locale, speechSpeed = 1.0) {
   const normalized = normalizeUiLangCode(locale);
-  return TTS_PROSODY[normalized] || TTS_PROSODY['en-IN'];
+  const base = TTS_PROSODY[normalized] || TTS_PROSODY['en-IN'];
+  const speed = normalizeSpeechSpeed(speechSpeed);
+  const effectiveRate = Math.min(1.5, Math.max(0.6, Number((base.rate * speed).toFixed(2))));
+  return { rate: effectiveRate, pitch: base.pitch };
 }
 
 function getLocaleMatchRank(voiceTag, targetLocale) {
@@ -419,7 +436,7 @@ export async function stopAndroidSpeech(deps = {}) {
 
 export async function speakAndroidText(
   rawText,
-  { ownerId = 'default', metadata = {}, onError = null } = {},
+  { ownerId = 'default', metadata = {}, speechSpeed = 1.0, onError = null } = {},
   deps = {}
 ) {
   const speech = await resolveSpeechEngine(deps);
@@ -478,7 +495,7 @@ export async function speakAndroidText(
       seg.locale === primaryLocale ? primaryMatch : selectBestNativeVoice(discovery.voices, seg.locale);
     const chosen = segMatch || primaryMatch;
     const effectiveLocale = segMatch ? seg.locale : primaryLocale;
-    const prosody = getProsodyForLocale(effectiveLocale);
+    const prosody = getProsodyForLocale(effectiveLocale, speechSpeed);
     return {
       text: seg.text,
       locale: chosen.voice.language || effectiveLocale,
@@ -604,6 +621,7 @@ export async function previewAndroidLanguageVoice(locale, options = {}, deps = {
     {
       ownerId: options.ownerId || `preview-${normalized}`,
       metadata: { tts_locale: normalized, response_language: getShortLang(normalized) },
+      speechSpeed: options.speechSpeed ?? 1.0,
       onError: options.onError,
     },
     deps

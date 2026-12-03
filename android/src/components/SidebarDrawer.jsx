@@ -31,6 +31,7 @@ import {
   MountainIcon,
   CloudSunIcon,
   SettingsIcon,
+  SlidersIcon,
   UserIcon,
   LogOutIcon,
   CloseIcon,
@@ -46,6 +47,7 @@ export default function SidebarDrawer({
   onSelectConversation,
   onNavigate,
   onOpenSettings,
+  onOpenAppSettings,
   onOpenAuth,
   onLogout,
   user = null,
@@ -679,7 +681,32 @@ export default function SidebarDrawer({
             <View style={[styles.sectionBlock, styles.drawerFooter]}>
               <Text style={[styles.sectionTitle, { textAlign }]}>{t('nav.settings', 'SETTINGS & ACCOUNT')}</Text>
 
-              {/* 10. Settings / Server */}
+              {/* 10a. Application Settings */}
+              <TouchableOpacity
+                style={[
+                  styles.navItem,
+                  { flexDirection: rowDirection },
+                  activeRoute === 'ApplicationSettings' && styles.navItemActive,
+                ]}
+                onPress={() => {
+                  onClose();
+                  if (onOpenAppSettings) onOpenAppSettings();
+                  else if (onNavigate) onNavigate('ApplicationSettings');
+                }}
+                activeOpacity={0.7}
+                accessibilityLabel="Application Settings"
+              >
+                <View style={styles.navIconWrapper}>
+                  <SlidersIcon size={18} color={colors.royalPlum} strokeWidth={2} />
+                </View>
+                {shortLang === 'en' ? (
+                  <Text style={styles.navItemLabel}>Application Settings</Text>
+                ) : (
+                  <Text style={styles.navItemLabel}>{t('nav.appSettings', 'Application Settings')}</Text>
+                )}
+              </TouchableOpacity>
+
+              {/* 10b. Server Settings */}
               <TouchableOpacity
                 style={[
                   styles.navItem,
@@ -693,15 +720,15 @@ export default function SidebarDrawer({
                   else if (onNavigate) onNavigate('SettingsModal');
                 }}
                 activeOpacity={0.7}
-                accessibilityLabel="Settings / Server (Settings & Server)"
+                accessibilityLabel="Server Settings"
               >
                 <View style={styles.navIconWrapper}>
                   <SettingsIcon size={18} color={colors.royalPlum} strokeWidth={2} />
                 </View>
                 {shortLang === 'en' ? (
-                  <Text style={styles.navItemLabel}>Settings / Server</Text>
+                  <Text style={styles.navItemLabel}>Server Settings</Text>
                 ) : (
-                  <Text style={styles.navItemLabel}>{t('nav.settings', 'Settings / Server')}</Text>
+                  <Text style={styles.navItemLabel}>{t('nav.serverSettings', 'Server Settings')}</Text>
                 )}
               </TouchableOpacity>
 

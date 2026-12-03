@@ -154,7 +154,9 @@ _NEARBY_KATRA_EXTRA = {"Ban Ganga", "Baba Dhansar", "Jhajjar Kotli"}
 
 
 def _normalize(text: str) -> str:
-    return re.sub(r"[^a-z0-9\s]", " ", (text or "").lower()).strip()
+    from agents.multilingual_canonicalizer import augment_query_for_routing
+    augmented = augment_query_for_routing(text or "")
+    return re.sub(r"[^a-z0-9\s]", " ", augmented.lower()).strip()
 
 
 def _tokens(text: str):
@@ -165,7 +167,8 @@ def is_place_followup(query: str) -> bool:
     """True if query appears to be a follow-up question about a previously discussed place."""
     if not query:
         return False
-    q = query.lower()
+    from agents.multilingual_canonicalizer import augment_query_for_routing
+    q = augment_query_for_routing(query).lower()
     patterns = [
         r"\b(how far|distance|how to reach|how to get|how do i reach|where is it|where located)\b",
         r"\b(what (can|to) (i|we) do|activities|things to do|what to see)\b",
@@ -188,7 +191,8 @@ def get_all_unified_places() -> list:
 
 def classify_tourism_topic(query: str, last_place: str = None) -> str:
     """Classifies an information question so replies use the right existing source."""
-    q = (query or "").lower()
+    from agents.multilingual_canonicalizer import augment_query_for_routing
+    q = augment_query_for_routing(query or "").lower()
 
     if re.search(r"\b(altitude|elevation|height|how high|sea level|metres high|feet high)\b", q):
         return "altitude"
@@ -213,15 +217,15 @@ def classify_tourism_topic(query: str, last_place: str = None) -> str:
     ) and not find_specific_places(query) and not (last_place and is_place_followup(query)):
         return "vaishno_history"
     specific_places = find_specific_places(query)
-    non_katra_places = [p for p in specific_places if p["name"] not in ("Katra", "Srinagar (Dal Lake & Gardens)")]
+    non_hub_places = [p for p in specific_places if p["name"] not in ("Katra", "Srinagar (Dal Lake & Gardens)", "Kashmir Valley")]
 
     # Broad destination/sightseeing questions should be treated as
-    # nearby-place queries before checking for a specific place.
+    # nearby-place queries only when no specific sub-destination is named.
     if re.search(
-        r"\b(nearby|around katra|around jammu|places to (see|visit)|what places|tourist spots|sightseeing spots|places can i visit|visit in|what can i visit|suggest places|historical places)\b",
+        r"\b(nearby|around katra|around jammu|places to (see|visit)|attractions?\s+(?:near|around|in)|places\s+(?:near|around)|what places|tourist spots|sightseeing spots|places can i visit|visit in|what can i visit|suggest places|historical places)\b",
         q,
     ):
-        if not non_katra_places or re.search(r"\b(kishtwar|srinagar|jammu|katra)\b", q):
+        if not non_hub_places:
             return "nearby_places"
 
     if specific_places or (last_place and is_place_followup(query)):
@@ -327,7 +331,7 @@ def get_jk_tourism_knowledge(query: str = "", last_place: str = None) -> dict:
     primary_place = None
 
     # Broad sightseeing queries take priority over generic place matching.
-    non_hub_specific = [p for p in specific if p["name"] not in ("Katra", "Jammu")]
+    non_hub_specific = [p for p in specific if p["name"] not in ("Katra", "Jammu", "Srinagar (Dal Lake & Gardens)", "Kashmir Valley")]
     has_pronoun_ref = bool(re.search(r"\b(it|its|there|that place|this place)\b", query, re.IGNORECASE)) if query else False
 
     if topic == "nearby_places":
@@ -372,8 +376,8 @@ def get_jk_tourism_knowledge(query: str = "", last_place: str = None) -> dict:
             matched_places = []
 
     elif specific:
-        primary_place = specific[0]
-        matched_places = specific
+        primary_place = non_hub_specific[0] if non_hub_specific else specific[0]
+        matched_places = non_hub_specific + [p for p in specific if p not in non_hub_specific] if non_hub_specific else specific
         topic = "place"
 
     elif last_place and is_place_followup(query):

@@ -41,7 +41,7 @@ export default function MessageItem({
   onRequestSaveAuth,
   latestMessageRef,
 }) {
-  const { t } = useLanguage();
+  const { t, speechSpeed } = useLanguage();
   const [showAllHotels, setShowAllHotels] = useState(false);
   const ttsOwnerId = message.id || `msg-${index}`;
   const [ttsSnapshot, setTtsSnapshot] = useState(() => getWebTtsSnapshot());
@@ -82,6 +82,7 @@ export default function MessageItem({
         tts_locale: message.tts_locale,
         response_language: message.response_language,
       },
+      speechSpeed,
       onError: (err) => {
         if (err?.reason === 'unsupported') {
           setTtsNotice(t('chat.ttsUnsupported', 'Text-to-speech playback is not supported in this browser.'));

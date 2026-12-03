@@ -155,10 +155,11 @@ _WEATHER_PATTERNS = [
 
 # Information requests about the booking process (should explain, NOT execute booking)
 _BOOKING_INFO_PATTERNS = [
-    r"\bhow\s+(can\s+i|do\s+i|to|should\s+i)\s+(book|reserve)\b",
-    r"\b(what\s+is|explain|tell\s+me)\s+(about\s+)?(the\s+)?booking\s+(process|procedure|steps|method|flow)\b",
-    r"\bhow\s+does\s+(the\s+)?booking(\s+process)?\s+work\b",
+    r"\bhow\s+(?:can\s+i|do\s+i|to|should\s+i)\s+(?:book|reserve|get|obtain)\b",
+    r"\b(?:what\s+is|explain|tell\s+me)\s+(?:about\s+)?(?:the\s+)?booking\s+(?:process|procedure|steps|method|flow)\b",
+    r"\bhow\s+does\s+(?:the\s+)?booking(?:\s+process)?\s+work\b",
     r"\bwhere\s+can\s+i\s+book\b",
+    r"\b(?:rfid|parchi|helicopter|battery\s+car)\b.{0,80}\b(?:how|what|info|information|guidelines|steps|timings)\b",
 ]
 
 # Booking Intent / Navigation Requests (expressing desire to proceed to booking with recommended Yatra)
@@ -372,7 +373,8 @@ def detect_intent(user_text):
       - 'UNKNOWN'          : ambiguous; default to TRIP_PLANNING to preserve existing behaviour
     """
     t = (user_text or "").strip()
-    tl = t.lower()
+    from agents.multilingual_canonicalizer import augment_query_for_routing
+    tl = augment_query_for_routing(t).lower()
 
     # 1. Informational questions about how to book -> treat as tourism info
     for pat in _BOOKING_INFO_PATTERNS:
@@ -531,8 +533,9 @@ def parse_and_validate_yatra_date(text: str, context: Optional[Dict[str, Any]] =
     """
     if not text:
         text = ""
+    from agents.multilingual_canonicalizer import augment_query_for_routing
     t = text.strip()
-    tl = t.lower()
+    tl = augment_query_for_routing(t).lower()
 
     # Relative dates
     ref_date = date.today()
@@ -1261,6 +1264,19 @@ def format_tourism_reply(tourism_result):
             domain = p.get("source_domain") or "District Administration"
             source_note = f"\n\n*Verified official record: [{domain}]({p['source_url']})*"
 
+        other_lines = ""
+        other_specific = [
+            sp for sp in places
+            if sp.get("name") and sp.get("name") != p.get("name")
+            and sp.get("name") not in ("Katra", "Srinagar (Dal Lake & Gardens)", "Kashmir Valley")
+        ]
+        if other_specific:
+            bullets = "\n".join(
+                f"• **{sp['name']}** ({sp.get('category', '')}, {sp.get('distance', '')}): {sp.get('description', '')}"
+                for sp in other_specific[:4]
+            )
+            other_lines = f"**Also Highlighted in Your Query**\n{bullets}\n\n"
+
         return (
             f"🙏 **Jai Mata Di!**\n\n"
             f"### {p['name']}\n"
@@ -1273,6 +1289,7 @@ def format_tourism_reply(tourism_result):
             f"{route_pos}\n\n"
             f"**Practical Information**\n"
             + "\n".join(practical_info)
+            + f"\n\n{other_lines}"
             + f"{source_note}\n\n"
         )
 

@@ -73,7 +73,8 @@ test('SidebarDrawer: All 12 exact navigation labels are rendered with accompanyi
     { label: 'Transport / Schedules', icon: 'TrainIcon' },
     { label: 'Sightseeing / Destinations', icon: 'MountainIcon' },
     { label: 'Weather Guidance', icon: 'CloudSunIcon' },
-    { label: 'Settings / Server', icon: 'SettingsIcon' },
+    { label: 'Application Settings', icon: 'SlidersIcon' },
+    { label: 'Server Settings', icon: 'SettingsIcon' },
     { label: 'Devotee Profile / Sign In', icon: 'UserIcon' },
     { label: 'Sign Out', icon: 'LogOutIcon' },
   ];

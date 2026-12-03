@@ -224,7 +224,16 @@ def resolve_location_intent(query_or_location: Optional[str] = None) -> Tuple[st
     if not query_or_location or not str(query_or_location).strip():
         return ("DEFAULT_KATRA", [DEFAULT_LOCATION_KEY], None)
 
-    t = str(query_or_location).lower().strip()
+    from agents.multilingual_canonicalizer import (
+        MULTILINGUAL_GENERIC_WEATHER_WORDS,
+        augment_query_for_routing,
+        canonicalize_location_text,
+    )
+
+    raw_str = str(query_or_location).strip()
+    canonical_loc_str = canonicalize_location_text(raw_str)
+    augmented_str = augment_query_for_routing(raw_str)
+    t = f"{raw_str} {canonical_loc_str} {augmented_str}".lower().strip()
 
     # 1. Multi-location / all keywords
     all_keywords = [
@@ -260,15 +269,17 @@ def resolve_location_intent(query_or_location: Optional[str] = None) -> Tuple[st
         return ("MATCHED", [k for k in canonical_order if k in found], None)
 
     # If no pilgrimage location matched, determine whether this is a general query or a foreign location
-    clean_t = re.sub(r"[^\w\s]", " ", t)
+    clean_t = re.sub(r"[^\w\s]", " ", raw_str.lower())
     tokens = clean_t.split()
     generic_words = {
         "what", "is", "the", "like", "in", "at", "for", "on", "a", "an", "tell", "me",
         "about", "how", "cold", "hot", "temperature", "weather", "forecast", "update",
         "today", "tomorrow", "tonight", "weekend", "please", "can", "you", "check",
         "current", "conditions", "will", "it", "be", "there", "give", "any", "rain",
-        "raining", "snow", "snowing", "chilly", "breeze", "wind", "now", "right"
-    }
+        "raining", "snow", "snowing", "chilly", "breeze", "wind", "now", "right",
+        "mausam", "tapman", "barish", "thand", "thandi", "aaj", "kal", "parso", "kaisa",
+        "kaisi", "hai", "mein", "ka", "ki", "ke",
+    } | MULTILINGUAL_GENERIC_WEATHER_WORDS
     non_generic = [tok for tok in tokens if tok not in generic_words]
 
     if not non_generic:

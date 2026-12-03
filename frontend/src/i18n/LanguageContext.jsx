@@ -10,6 +10,21 @@ import {
 const APP_LANG_KEY = 'yatra_app_lang';
 const VOICE_LANG_KEY = 'yatra_voice_lang';
 const CHAT_LANG_KEY = 'yatra_chat_lang';
+const SPEECH_SPEED_KEY = 'yatra_speech_speed';
+const APPEARANCE_THEME_KEY = 'yatra_appearance_theme';
+
+export const APPEARANCE_THEMES = ['classic', 'soft-cream', 'twilight-sand'];
+
+function normalizeSpeechSpeedPref(raw) {
+  const n = Number(raw);
+  if (!Number.isFinite(n)) return 1.0;
+  return Math.min(1.25, Math.max(0.75, Number(n.toFixed(2))));
+}
+
+function normalizeThemePref(raw) {
+  const v = String(raw || 'classic').trim().toLowerCase();
+  return APPEARANCE_THEMES.includes(v) ? v : 'classic';
+}
 
 const LanguageContext = createContext({
   appLanguage: 'en-IN',
@@ -18,10 +33,15 @@ const LanguageContext = createContext({
   dir: 'ltr',
   voiceLanguage: 'en-IN',
   chatLanguagePref: 'auto',
+  speechSpeed: 1.0,
+  appearanceTheme: 'classic',
   setAppLanguage: () => {},
   setVoiceLanguage: () => {},
   setChatLanguagePref: () => {},
+  setSpeechSpeed: () => {},
+  setAppearanceTheme: () => {},
   resetLanguages: () => {},
+  resetAppPreferences: () => {},
   t: createTranslator('en-IN'),
 });
 
@@ -51,6 +71,23 @@ export function LanguageProvider({ children }) {
     }
   });
 
+  const [speechSpeed, setSpeechSpeedState] = useState(() => {
+    try {
+      const saved = localStorage.getItem(SPEECH_SPEED_KEY);
+      return saved ? normalizeSpeechSpeedPref(saved) : 1.0;
+    } catch {
+      return 1.0;
+    }
+  });
+
+  const [appearanceTheme, setAppearanceThemeState] = useState(() => {
+    try {
+      return normalizeThemePref(localStorage.getItem(APPEARANCE_THEME_KEY) || 'classic');
+    } catch {
+      return 'classic';
+    }
+  });
+
   const shortLang = getShortLang(appLanguage);
   const isRTL = shortLang === 'ur';
   const dir = isRTL ? 'rtl' : 'ltr';
@@ -59,8 +96,9 @@ export function LanguageProvider({ children }) {
     if (typeof document !== 'undefined' && document.documentElement) {
       document.documentElement.setAttribute('dir', dir);
       document.documentElement.setAttribute('lang', shortLang);
+      document.documentElement.setAttribute('data-yatra-theme', appearanceTheme);
     }
-  }, [dir, shortLang]);
+  }, [dir, shortLang, appearanceTheme]);
 
   const setAppLanguage = useCallback((code) => {
     const normalized = normalizeUiLangCode(code);
@@ -93,6 +131,26 @@ export function LanguageProvider({ children }) {
     }
   }, []);
 
+  const setSpeechSpeed = useCallback((speedVal) => {
+    const normalized = normalizeSpeechSpeedPref(speedVal);
+    setSpeechSpeedState(normalized);
+    try {
+      localStorage.setItem(SPEECH_SPEED_KEY, String(normalized));
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const setAppearanceTheme = useCallback((themeVal) => {
+    const normalized = normalizeThemePref(themeVal);
+    setAppearanceThemeState(normalized);
+    try {
+      localStorage.setItem(APPEARANCE_THEME_KEY, normalized);
+    } catch {
+      // ignore
+    }
+  }, []);
+
   const resetLanguages = useCallback(() => {
     setAppLanguageState('en-IN');
     setVoiceLanguageState('en-IN');
@@ -101,6 +159,23 @@ export function LanguageProvider({ children }) {
       localStorage.removeItem(APP_LANG_KEY);
       localStorage.removeItem(VOICE_LANG_KEY);
       localStorage.removeItem(CHAT_LANG_KEY);
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const resetAppPreferences = useCallback(() => {
+    setAppLanguageState('en-IN');
+    setVoiceLanguageState('en-IN');
+    setChatLanguagePrefState('auto');
+    setSpeechSpeedState(1.0);
+    setAppearanceThemeState('classic');
+    try {
+      localStorage.removeItem(APP_LANG_KEY);
+      localStorage.removeItem(VOICE_LANG_KEY);
+      localStorage.removeItem(CHAT_LANG_KEY);
+      localStorage.removeItem(SPEECH_SPEED_KEY);
+      localStorage.removeItem(APPEARANCE_THEME_KEY);
     } catch {
       // ignore
     }
@@ -116,15 +191,37 @@ export function LanguageProvider({ children }) {
       dir,
       voiceLanguage,
       chatLanguagePref,
+      speechSpeed,
+      appearanceTheme,
       setAppLanguage,
       setVoiceLanguage,
       setChatLanguagePref,
+      setSpeechSpeed,
+      setAppearanceTheme,
       resetLanguages,
+      resetAppPreferences,
       t,
       supportedLanguages: SUPPORTED_UI_LANGUAGES,
       aiChatLanguages: AI_CHAT_LANGUAGES,
     }),
-    [appLanguage, shortLang, isRTL, dir, voiceLanguage, chatLanguagePref, setAppLanguage, setVoiceLanguage, setChatLanguagePref, resetLanguages, t]
+    [
+      appLanguage,
+      shortLang,
+      isRTL,
+      dir,
+      voiceLanguage,
+      chatLanguagePref,
+      speechSpeed,
+      appearanceTheme,
+      setAppLanguage,
+      setVoiceLanguage,
+      setChatLanguagePref,
+      setSpeechSpeed,
+      setAppearanceTheme,
+      resetLanguages,
+      resetAppPreferences,
+      t,
+    ]
   );
 
   return <LanguageContext.Provider value={value}>{children}</LanguageContext.Provider>;

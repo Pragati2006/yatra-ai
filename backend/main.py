@@ -149,6 +149,31 @@ class CorrelationIdMiddleware:
 
 app.add_middleware(CorrelationIdMiddleware)
 
+
+@app.exception_handler(Exception)
+def unhandled_exception_handler(request: Request, exc: Exception):
+    """Global fallback exception handler returning sanitized structured errors with correlation ID."""
+    cid = get_correlation_id()
+    log_event(
+        logger,
+        logging.ERROR,
+        "UNHANDLED_API_EXCEPTION",
+        f"Unhandled exception on {request.method} {request.url.path}",
+        correlation_id=cid,
+        error_category="INTERNAL_SERVER_ERROR",
+        exc=exc,
+    )
+    return JSONResponse(
+        status_code=500,
+        content={
+            "status": "error",
+            "error_category": "INTERNAL_SERVER_ERROR",
+            "detail": "An internal server error occurred.",
+            "correlation_id": cid,
+        },
+        headers={"X-Correlation-ID": cid},
+    )
+
 # Dynamic CORS middleware
 cors_allowed = resolve_cors_origins()
 app.add_middleware(
@@ -390,15 +415,23 @@ def chat(request: ChatRequest, response: Response = None, http_request: Request 
     except HTTPException:
         raise
     except Exception as exc:
-        logger.error(
-            "Unhandled exception in chat processing for session '%s': %s",
-            request.session_id,
-            exc,
-            exc_info=True,
+        cid = get_correlation_id()
+        log_event(
+            logger,
+            logging.ERROR,
+            "API_CHAT_ERROR",
+            f"Unhandled exception in chat processing for session '{request.session_id}'",
+            correlation_id=cid,
+            error_category="CHAT_PROCESSING_ERROR",
+            exc=exc,
         )
         raise HTTPException(
             status_code=500,
-            detail="An unexpected error occurred while processing the chat message.",
+            detail={
+                "message": "An unexpected error occurred while processing the chat message.",
+                "error_category": "CHAT_PROCESSING_ERROR",
+                "correlation_id": cid,
+            },
         )
 
     # Link session to authenticated user if signed in
@@ -462,15 +495,21 @@ def chat_stream(request: ChatRequest, http_request: Request = None):
                 yield f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
         except Exception as exc:
             stream_has_error = True
-            logger.error(
-                "Unhandled exception in chat stream for session '%s': %s",
-                request.session_id,
-                exc,
-                exc_info=True,
+            cid = get_correlation_id()
+            log_event(
+                logger,
+                logging.ERROR,
+                "API_CHAT_STREAM_ERROR",
+                f"Unhandled exception in chat stream for session '{request.session_id}'",
+                correlation_id=cid,
+                error_category="CHAT_STREAM_ERROR",
+                exc=exc,
             )
             error_payload = {
                 "type": "error",
                 "error": "An error occurred while streaming the response.",
+                "error_category": "CHAT_STREAM_ERROR",
+                "correlation_id": cid,
                 "status": "ERROR",
             }
             yield f"data: {json.dumps(error_payload, ensure_ascii=False)}\n\n"

@@ -13,6 +13,7 @@ import {
   getStoredBackendUrl,
   setStoredBackendUrl,
 } from '../utils/storage';
+import * as storage from '../utils/storage';
 import { CURATED_FLIGHTS, filterAndSortFlights } from '../utils/flightCatalog.js';
 
 const STATIC_CATALOG_TTL_MS = 10 * 60 * 1000; // 10 minutes
@@ -94,37 +95,83 @@ export const getInitialDefaultBackend = () => {
   return DEFAULT_EMULATOR_BACKEND;
 };
 
+export const DEFAULT_REQUEST_TIMEOUT_MS = 25000;
+export const WAKEUP_TIMEOUT_MS = 30000;
+export const CHAT_TIMEOUT_MS = 45000;
+
 let activeBaseUrl = getInitialDefaultBackend();
 let isConfiguredState = false;
 let configErrorState = '';
+let _initApiPromise = null;
+const authInvalidationListeners = new Set();
+
+export const subscribeAuthInvalidation = (listener) => {
+  if (typeof listener !== 'function') return () => {};
+  authInvalidationListeners.add(listener);
+  return () => {
+    authInvalidationListeners.delete(listener);
+  };
+};
+
+const notifyAuthInvalidated = (reason = 'session_expired') => {
+  for (const listener of Array.from(authInvalidationListeners)) {
+    try {
+      listener(reason);
+    } catch {
+      // listener isolation
+    }
+  }
+};
+
+export const invalidateSessionLocally = async (reason = 'session_expired') => {
+  clearUserSessionCaches();
+  await clearAuthToken();
+  if (typeof storage.removeStoredUser === 'function') {
+    await storage.removeStoredUser();
+  }
+  notifyAuthInvalidated(reason);
+};
 
 /**
- * Initializes API configuration from persistent device storage
+ * Initializes API configuration from persistent device storage.
+ * Safe to invoke multiple times concurrently (shares single in-flight initialization).
  */
-export const initApiConfig = async () => {
-  try {
-    const stored = await getStoredBackendUrl();
-    if (stored) {
-      const validation = validateBackendUrl(stored, { isDev: true });
-      if (validation.isValid) {
-        activeBaseUrl = validation.baseUrl;
-        isConfiguredState = true;
-        configErrorState = '';
-        return { ok: true, baseUrl: activeBaseUrl };
-      }
-    }
-    const defaultUrl = getInitialDefaultBackend();
-    activeBaseUrl = defaultUrl;
-    isConfiguredState = true;
-    configErrorState = '';
+export const initApiConfig = async ({ force = false } = {}) => {
+  if (!force && isConfiguredState) {
     return { ok: true, baseUrl: activeBaseUrl };
-  } catch (err) {
-    const defaultUrl = getInitialDefaultBackend();
-    activeBaseUrl = defaultUrl;
-    isConfiguredState = false;
-    configErrorState = err.message;
-    return { ok: false, error: err.message };
   }
+  if (!force && _initApiPromise) {
+    return _initApiPromise;
+  }
+
+  _initApiPromise = (async () => {
+    try {
+      const stored = await getStoredBackendUrl();
+      if (stored) {
+        const validation = validateBackendUrl(stored, { isDev: true });
+        if (validation.isValid) {
+          activeBaseUrl = validation.baseUrl;
+          isConfiguredState = true;
+          configErrorState = '';
+          return { ok: true, baseUrl: activeBaseUrl };
+        }
+      }
+      const defaultUrl = getInitialDefaultBackend();
+      activeBaseUrl = defaultUrl;
+      isConfiguredState = true;
+      configErrorState = '';
+      return { ok: true, baseUrl: activeBaseUrl };
+    } catch (err) {
+      const defaultUrl = getInitialDefaultBackend();
+      activeBaseUrl = defaultUrl;
+      isConfiguredState = false;
+      configErrorState = err?.message || 'Unable to initialize API configuration.';
+      _initApiPromise = null;
+      return { ok: false, error: configErrorState, baseUrl: activeBaseUrl };
+    }
+  })();
+
+  return _initApiPromise;
 };
 
 /**
@@ -137,13 +184,14 @@ export const setBackendUrl = async (newUrl) => {
   }
 
   // Security Gate: Changing backend MUST clear active tokens and cached data to prevent leakage
-  await clearAuthToken();
+  await invalidateSessionLocally('backend_changed');
   clearCatalogCaches();
 
   activeBaseUrl = validation.baseUrl;
   await setStoredBackendUrl(validation.baseUrl);
   isConfiguredState = true;
   configErrorState = '';
+  _initApiPromise = Promise.resolve({ ok: true, baseUrl: activeBaseUrl });
 
   return { ok: true, baseUrl: activeBaseUrl };
 };
@@ -154,8 +202,10 @@ export const getApiConfigError = () => configErrorState;
 
 // Screen Naming Aliases
 export const getRuntimeApiUrl = async () => {
-  const stored = await getStoredBackendUrl();
-  return stored || activeBaseUrl;
+  if (!isConfiguredState) {
+    await initApiConfig();
+  }
+  return activeBaseUrl;
 };
 
 export const setRuntimeApiUrl = async (url) => {
@@ -165,6 +215,16 @@ export const setRuntimeApiUrl = async (url) => {
 
 export const getStoredAuthToken = getAuthToken;
 
+const isCredentialSubmissionEndpoint = (endpoint = '') =>
+  endpoint.startsWith('/api/auth/verify-otp') || endpoint.startsWith('/api/auth/request-otp');
+
+const isSafeIdempotentGet = (method = 'GET', allowRetry = null) => {
+  if (typeof allowRetry === 'boolean') return allowRetry;
+  return String(method || 'GET').toUpperCase() === 'GET';
+};
+
+const sleepMs = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
 /**
  * Core HTTP Request Dispatcher
  */
@@ -173,18 +233,21 @@ async function request(endpoint, options = {}) {
     method = 'GET',
     body = null,
     headers = {},
-    timeoutMs = 15000,
+    timeoutMs = DEFAULT_REQUEST_TIMEOUT_MS,
     requiresAuth = false,
     overrideBaseUrl = null,
+    maxRetries = null,
   } = options;
+
+  if (!overrideBaseUrl && !isConfiguredState) {
+    await initApiConfig();
+  }
 
   let cleanBase = (overrideBaseUrl || activeBaseUrl || getInitialDefaultBackend()).trim().replace(/\/+$/, '');
   if (cleanBase.endsWith('/api') && endpoint.startsWith('/api/')) {
     cleanBase = cleanBase.slice(0, -4);
   }
   const url = `${cleanBase}${endpoint}`;
-  const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
 
   const requestHeaders = {
     'Content-Type': 'application/json',
@@ -195,53 +258,93 @@ async function request(endpoint, options = {}) {
 
   // Attach session token securely if present
   const token = await getAuthToken();
+  const hadBearerToken = Boolean(token);
   if (token) {
     requestHeaders['Authorization'] = `Bearer ${token}`;
   } else if (requiresAuth) {
-    clearTimeout(timeoutId);
     throw new Error('Authentication required for this operation.');
   }
 
-  const fetchOptions = {
+  const fetchOptionsBase = {
     method,
     headers: requestHeaders,
-    signal: controller.signal,
   };
 
-  if (body && (method === 'POST' || method === 'PUT' || method === 'DELETE')) {
-    fetchOptions.body = JSON.stringify(body);
+  if (body && (method === 'POST' || method === 'PUT' || method === 'PATCH' || method === 'DELETE')) {
+    fetchOptionsBase.body = JSON.stringify(body);
   }
 
-  try {
-    const response = await fetch(url, fetchOptions);
-    clearTimeout(timeoutId);
+  // Retry ONLY safe idempotent reads (GET by default; never auto-retry non-idempotent POST/PUT/DELETE)
+  const retryLimit =
+    typeof maxRetries === 'number'
+      ? Math.max(0, maxRetries)
+      : isSafeIdempotentGet(method)
+      ? 1
+      : 0;
 
-    const contentType = response.headers.get('content-type') || '';
-    let responseData = null;
-    if (contentType.includes('application/json')) {
-      responseData = await response.json();
-    } else {
-      responseData = await response.text();
-    }
+  let lastError = null;
+  for (let attempt = 0; attempt <= retryLimit; attempt += 1) {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const response = await fetch(url, {
+        ...fetchOptionsBase,
+        signal: controller.signal,
+      });
+      clearTimeout(timeoutId);
 
-    if (!response.ok) {
-      const errorMsg =
-        (responseData && (responseData.detail || responseData.message || responseData.error)) ||
-        `HTTP Error ${response.status}: ${response.statusText}`;
-      const err = new Error(typeof errorMsg === 'string' ? errorMsg : JSON.stringify(errorMsg));
-      err.status = response.status;
-      err.data = responseData;
-      throw err;
-    }
+      const contentType = response.headers.get('content-type') || '';
+      let responseData = null;
+      if (contentType.includes('application/json')) {
+        responseData = await response.json();
+      } else {
+        responseData = await response.text();
+      }
 
-    return responseData;
-  } catch (error) {
-    clearTimeout(timeoutId);
-    if (error.name === 'AbortError') {
-      throw new Error(`Request timed out after ${timeoutMs / 1000}s. Check backend connectivity.`);
+      if (!response.ok) {
+        if (response.status === 401 && hadBearerToken && !isCredentialSubmissionEndpoint(endpoint)) {
+          await invalidateSessionLocally('unauthorized_401');
+        }
+        const errorMsg =
+          (responseData && (responseData.detail || responseData.message || responseData.error)) ||
+          `HTTP Error ${response.status}: ${response.statusText}`;
+        const err = new Error(typeof errorMsg === 'string' ? errorMsg : JSON.stringify(errorMsg));
+        err.status = response.status;
+        err.data = responseData;
+        if (response.status === 401 && hadBearerToken && !isCredentialSubmissionEndpoint(endpoint)) {
+          err.authInvalidated = true;
+        }
+        throw err;
+      }
+
+      return responseData;
+    } catch (error) {
+      clearTimeout(timeoutId);
+      const isTimeout = error?.name === 'AbortError' || error?.code === 'TIMEOUT';
+      const isTransientNetwork = !error?.status && (isTimeout || error instanceof TypeError || /network|fetch|connect|reset|econn/i.test(error?.message || ''));
+
+      if (isTimeout) {
+        lastError = new Error(
+          `Server is waking up or taking longer than expected (${Math.round(timeoutMs / 1000)}s). Render free-tier instances can take up to ~50s to start — please try again shortly.`
+        );
+        lastError.code = 'TIMEOUT';
+        lastError.isRetryable = true;
+      } else if (isTransientNetwork) {
+        lastError = error instanceof Error ? error : new Error(String(error || 'Network connection error.'));
+        if (!lastError.code) lastError.code = 'NETWORK_ERROR';
+        lastError.isRetryable = true;
+      } else {
+        throw error;
+      }
+
+      if (attempt < retryLimit && isTransientNetwork) {
+        await sleepMs(250 * (attempt + 1));
+        continue;
+      }
+      throw lastError;
     }
-    throw error;
   }
+  throw lastError;
 }
 
 // ==============================================================================
@@ -249,11 +352,11 @@ async function request(endpoint, options = {}) {
 // ==============================================================================
 
 export const checkHealth = async (overrideUrl = null) => {
-  return request('/api/health', { timeoutMs: 12000, overrideBaseUrl: overrideUrl });
+  return request('/api/health', { timeoutMs: WAKEUP_TIMEOUT_MS, maxRetries: 1, overrideBaseUrl: overrideUrl });
 };
 
 export const checkReadiness = async (overrideUrl = null) => {
-  return request('/api/health/ready', { timeoutMs: 15000, overrideBaseUrl: overrideUrl });
+  return request('/api/health/ready', { timeoutMs: WAKEUP_TIMEOUT_MS, maxRetries: 0, overrideBaseUrl: overrideUrl });
 };
 
 export const checkBackendHealth = async (urlToTest = null) => {
@@ -358,7 +461,7 @@ export const fetchChatHistory = async (sessionId = null, { forceRefresh = false 
     try {
       const data = sessionId
         ? await getChatHistory(sessionId)
-        : await request('/api/auth/saved-conversations', { timeoutMs: 12000 });
+        : await request('/api/auth/saved-conversations', { timeoutMs: DEFAULT_REQUEST_TIMEOUT_MS });
       return setCachedEntry(cacheKey, data);
     } catch (e) {
       return [];
@@ -383,7 +486,7 @@ export const getTourism = async (query, lastPlace = null) => {
 export const getSightseeing = async (category = null) => {
   return request('/api/yatra/sightseeing', {
     method: 'POST',
-    timeoutMs: 12000,
+    timeoutMs: DEFAULT_REQUEST_TIMEOUT_MS,
     body: { category: category || null },
   });
 };
@@ -424,7 +527,7 @@ export const fetchTourismSpots = async ({ forceRefresh = false } = {}) => {
 export const getWeather = async (location = 'Katra') => {
   return request('/api/weather/', {
     method: 'POST',
-    timeoutMs: 12000,
+    timeoutMs: DEFAULT_REQUEST_TIMEOUT_MS,
     body: { location },
   });
 };
@@ -462,7 +565,7 @@ export const fetchWeather = async (location = 'katra', { forceRefresh = false } 
 export const getAccommodation = async (accommodationData = {}) => {
   return request('/api/yatra/accommodation', {
     method: 'POST',
-    timeoutMs: 12000,
+    timeoutMs: DEFAULT_REQUEST_TIMEOUT_MS,
     body: {
       check_in_date: accommodationData.check_in_date || '2026-10-20',
       category: accommodationData.category || null,
@@ -632,6 +735,8 @@ export const triggerRpaBooking = runRPA;
 export const requestOtp = async (email) => {
   return request('/api/auth/request-otp', {
     method: 'POST',
+    timeoutMs: WAKEUP_TIMEOUT_MS,
+    maxRetries: 0,
     body: { email },
   });
 };
@@ -639,6 +744,8 @@ export const requestOtp = async (email) => {
 export const verifyOtp = async (email, otpCode) => {
   const res = await request('/api/auth/verify-otp', {
     method: 'POST',
+    timeoutMs: WAKEUP_TIMEOUT_MS,
+    maxRetries: 0,
     body: { email, otp_code: otpCode },
   });
 
@@ -650,15 +757,19 @@ export const verifyOtp = async (email, otpCode) => {
 };
 
 export const getAuthMe = async () => {
-  return request('/api/auth/me');
+  const existingToken = await getAuthToken();
+  const res = await request('/api/auth/me', { timeoutMs: WAKEUP_TIMEOUT_MS, maxRetries: 1 });
+  if (existingToken && res && res.authenticated === false) {
+    await invalidateSessionLocally('session_expired');
+  }
+  return res;
 };
 
 export const logout = async () => {
   try {
-    await request('/api/auth/logout', { method: 'POST' });
+    await request('/api/auth/logout', { method: 'POST', maxRetries: 0 });
   } finally {
-    clearUserSessionCaches();
-    await clearAuthToken();
+    await invalidateSessionLocally('logout');
   }
 };
 
@@ -681,7 +792,7 @@ export const saveItinerary = async (title, itinerary, itineraryId = null, source
 
 // Phase 8.8.58: Smart Itinerary Management, Partial Editing & Group Collaboration
 export const listItineraries = async () => {
-  return request('/api/itineraries', { timeoutMs: 12000 });
+  return request('/api/itineraries', { timeoutMs: WAKEUP_TIMEOUT_MS, maxRetries: 1 });
 };
 
 export const upsertItinerary = async ({ title, itinerary, itineraryId = null, sourceKey = null, expectedRevision = null }) => {
@@ -692,12 +803,14 @@ export const upsertItinerary = async ({ title, itinerary, itineraryId = null, so
   if (expectedRevision !== null && expectedRevision !== undefined) body.expected_revision = expectedRevision;
   return request('/api/itineraries', {
     method: 'POST',
+    timeoutMs: WAKEUP_TIMEOUT_MS,
+    maxRetries: 0,
     body,
   });
 };
 
 export const getItineraryDetail = async (itineraryId) => {
-  return request(`/api/itineraries/${encodeURIComponent(itineraryId)}`, { timeoutMs: 12000 });
+  return request(`/api/itineraries/${encodeURIComponent(itineraryId)}`, { timeoutMs: WAKEUP_TIMEOUT_MS, maxRetries: 1 });
 };
 
 export const deleteItineraryById = async (itineraryId) => {
@@ -770,6 +883,43 @@ export const acceptItineraryInvite = async (token) => {
   });
 };
 
+// Ephemeral, session-only guest itinerary store (zero DB persistence)
+let _guestItinerarySession = { draft: null, undoStack: [] };
+
+export const getGuestItinerarySession = () => ({
+  draft: _guestItinerarySession.draft,
+  undoStack: Array.isArray(_guestItinerarySession.undoStack) ? [..._guestItinerarySession.undoStack] : [],
+});
+
+export const setGuestItinerarySession = (draft, undoStack = []) => {
+  _guestItinerarySession = {
+    draft: draft || null,
+    undoStack: Array.isArray(undoStack) ? undoStack.slice(-15) : [],
+  };
+};
+
+export const clearGuestItinerarySession = () => {
+  _guestItinerarySession = { draft: null, undoStack: [] };
+};
+
+export const generateGuestItinerary = async (params) => {
+  return request('/api/itineraries/guest/generate', {
+    method: 'POST',
+    body: params,
+    timeoutMs: WAKEUP_TIMEOUT_MS,
+    maxRetries: 0,
+  });
+};
+
+export const previewGuestItineraryEdit = async (itineraryData, editPayload) => {
+  return request('/api/itineraries/guest/edit/preview', {
+    method: 'POST',
+    body: { itinerary: itineraryData, ...editPayload },
+    timeoutMs: WAKEUP_TIMEOUT_MS,
+    maxRetries: 0,
+  });
+};
+
 export const getSavedConversations = async () => {
   return request('/api/auth/saved-conversations');
 };
@@ -804,6 +954,11 @@ export const saveBooking = async (bookingData) => {
 
 export default {
   initApiConfig,
+  subscribeAuthInvalidation,
+  invalidateSessionLocally,
+  DEFAULT_REQUEST_TIMEOUT_MS,
+  WAKEUP_TIMEOUT_MS,
+  CHAT_TIMEOUT_MS,
   setBackendUrl,
   getBackendUrl,
   isApiConfigured,
@@ -860,6 +1015,11 @@ export default {
   revokeItineraryMember,
   revokeItineraryInvite,
   acceptItineraryInvite,
+  generateGuestItinerary,
+  previewGuestItineraryEdit,
+  getGuestItinerarySession,
+  setGuestItinerarySession,
+  clearGuestItinerarySession,
   getSavedConversations,
   getSavedConversation,
   saveConversation,

@@ -815,6 +815,16 @@ class StateValidationError(RPAError):
 # WEEK 6: STATE VALIDATION HELPERS
 # ==============================================================================
 
+def _wait_any_visible(page, selectors: List[str], timeout_ms: int = 5000) -> None:
+    """Waits until any selector in `selectors` becomes visible regardless of DOM order."""
+    joined = ", ".join(selectors)
+    page.wait_for_function(
+        "(sel) => Array.from(document.querySelectorAll(sel)).some(el => { const st = window.getComputedStyle(el); return st && st.display !== 'none' && st.visibility !== 'hidden'; })",
+        arg=joined,
+        timeout=timeout_ms,
+    )
+
+
 def validate_portal_loaded(page, timeout_ms: int = 3000, logs: Optional[List[str]] = None) -> bool:
     """Verifies that the mock portal container and navigation tabs are present in the DOM."""
     def log(msg: str):
@@ -1707,7 +1717,7 @@ def execute_playwright_mock_booking(
                 page.fill("#yatraSlot", slot_text)
                 page.fill("#totalAmount", f"₹{total_price}")
 
-                time.sleep(0.5)
+                page.locator("#submitBtn").wait_for(state="visible", timeout=5000)
 
                 rpa_result["logs"].append("Submitting form via RPA trigger...")
                 # Note: Booking submission causes a side-effect. We do NOT repeat this action on timeout.
@@ -1961,11 +1971,15 @@ def execute_user_controlled_booking_workflow(
                         page.fill("#yatraSlot", slot_text)
                         page.fill("#totalAmount", f"₹{total_price}")
 
-                        time.sleep(0.3)
+                        page.locator("#submitBtn").wait_for(state="visible", timeout=5000)
                         logs.append("Submitting form to reach security verification gate...")
                         page.click("#submitBtn")
 
-                        time.sleep(0.3)
+                        _wait_any_visible(
+                            page,
+                            ["#otpChallengeSection", "#captchaChallengeSection", "#step5PaymentSection", "#confirmation"],
+                            timeout_ms=5000,
+                        )
                         # Detect checkpoint
                         cp = detect_security_checkpoint(page, logs=logs)
                         if not cp:
@@ -2200,7 +2214,11 @@ def execute_user_controlled_booking_workflow(
                     page.fill("#yatraSlot", str(cp_data.get("slot_text", slot_text)))
                     page.fill("#totalAmount", str(cp_data.get("total_price", total_price)))
                     page.click("#submitBtn")
-                    time.sleep(0.3)
+                    _wait_any_visible(
+                        page,
+                        ["#otpChallengeSection", "#captchaChallengeSection", "#step5PaymentSection", "#confirmation"],
+                        timeout_ms=5000,
+                    )
 
                 # Check if manual input was provided or simulated
                 if manual_input_value:
@@ -2208,19 +2226,21 @@ def execute_user_controlled_booking_workflow(
                         logs.append("Simulating manual pilgrim OTP entry in authorized portal...")
                         page.fill("#userOtpInput", manual_input_value)
                         page.click("#btnVerifyOtp")
+                        _wait_any_visible(page, ["#btnCompleteOtpVerification", "#otpErrorMsg"], timeout_ms=3000)
                     elif page.locator("#userCaptchaInput").count() > 0 and page.locator("#userCaptchaInput").is_visible():
                         logs.append("Simulating manual pilgrim CAPTCHA resolution in authorized portal...")
                         page.fill("#userCaptchaInput", manual_input_value)
                         page.click("#btnVerifyCaptcha")
-                    time.sleep(0.3)
+                        _wait_any_visible(page, ["#btnCompleteCaptchaVerification", "#captchaErrorMsg"], timeout_ms=3000)
                 elif simulate_manual_clearance:
                     if page.locator("#userOtpInput").count() > 0 and page.locator("#userOtpInput").is_visible():
                         page.fill("#userOtpInput", "123456")
                         page.click("#btnVerifyOtp")
+                        _wait_any_visible(page, ["#btnCompleteOtpVerification", "#otpErrorMsg"], timeout_ms=3000)
                     elif page.locator("#userCaptchaInput").count() > 0 and page.locator("#userCaptchaInput").is_visible():
                         page.fill("#userCaptchaInput", "M7K9P")
                         page.click("#btnVerifyCaptcha")
-                    time.sleep(0.3)
+                        _wait_any_visible(page, ["#btnCompleteCaptchaVerification", "#captchaErrorMsg"], timeout_ms=3000)
 
                 # State validation: verify checkpoint has been cleared
                 cleared = validate_checkpoint_cleared(page, wf["state"], logs=logs)
@@ -2248,10 +2268,14 @@ def execute_user_controlled_booking_workflow(
                 # Complete current checkpoint verification
                 if sec_mode in ("OTP", "SEQUENTIAL", "BOTH") and page.locator("#btnCompleteOtpVerification").is_visible():
                     page.click("#btnCompleteOtpVerification")
-                    time.sleep(0.3)
+                    _wait_any_visible(
+                        page,
+                        ["#captchaChallengeSection", "#step5PaymentSection", "#confirmation"],
+                        timeout_ms=5000,
+                    )
                 elif sec_mode == "CAPTCHA" and page.locator("#btnCompleteCaptchaVerification").is_visible():
                     page.click("#btnCompleteCaptchaVerification")
-                    time.sleep(0.3)
+                    _wait_any_visible(page, ["#step5PaymentSection", "#confirmation"], timeout_ms=5000)
 
                 # Check if page transitioned to a secondary checkpoint (e.g. CAPTCHA in SEQUENTIAL mode)
                 seq_cp = detect_security_checkpoint(page, logs=logs)

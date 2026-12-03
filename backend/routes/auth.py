@@ -564,10 +564,15 @@ def save_booking_endpoint(payload: SaveBookingRequest, request: Request):
             status_code=403,
             detail=str(exc),
         )
-    except Exception as exc:
+    except ValueError as exc:
         raise HTTPException(
             status_code=400,
             detail=str(exc),
+        )
+    except Exception:
+        raise HTTPException(
+            status_code=400,
+            detail="Unable to process booking save request.",
         )
 
 

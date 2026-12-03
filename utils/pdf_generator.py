@@ -43,7 +43,7 @@ def generate_pdf_pass_bytes(booking: Dict[str, Any]) -> bytes:
         "BT",
         "/F1 18 Tf 50 740 Td (SHRI MATA VAISHNO DEVI SHRINE - PILGRIM YATRA PASS) Tj",
         "/F2 9 Tf 0 -20 Td (DEMO -- LOCAL MOCK PORTAL -- NOT AN OFFICIAL SHRINE BOARD BOOKING) Tj",
-        "/F1 13 Tf 0 -35 Td (OFFICIAL BOOKING REFERENCE: " + bid + ") Tj",
+        "/F1 13 Tf 0 -35 Td (SIMULATED BOOKING REFERENCE: " + bid + ") Tj",
         "/F2 10 Tf 0 -22 Td (Status: SIMULATED / CONFIRMED   |   Security: OTP Verified [X] & CAPTCHA Solved [X]) Tj",
         "/F1 11 Tf 0 -30 Td (PILGRIM & DARSHAN PARTICULARS:) Tj",
         "/F2 10 Tf 0 -18 Td (Primary Devotee: " + user_name + "     Total Devotees: " + pax + " Pilgrim(s)) Tj",
