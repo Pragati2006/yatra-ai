@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   View,
   Text,
@@ -38,6 +38,7 @@ import {
   saveBooking,
   getSavedBookings,
   getAuthMe,
+  subscribeAuthInvalidation,
 } from '../services/api';
 import {
   getStoredUser,
@@ -45,6 +46,7 @@ import {
   saveAuthToken,
   saveBookingDraft,
   getBookingDraft,
+  clearBookingDraft,
 } from '../utils/storage';
 import {
   CURATED_FLIGHTS,
@@ -501,11 +503,31 @@ export default function BookingScreen({ route, navigation }) {
   const [savedBookings, setSavedBookings] = useState([]);
   const [loadingBookings, setLoadingBookings] = useState(false);
   const [expandedBookingId, setExpandedBookingId] = useState(null);
+  const skipNextDraftSaveRef = useRef(false);
 
   // Check auth and restore draft on mount and focus
   useEffect(() => {
     checkUserAuth();
     loadDraftIfAvailable();
+
+    const unsubAuthInvalidation = subscribeAuthInvalidation(() => {
+      skipNextDraftSaveRef.current = true;
+      setCurrentUser(null);
+      setSavedBookings([]);
+      setAuthorized(false);
+      setActiveDraftPassId(null);
+      setGeneratedPass(null);
+      setFullName('');
+      setAge('');
+      setPhone('');
+      setPax(1);
+      setPilgrims([{ id: generatePilgrimId(0), full_name: '', age: '', gender: 'Male' }]);
+      clearBookingDraft().catch(() => {});
+    });
+
+    return () => {
+      unsubAuthInvalidation();
+    };
   }, []);
 
   useEffect(() => {
@@ -532,6 +554,8 @@ export default function BookingScreen({ route, navigation }) {
       if (meRes?.authenticated && meRes.user) {
         setCurrentUser(meRes.user);
         await setStoredUser(meRes.user);
+      } else if (meRes && meRes.authenticated === false) {
+        setCurrentUser(null);
       }
     } catch {
       // offline or guest
@@ -714,6 +738,10 @@ export default function BookingScreen({ route, navigation }) {
 
   // Save draft whenever key inputs change
   useEffect(() => {
+    if (skipNextDraftSaveRef.current) {
+      skipNextDraftSaveRef.current = false;
+      return;
+    }
     saveBookingDraft({
       origin,
       startDate,

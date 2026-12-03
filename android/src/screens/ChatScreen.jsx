@@ -32,6 +32,7 @@ import {
   saveConversation,
   getChatHistory,
   getAuthMe,
+  logoutUser,
   subscribeAuthInvalidation,
 } from '../services/api';
 import {
@@ -42,6 +43,7 @@ import {
   saveLocalChatMessages,
   saveLocalGuestConversation,
   getAuthToken,
+  clearBookingDraft,
 } from '../utils/storage';
 
 const QUICK_SUGGESTIONS = [
@@ -176,8 +178,14 @@ export default function ChatScreen({ navigation, route }) {
   };
 
   const handleLogout = async () => {
+    try {
+      await logoutUser();
+    } catch {
+      // Ensure local session cleanup always completes offline
+    }
     await removeStoredUser();
     await clearAuthToken();
+    await clearBookingDraft();
     setUser(null);
   };
 

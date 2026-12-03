@@ -129,6 +129,9 @@ export const invalidateSessionLocally = async (reason = 'session_expired') => {
   if (typeof storage.removeStoredUser === 'function') {
     await storage.removeStoredUser();
   }
+  if (typeof storage.clearBookingDraft === 'function') {
+    await storage.clearBookingDraft();
+  }
   notifyAuthInvalidated(reason);
 };
 

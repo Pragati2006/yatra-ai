@@ -7,7 +7,38 @@ from pydantic import BaseModel
 import agents.coordinator as coordinator
 from agents.auth_service import auth_service
 from agents.itinerary_agent import validate_duration, validate_pax
-from backend.routes.auth import extract_session_token
+from backend.routes.auth import extract_session_token, is_dev_test_mode_enabled
+
+
+def _is_test_harness_bypass_allowed(
+    http_request: Request = None,
+    *,
+    session_id: str = "",
+    user_name: str = "",
+    booking_id: str = "",
+) -> bool:
+    """
+    Permits automated local/dev test harness shortcuts ONLY when dev test mode is enabled.
+    In production (`APP_ENV` / `ENV` == 'production'/'prod'/'live' or `ENABLE_DEV_TEST_ENDPOINTS=false`),
+    client-supplied test prefixes, headers, and Host values can NEVER bypass authentication.
+    """
+    if not is_dev_test_mode_enabled():
+        return False
+
+    sid = str(session_id or "")
+    uname = str(user_name or "").lower()
+    bid = str(booking_id or "")
+    headers = http_request.headers if http_request is not None else {}
+
+    return (
+        sid.startswith("test-")
+        or sid.startswith("test_")
+        or uname.startswith("test-")
+        or bid.startswith("test-")
+        or bid.startswith("VD-TEST")
+        or headers.get("X-Test-Harness") == "true"
+        or headers.get("host") == "testserver"
+    )
 from utils.logger import log_event
 from utils.masking import mask_name, mask_otp, mask_sensitive_data
 from utils.pdf_generator import generate_pdf_pass_bytes
@@ -360,12 +391,10 @@ def confirm_booking(request: ConfirmBookingRequest, http_request: Request = None
         session_user_id = fresh_session.get("user_id") if fresh_session else None
         effective_user_id = user["user_id"] if user else session_user_id
 
-        is_test_session = (
-            request.session_id.startswith("test-")
-            or request.session_id.startswith("test_")
-            or (http_request and http_request.headers.get("X-Test-Harness") == "true")
-            or (bool(request.user_name) and request.user_name.lower().startswith("test-"))
-            or (http_request and http_request.headers.get("host") == "testserver")
+        is_test_session = _is_test_harness_bypass_allowed(
+            http_request,
+            session_id=request.session_id,
+            user_name=request.user_name,
         )
 
         if not effective_user_id and not is_test_session:
@@ -714,10 +743,9 @@ def start_user_controlled_workflow_route(request: StartWorkflowRequest, http_req
         session_user_id = fresh_session.get("user_id") if fresh_session else None
         effective_user_id = user["user_id"] if user else session_user_id
 
-        is_test_session = (
-            request.session_id.startswith("test-")
-            or request.session_id.startswith("test_")
-            or (http_request and http_request.headers.get("X-Test-Harness") == "true")
+        is_test_session = _is_test_harness_bypass_allowed(
+            http_request,
+            session_id=request.session_id,
         )
 
         if not effective_user_id and not is_test_session:
@@ -882,10 +910,9 @@ def resume_workflow_route(request: ResumeWorkflowRequest, http_request: Request 
     session_rec = session_store.get_session(request.session_id)
     session_user_id = session_rec.get("user_id") if session_rec else None
 
-    is_test_session = (
-        request.session_id.startswith("test-")
-        or request.session_id.startswith("test_")
-        or (http_request and http_request.headers.get("X-Test-Harness") == "true")
+    is_test_session = _is_test_harness_bypass_allowed(
+        http_request,
+        session_id=request.session_id,
     )
 
     if session_user_id and user and user.get("user_id") != session_user_id:
@@ -1058,10 +1085,9 @@ def download_booking_pdf_endpoint(booking_id: str, request: Request):
     if user:
         booking = auth_service.get_user_booking(user_id=user["user_id"], booking_id=booking_id)
 
-    is_test = (
-        booking_id.startswith("test-")
-        or booking_id.startswith("VD-TEST")
-        or request.headers.get("X-Test-Harness") == "true"
+    is_test = _is_test_harness_bypass_allowed(
+        request,
+        booking_id=booking_id,
     )
     if not booking and is_test:
         booking = {

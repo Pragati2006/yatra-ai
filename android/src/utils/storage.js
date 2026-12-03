@@ -415,6 +415,7 @@ export const clearAllStorage = async () => {
   await removeStoredUser();
   await clearLocalChatMessages();
   await clearLocalGuestConversations();
+  await clearBookingDraft();
   try {
     await AsyncStorage.removeItem(BACKEND_URL_KEY);
   } catch {
@@ -437,5 +438,8 @@ export default {
   getLocalChatMessages,
   saveLocalChatMessages,
   clearLocalChatMessages,
+  saveBookingDraft,
+  getBookingDraft,
+  clearBookingDraft,
   clearAllStorage,
 };
