@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   View,
   Text,
@@ -10,6 +10,7 @@ import {
   Platform,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import * as Speech from 'expo-speech';
 import { colors } from '../theme/colors';
 import { spacing } from '../theme/spacing';
 import Header from '../components/Header';
@@ -24,6 +25,8 @@ import {
   RefreshIcon,
   TrashIcon,
   CheckIcon,
+  VolumeIcon,
+  SquareIcon,
 } from '../components/Icons';
 import {
   getRuntimeApiUrl,
@@ -33,7 +36,18 @@ import {
 } from '../services/api';
 import { getStoredUser, clearAllStorage } from '../utils/storage';
 import { useLanguage } from '../i18n/LanguageContext';
-import { SUPPORTED_UI_LANGUAGES, AI_CHAT_LANGUAGES } from '../i18n/translations';
+import { SUPPORTED_UI_LANGUAGES, AI_CHAT_LANGUAGES, getShortLang } from '../i18n/translations';
+import {
+  TTS_PREVIEW_SAMPLES,
+  getAndroidTtsSnapshot,
+  inspectAndroidVoiceSupport,
+  previewAndroidLanguageVoice,
+  registerSpeechEngine,
+  stopAndroidSpeech,
+  subscribeAndroidTts,
+} from '../utils/tts';
+
+registerSpeechEngine(Speech);
 
 export default function SettingsScreen({ navigation }) {
   const insets = useSafeAreaInsets();
@@ -55,10 +69,66 @@ export default function SettingsScreen({ navigation }) {
   const [modalVisible, setModalVisible] = useState(false);
   const [hasAuthToken, setHasAuthToken] = useState(false);
   const [user, setUser] = useState(null);
+  const [previewLang, setPreviewLang] = useState(voiceLanguage || 'en-IN');
+  const [voiceSupport, setVoiceSupport] = useState(null);
+  const [ttsSnapshot, setTtsSnapshot] = useState(() => getAndroidTtsSnapshot());
+  const [previewNotice, setPreviewNotice] = useState('');
+  const previewLangRef = useRef(previewLang);
+  previewLangRef.current = previewLang;
+  const activeInspectionReqRef = useRef(0);
+  const inFlightRefreshRef = useRef(null);
+  const mountedRef = useRef(true);
+  const previewOwnerId = `android-settings-preview-${previewLang}`;
+  const isPreviewSpeaking = Boolean(ttsSnapshot.isSpeaking && ttsSnapshot.ownerId === previewOwnerId);
+
+  const refreshVoiceSupport = (targetLang = previewLangRef.current) => {
+    const langToCheck = targetLang || 'en-IN';
+    if (inFlightRefreshRef.current && inFlightRefreshRef.current.lang === langToCheck) {
+      return inFlightRefreshRef.current.promise;
+    }
+    const reqId = ++activeInspectionReqRef.current;
+    const promise = inspectAndroidVoiceSupport(langToCheck, { speech: Speech })
+      .then((info) => {
+        if (mountedRef.current && activeInspectionReqRef.current === reqId) {
+          setVoiceSupport(info);
+        }
+        return info;
+      })
+      .finally(() => {
+        if (inFlightRefreshRef.current && inFlightRefreshRef.current.reqId === reqId) {
+          inFlightRefreshRef.current = null;
+        }
+      });
+    inFlightRefreshRef.current = { lang: langToCheck, reqId, promise };
+    return promise;
+  };
 
   useEffect(() => {
+    mountedRef.current = true;
     loadSettings();
-  }, []);
+    const unsubscribe = subscribeAndroidTts(setTtsSnapshot);
+    const focusUnsubscribe = navigation?.addListener
+      ? navigation.addListener('focus', () => {
+          refreshVoiceSupport(previewLangRef.current);
+        })
+      : null;
+    const blurUnsubscribe = navigation?.addListener
+      ? navigation.addListener('blur', () => {
+          stopAndroidSpeech({ speech: Speech });
+        })
+      : null;
+    return () => {
+      mountedRef.current = false;
+      unsubscribe();
+      if (typeof focusUnsubscribe === 'function') focusUnsubscribe();
+      if (typeof blurUnsubscribe === 'function') blurUnsubscribe();
+      stopAndroidSpeech({ speech: Speech });
+    };
+  }, [navigation]);
+
+  useEffect(() => {
+    refreshVoiceSupport(previewLang);
+  }, [previewLang]);
 
   const handleSelectLanguage = (langCode) => {
     setAppLanguage(langCode);
@@ -66,6 +136,39 @@ export default function SettingsScreen({ navigation }) {
 
   const handleSelectVoiceLanguage = (v) => {
     setVoiceLanguage(v);
+    setPreviewLang(v);
+    setPreviewNotice('');
+  };
+
+  const handlePreviewVoice = async () => {
+    setPreviewNotice('');
+    if (isPreviewSpeaking) {
+      await stopAndroidSpeech({ speech: Speech });
+      return;
+    }
+
+    const result = await previewAndroidLanguageVoice(
+      previewLang,
+      { ownerId: previewOwnerId },
+      { speech: Speech }
+    );
+    if (result && !result.ok && result.reason !== 'cancelled') {
+      const langMeta = SUPPORTED_UI_LANGUAGES.find((l) => l.code === previewLang);
+      const label = langMeta ? `${langMeta.nativeLabel} (${langMeta.label})` : previewLang;
+      if (result.reason === 'voice_unavailable') {
+        const msg = t(
+          'settings.ttsVoiceUnavailable',
+          'No suitable {lang} voice is installed. Open Android Settings → Text-to-speech output → Preferred engine settings → Install voice data to add {lang}.',
+          { lang: label }
+        );
+        setPreviewNotice(msg);
+        Alert.alert(t('chat.ttsNoVoiceTitle', 'Language Voice Unavailable'), msg);
+      } else {
+        const msg = t('chat.ttsErrorBody', 'Unable to start speech synthesis on this device.');
+        setPreviewNotice(msg);
+        Alert.alert(t('chat.ttsErrorTitle', 'Voice Playback Notice'), msg);
+      }
+    }
   };
 
   const loadSettings = async () => {
@@ -277,6 +380,78 @@ export default function SettingsScreen({ navigation }) {
             <Text style={[styles.platformNoticeText, { textAlign }]}>
               {t('settings.voiceDescAndroid', 'Platform Speech Engine: In Expo Go, voice input is powered by your Android system keyboard (Gboard / Samsung Voice Typing) with offline language packs.')}
             </Text>
+          </View>
+
+          <View style={styles.previewBox}>
+            <Text style={[styles.infoLabel, { textAlign, marginBottom: 6 }]}>
+              {t('settings.ttsPreviewTitle', 'Voice Playback Preview')}
+            </Text>
+            <View style={[styles.pillRow, { flexDirection: rowDirection }]}>
+              {SUPPORTED_UI_LANGUAGES.map((lang) => (
+                <TouchableOpacity
+                  key={`preview-${lang.code}`}
+                  style={[styles.smallPill, previewLang === lang.code && styles.smallPillActive]}
+                  onPress={() => {
+                    stopAndroidSpeech({ speech: Speech });
+                    setPreviewLang(lang.code);
+                    setPreviewNotice('');
+                  }}
+                >
+                  <Text
+                    style={[styles.smallPillText, previewLang === lang.code && styles.smallPillTextActive]}
+                  >
+                    {lang.nativeLabel} ({lang.code})
+                  </Text>
+                </TouchableOpacity>
+              ))}
+            </View>
+            <Text
+              style={[
+                styles.previewSampleText,
+                { textAlign: getShortLang(previewLang) === 'ur' ? 'right' : 'left' },
+              ]}
+            >
+              {TTS_PREVIEW_SAMPLES[previewLang] || TTS_PREVIEW_SAMPLES['en-IN']}
+            </Text>
+            <TouchableOpacity
+              style={[styles.previewActionBtn, isPreviewSpeaking && styles.previewActionBtnStop]}
+              onPress={handlePreviewVoice}
+              activeOpacity={0.8}
+            >
+              {isPreviewSpeaking ? (
+                <SquareIcon size={13} color="#FFFFFF" />
+              ) : (
+                <VolumeIcon size={14} color="#FFFFFF" />
+              )}
+              <Text style={styles.previewActionText}>
+                {isPreviewSpeaking
+                  ? t('settings.ttsStopPreviewBtn', 'Stop Preview')
+                  : t('settings.ttsPreviewBtn', 'Preview Voice')}
+              </Text>
+            </TouchableOpacity>
+            {voiceSupport && voiceSupport.available && voiceSupport.selectedVoice && (
+              <Text style={[styles.previewStatusOk, { textAlign }]}>
+                {t('settings.ttsMatchedVoice', 'Installed voice: {name} ({locale})', {
+                  name: voiceSupport.selectedVoice.name,
+                  locale: voiceSupport.selectedVoice.language,
+                })}
+              </Text>
+            )}
+            {voiceSupport && !voiceSupport.available && (
+              <Text style={[styles.previewStatusMissing, { textAlign }]}>
+                {t(
+                  'settings.ttsVoiceUnavailable',
+                  'No suitable {lang} voice is installed. Open Android Settings → Text-to-speech output → Preferred engine settings → Install voice data to add {lang}.',
+                  {
+                    lang:
+                      SUPPORTED_UI_LANGUAGES.find((l) => l.code === previewLang)?.nativeLabel || previewLang,
+                  }
+                )}
+              </Text>
+            )}
+            {Boolean(previewNotice) && (
+              <Text style={[styles.previewStatusMissing, { textAlign }]}>{previewNotice}</Text>
+            )}
           </View>
         </View>
 
@@ -592,6 +767,55 @@ const styles = StyleSheet.create({
   platformNoticeText: {
     fontSize: 10.5,
     color: colors.textSecondary,
+    lineHeight: 15,
+  },
+  previewBox: {
+    backgroundColor: '#FDFBF7',
+    borderWidth: 1,
+    borderColor: colors.goldBorder,
+    borderRadius: spacing.radiusSm,
+    padding: spacing.sm,
+    marginTop: spacing.sm,
+  },
+  previewSampleText: {
+    fontSize: 11.5,
+    color: colors.textPrimary,
+    lineHeight: 17,
+    marginTop: spacing.xs,
+    marginBottom: spacing.xs,
+  },
+  previewActionBtn: {
+    backgroundColor: colors.primary,
+    paddingVertical: 8,
+    paddingHorizontal: 12,
+    borderRadius: spacing.radiusSm,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    alignSelf: 'flex-start',
+    marginTop: 4,
+  },
+  previewActionBtnStop: {
+    backgroundColor: '#991B1B',
+  },
+  previewActionText: {
+    color: '#FFFFFF',
+    fontSize: 11.5,
+    fontWeight: '700',
+  },
+  previewStatusOk: {
+    fontSize: 10.5,
+    color: '#15803D',
+    fontWeight: '600',
+    marginTop: 6,
+    lineHeight: 14,
+  },
+  previewStatusMissing: {
+    fontSize: 10.5,
+    color: '#991B1B',
+    fontWeight: '600',
+    marginTop: 6,
     lineHeight: 15,
   },
   authActionBtn: {

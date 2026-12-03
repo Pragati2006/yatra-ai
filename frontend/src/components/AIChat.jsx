@@ -2,6 +2,7 @@ import React, { useState, useRef, useEffect } from 'react';
 import { MessageSquare, AlertTriangle, Sparkles } from 'lucide-react';
 import { sendChat, streamChat, getChatHistory, saveConversation, saveLocalGuestConversation } from '../services/api';
 import { useLanguage } from '../i18n/LanguageContext';
+import { stopWebSpeech } from '../utils/tts';
 import WelcomeScreen from './chat/WelcomeScreen';
 import MessageItem from './chat/MessageItem';
 import MessageComposer from './chat/MessageComposer';
@@ -200,6 +201,9 @@ export default function AIChat({
               weather: meta.weather || meta.live_weather || null,
               destination_images: meta.destination_images || null,
               matched_destination: meta.matched_destination || null,
+              detected_language: m.detected_language || meta.detected_language || null,
+              response_language: m.response_language || meta.response_language || null,
+              tts_locale: m.tts_locale || meta.tts_locale || null,
               created_at: m.created_at,
               persisted: true,
               isPending: false,
@@ -244,6 +248,7 @@ export default function AIChat({
       });
 
     return () => {
+      stopWebSpeech();
       isFetchingHistoryRef.current = false;
       if (activeFetchRequestIdRef.current === fetchId) {
         activeFetchRequestIdRef.current += 1;
@@ -264,6 +269,7 @@ export default function AIChat({
     const cid = loadedConversation.conversation_id;
     if (!cid) return;
 
+    stopWebSpeech();
     currentSessionIdRef.current = cid;
     historyLoadedSessionRef.current = cid;
     isFetchingHistoryRef.current = false;
@@ -297,6 +303,9 @@ export default function AIChat({
         weather: m.weather || meta.weather || null,
         destination_images: m.destination_images || meta.destination_images || null,
         matched_destination: m.matched_destination || meta.matched_destination || null,
+        detected_language: m.detected_language || meta.detected_language || null,
+        response_language: m.response_language || meta.response_language || null,
+        tts_locale: m.tts_locale || meta.tts_locale || null,
         created_at: m.created_at || getNowIsoString(),
         persisted: true,
         isPending: false,
@@ -334,6 +343,7 @@ export default function AIChat({
   }, [loadedConversation]);
 
   const handleStartNewChat = () => {
+    stopWebSpeech();
     if (onClearLoadedConversation) {
       onClearLoadedConversation();
     }
@@ -386,6 +396,7 @@ export default function AIChat({
     const text = (textToSend || '').trim();
     if (!text || loading) return;
 
+    stopWebSpeech();
     isSubmittingRef.current = true;
     setIsSubmitting(true);
 

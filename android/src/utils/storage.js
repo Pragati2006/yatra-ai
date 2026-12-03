@@ -209,6 +209,9 @@ export const sanitizeMessageForStorage = (m) => {
     request: compactRequest,
     destination_images: destImages,
     matched_destination: matchedDest,
+    detected_language: m.detected_language || null,
+    response_language: m.response_language || null,
+    tts_locale: m.tts_locale || null,
     bookingHandoff: m.bookingHandoff || null,
     timestamp:
       m.timestamp ||

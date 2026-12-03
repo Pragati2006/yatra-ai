@@ -13284,6 +13284,14 @@ def process_conversational_turn(
             sid_out = res.get("session_id") or session_id
             if sid_out:
                 session_store.update_session(sid_out, updates={"language": res["response_language"]})
+                session_store.merge_latest_assistant_metadata(
+                    sid_out,
+                    {
+                        "detected_language": res.get("detected_language"),
+                        "response_language": res.get("response_language"),
+                        "tts_locale": res.get("tts_locale"),
+                    },
+                )
         except Exception:
             pass
     return res
@@ -17032,6 +17040,9 @@ def _execute_llm_tool_calling_turn(
                     "partial_failure": has_failed_tools,
                     "execution_mode": final_res.get("execution_mode", "hybrid_llm"),
                     "knowledge_sources": captured_sources,
+                    "detected_language": lang_info.get("detected_language") if lang_info else None,
+                    "response_language": lang_info.get("response_language") if lang_info else None,
+                    "tts_locale": lang_info.get("tts_locale") if lang_info else None,
                 },
             )
     except Exception:

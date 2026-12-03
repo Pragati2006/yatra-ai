@@ -21,7 +21,10 @@ import SidebarDrawer from '../components/SidebarDrawer';
 import YatraLogo from '../components/YatraLogo';
 import * as Speech from 'expo-speech';
 import { chatManager } from '../services/chatManager';
+import { registerSpeechEngine, stopAndroidSpeech } from '../utils/tts';
 import { useLanguage } from '../i18n/LanguageContext';
+
+registerSpeechEngine(Speech);
 import {
   sendChatMessage,
   checkBackendHealth,
@@ -86,13 +89,25 @@ export default function ChatScreen({ navigation, route }) {
       }
     });
 
-    return () => unsubscribe();
-  }, []);
+    const blurUnsubscribe = navigation?.addListener
+      ? navigation.addListener('blur', () => {
+          stopAndroidSpeech({ speech: Speech });
+        })
+      : null;
+
+    return () => {
+      unsubscribe();
+      if (typeof blurUnsubscribe === 'function') blurUnsubscribe();
+      stopAndroidSpeech({ speech: Speech });
+    };
+  }, [navigation]);
 
   useEffect(() => {
     if (route?.params?.sessionId) {
+      stopAndroidSpeech({ speech: Speech });
       chatManager.loadConversation(route.params.sessionId, route.params.messages, route.params.tripRequest);
     } else if (route?.params?.loadedAt) {
+      stopAndroidSpeech({ speech: Speech });
       chatManager.startNewChat();
     }
   }, [route?.params?.sessionId, route?.params?.loadedAt]);
@@ -141,12 +156,14 @@ export default function ChatScreen({ navigation, route }) {
   }, [navigation]);
 
   const handleStartNewChat = () => {
+    stopAndroidSpeech({ speech: Speech });
     chatManager.startNewChat();
   };
 
   const handleSelectConversation = (conv) => {
     const convId = conv.conversation_id || conv.session_id;
     if (!convId) return;
+    stopAndroidSpeech({ speech: Speech });
     chatManager.loadConversation(convId, conv.messages, conv.trip_request);
   };
 
@@ -201,11 +218,7 @@ export default function ChatScreen({ navigation, route }) {
   const handleSend = async (text) => {
     if (!text || !text.trim()) return;
 
-    try {
-      Speech.stop();
-    } catch {
-      // ignore
-    }
+    await stopAndroidSpeech({ speech: Speech });
 
     await chatManager.sendMessage(text, chatLanguagePref);
   };

@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { View, Text, StyleSheet, TouchableOpacity, Image, ScrollView, Linking, Modal } from 'react-native';
+import { View, Text, StyleSheet, TouchableOpacity, Image, ScrollView, Linking, Modal, Alert } from 'react-native';
 import * as Speech from 'expo-speech';
 import { colors } from '../theme/colors';
 import MarkdownView from './MarkdownView';
@@ -7,7 +7,16 @@ import ItineraryPreviewCard from './ItineraryPreviewCard';
 import YatraLogo from './YatraLogo';
 import { VolumeIcon, SquareIcon, TicketIcon, CloseIcon } from './Icons';
 import { useLanguage } from '../i18n/LanguageContext';
-import { detectTextTtsLocale } from '../i18n/translations';
+import { SUPPORTED_UI_LANGUAGES } from '../i18n/translations';
+import {
+  getAndroidTtsSnapshot,
+  registerSpeechEngine,
+  speakAndroidText,
+  stopAndroidSpeech,
+  subscribeAndroidTts,
+} from '../utils/tts';
+
+registerSpeechEngine(Speech);
 import {
   buildAndroidImageSource,
   getImageRequestHeaders,
@@ -17,60 +26,80 @@ import {
 } from '../utils/destinationImages';
 
 function ChatBubble({ message, onNavigateToBooking, onActionPress, onViewFullItinerary }) {
-  const { t, rowDirection } = useLanguage();
+  const { t, rowDirection, textAlign } = useLanguage();
   const isUser = message.role === 'user';
-  const [isSpeaking, setIsSpeaking] = useState(false);
+  const ttsOwnerId = message.id || 'chat-bubble';
+  const [ttsSnapshot, setTtsSnapshot] = useState(() => getAndroidTtsSnapshot());
+  const [ttsNotice, setTtsNotice] = useState('');
+  const isSpeaking = Boolean(ttsSnapshot.isSpeaking && ttsSnapshot.ownerId === ttsOwnerId);
   const [activePhoto, setActivePhoto] = useState(null);
   const [failedImages, setFailedImages] = useState({});
   const [fallbackUrlMap, setFallbackUrlMap] = useState({});
 
   useEffect(() => {
+    const unsubscribe = subscribeAndroidTts((next) => {
+      setTtsSnapshot(next);
+      if (next.isSpeaking && next.ownerId === ttsOwnerId) {
+        setTtsNotice('');
+      }
+    });
     return () => {
-      if (isSpeaking) {
-        try {
-          Speech.stop();
-        } catch {
-          // ignore
-        }
+      unsubscribe();
+      if (getAndroidTtsSnapshot().ownerId === ttsOwnerId) {
+        stopAndroidSpeech({ speech: Speech });
       }
     };
-  }, [isSpeaking]);
+  }, [ttsOwnerId]);
 
   const handleBookingHandoff = onNavigateToBooking || onActionPress;
 
+  const formatLangDisplayName = (shortCode) => {
+    const found = SUPPORTED_UI_LANGUAGES.find((l) => l.short === shortCode);
+    return found ? `${found.nativeLabel} (${found.label})` : 'this language';
+  };
+
+  const notifyTtsFailure = (err) => {
+    if (!err || err.reason === 'cancelled' || err.reason === 'empty') return;
+    if (err.reason === 'voice_unavailable') {
+      const title = t('chat.ttsNoVoiceTitle', 'Language Voice Unavailable');
+      const body = t(
+        'chat.ttsNoVoiceBody',
+        'No suitable {lang} voice is installed on this device. Open Android Settings → Languages & input → Text-to-speech output → Preferred engine settings → Install voice data, then download {lang}.',
+        { lang: formatLangDisplayName(err.shortLang) }
+      );
+      setTtsNotice(body);
+      Alert.alert(title, body);
+      return;
+    }
+    const errTitle = t('chat.ttsErrorTitle', 'Voice Playback Notice');
+    const errBody = t('chat.ttsErrorBody', 'Unable to start speech synthesis on this device.');
+    setTtsNotice(errBody);
+    Alert.alert(errTitle, errBody);
+  };
+
   const toggleSpeech = async () => {
     if (isSpeaking) {
-      try {
-        Speech.stop();
-      } catch {
-        // ignore
-      }
-      setIsSpeaking(false);
+      setTtsNotice('');
+      await stopAndroidSpeech({ speech: Speech });
       return;
     }
 
     if (!message.content) return;
-    try {
-      const cleanText = message.content.replace(/<[^>]+>/g, '').replace(/[*#_`]/g, '');
-      // Cap long text to prevent native Android TextToSpeech audio buffer crashes on multi-thousand character itineraries
-      const safeTtsText =
-        cleanText.length > 800
-          ? cleanText.slice(0, 800) + '... To view the complete pilgrimage itinerary, please review the cards below.'
-          : cleanText;
-      const ttsLocale = detectTextTtsLocale(
-        safeTtsText,
-        message.tts_locale || message.response_language
-      );
-      setIsSpeaking(true);
-      Speech.speak(safeTtsText, {
-        language: ttsLocale,
-        rate: 0.95,
-        onDone: () => setIsSpeaking(false),
-        onError: () => setIsSpeaking(false),
-        onStopped: () => setIsSpeaking(false),
-      });
-    } catch {
-      setIsSpeaking(false);
+    setTtsNotice('');
+    const result = await speakAndroidText(
+      message.content,
+      {
+        ownerId: ttsOwnerId,
+        metadata: {
+          tts_locale: message.tts_locale,
+          response_language: message.response_language,
+        },
+        onError: notifyTtsFailure,
+      },
+      { speech: Speech }
+    );
+    if (result && !result.ok) {
+      notifyTtsFailure(result);
     }
   };
 
@@ -106,6 +135,12 @@ function ChatBubble({ message, onNavigateToBooking, onActionPress, onViewFullIti
                 </View>
               )}
             </TouchableOpacity>
+          </View>
+        )}
+
+        {Boolean(ttsNotice) && (
+          <View style={styles.ttsNoticeBox}>
+            <Text style={[styles.ttsNoticeText, { textAlign }]}>{ttsNotice}</Text>
           </View>
         )}
 
@@ -346,6 +381,21 @@ const styles = StyleSheet.create({
     fontSize: 10,
     fontWeight: '700',
     color: colors.royalPlum,
+  },
+  ttsNoticeBox: {
+    backgroundColor: '#FEF2F2',
+    borderWidth: 1,
+    borderColor: '#FECACA',
+    borderRadius: 8,
+    paddingHorizontal: 9,
+    paddingVertical: 6,
+    marginBottom: 8,
+  },
+  ttsNoticeText: {
+    fontSize: 11,
+    lineHeight: 15,
+    color: '#991B1B',
+    fontWeight: '600',
   },
   handoffCard: {
     marginTop: 10,

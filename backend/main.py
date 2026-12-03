@@ -562,9 +562,23 @@ def get_chat_history(session_id: str, http_request: Request = None):
                             messages = json.loads(row[0])
                 except Exception as e:
                     logger.debug("Fallback check in get_chat_history error: %s", e)
+
+        normalized_messages = []
+        for m in (messages or []):
+            if not isinstance(m, dict):
+                normalized_messages.append(m)
+                continue
+            item = dict(m)
+            meta = item.get("metadata")
+            if isinstance(meta, dict):
+                for lang_key in ("detected_language", "response_language", "tts_locale"):
+                    if not item.get(lang_key) and meta.get(lang_key):
+                        item[lang_key] = meta[lang_key]
+            normalized_messages.append(item)
+
         return {
             "session_id": session_id,
-            "messages": messages,
+            "messages": normalized_messages,
         }
     except HTTPException:
         raise

@@ -11,10 +11,20 @@ import {
   Trash2,
   CheckCircle2,
   AlertCircle,
+  Volume2,
+  Square,
 } from 'lucide-react';
 import { getApiBaseUrl, isApiConfigured } from '../services/api';
 import { useLanguage } from '../i18n/LanguageContext';
-import { SUPPORTED_UI_LANGUAGES, AI_CHAT_LANGUAGES } from '../i18n/translations';
+import { SUPPORTED_UI_LANGUAGES, AI_CHAT_LANGUAGES, getShortLang } from '../i18n/translations';
+import {
+  TTS_PREVIEW_SAMPLES,
+  getWebTtsSnapshot,
+  inspectWebVoiceSupport,
+  previewWebLanguageVoice,
+  stopWebSpeech,
+  subscribeWebTts,
+} from '../utils/tts';
 
 /**
  * Dedicated, professional Settings View for Yatra AI Web.
@@ -46,11 +56,35 @@ export default function SettingsView({
   } = useLanguage();
   const [isSpeechAvailable, setIsSpeechAvailable] = useState(true);
   const [storageStatusMsg, setStorageStatusMsg] = useState('');
+  const [previewLang, setPreviewLang] = useState(voiceLang || 'en-IN');
+  const [voiceSupport, setVoiceSupport] = useState(null);
+  const [ttsSnapshot, setTtsSnapshot] = useState(() => getWebTtsSnapshot());
+  const [previewError, setPreviewError] = useState('');
+  const previewOwnerId = `settings-preview-${previewLang}`;
+  const isPreviewSpeaking = Boolean(ttsSnapshot.isSpeaking && ttsSnapshot.ownerId === previewOwnerId);
 
   useEffect(() => {
     const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
     setIsSpeechAvailable(Boolean(SR));
   }, []);
+
+  useEffect(() => {
+    const unsubscribe = subscribeWebTts(setTtsSnapshot);
+    return () => {
+      unsubscribe();
+      stopWebSpeech();
+    };
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    inspectWebVoiceSupport(previewLang).then((info) => {
+      if (active) setVoiceSupport(info);
+    });
+    return () => {
+      active = false;
+    };
+  }, [previewLang]);
 
   const handleLanguageChange = (code) => {
     setAppLanguage(code);
@@ -58,6 +92,34 @@ export default function SettingsView({
 
   const handleVoiceLanguageChange = (code) => {
     setVoiceLanguage(code);
+    setPreviewLang(code);
+    setPreviewError('');
+  };
+
+  const handlePreviewVoice = async () => {
+    setPreviewError('');
+    if (isPreviewSpeaking) {
+      stopWebSpeech();
+      return;
+    }
+    const result = await previewWebLanguageVoice(previewLang, {
+      ownerId: previewOwnerId,
+    });
+    if (result && !result.ok && result.reason !== 'cancelled') {
+      const langMeta = SUPPORTED_UI_LANGUAGES.find((l) => l.code === previewLang);
+      const label = langMeta ? `${langMeta.nativeLabel} (${langMeta.label})` : previewLang;
+      if (result.reason === 'unsupported') {
+        setPreviewError(t('chat.ttsUnsupported', 'Text-to-speech playback is not supported in this browser.'));
+      } else {
+        setPreviewError(
+          t(
+            'settings.ttsVoiceUnavailable',
+            'No suitable {lang} voice is installed on this browser/device. Install {lang} voice data in system text-to-speech settings.',
+            { lang: label }
+          )
+        );
+      }
+    }
   };
 
   const handleClearCache = () => {
@@ -506,6 +568,104 @@ export default function SettingsView({
                 <AlertCircle size={15} />
                 <span>{t('settings.voiceUnavailable', 'Web Speech API is not supported in this browser. Please use Chrome, Edge, or Safari.')}</span>
               </>
+            )}
+          </div>
+
+          <div
+            style={{
+              marginTop: '4px',
+              padding: '12px',
+              borderRadius: '12px',
+              background: '#FDFBF7',
+              border: '1px solid var(--gold-border, #E5D2AD)',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '10px',
+            }}
+          >
+            <div style={{ fontSize: '0.8rem', fontWeight: 700, color: 'var(--burgundy, #58111A)' }}>
+              {t('settings.ttsPreviewTitle', 'Voice Playback Preview')}
+            </div>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px' }}>
+              {SUPPORTED_UI_LANGUAGES.map((lang) => {
+                const selected = previewLang === lang.code;
+                return (
+                  <button
+                    key={lang.code}
+                    type="button"
+                    data-testid={`settings-tts-lang-${lang.short}`}
+                    onClick={() => {
+                      stopWebSpeech();
+                      setPreviewLang(lang.code);
+                      setPreviewError('');
+                    }}
+                    style={{
+                      padding: '6px 11px',
+                      borderRadius: '8px',
+                      border: `1px solid ${selected ? 'var(--burgundy, #58111A)' : 'var(--gold-border, #E5D2AD)'}`,
+                      background: selected ? 'var(--burgundy, #58111A)' : '#FFFFFF',
+                      color: selected ? '#FFFFFF' : '#1A0407',
+                      fontSize: '0.78rem',
+                      fontWeight: 700,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    {lang.nativeLabel} ({lang.code})
+                  </button>
+                );
+              })}
+            </div>
+            <div
+              dir={getShortLang(previewLang) === 'ur' ? 'rtl' : 'ltr'}
+              style={{ fontSize: '0.8rem', color: '#3F2E2E', lineHeight: 1.5 }}
+            >
+              {TTS_PREVIEW_SAMPLES[previewLang] || TTS_PREVIEW_SAMPLES['en-IN']}
+            </div>
+            <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '10px' }}>
+              <button
+                type="button"
+                data-testid={isPreviewSpeaking ? 'settings-tts-stop-btn' : 'settings-tts-preview-btn'}
+                onClick={handlePreviewVoice}
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '6px',
+                  padding: '7px 14px',
+                  borderRadius: '8px',
+                  border: 'none',
+                  background: isPreviewSpeaking ? '#991B1B' : 'var(--burgundy, #58111A)',
+                  color: '#FFFFFF',
+                  fontSize: '0.8rem',
+                  fontWeight: 700,
+                  cursor: 'pointer',
+                }}
+              >
+                {isPreviewSpeaking ? <Square size={13} fill="currentColor" /> : <Volume2 size={14} />}
+                <span>
+                  {isPreviewSpeaking
+                    ? t('settings.ttsStopPreviewBtn', 'Stop Preview')
+                    : t('settings.ttsPreviewBtn', 'Preview Voice')}
+                </span>
+              </button>
+              {voiceSupport && voiceSupport.available && voiceSupport.selectedVoice && (
+                <span data-testid="settings-tts-matched-voice" style={{ fontSize: '0.76rem', color: '#15803D', fontWeight: 600 }}>
+                  {t('settings.ttsMatchedVoice', 'Selected voice: {name} ({locale})', {
+                    name: voiceSupport.selectedVoice.name,
+                    locale: voiceSupport.selectedVoice.lang,
+                  })}
+                </span>
+              )}
+              {voiceSupport && !voiceSupport.available && (
+                <span data-testid="settings-tts-missing-voice" style={{ fontSize: '0.76rem', color: '#991B1B', fontWeight: 600 }}>
+                  {t('settings.ttsVoiceUnavailable', 'No suitable {lang} voice is installed on this browser/device.', {
+                    lang:
+                      SUPPORTED_UI_LANGUAGES.find((l) => l.code === previewLang)?.nativeLabel || previewLang,
+                  })}
+                </span>
+              )}
+            </div>
+            {previewError && (
+              <div style={{ fontSize: '0.76rem', color: '#991B1B', fontWeight: 600 }}>{previewError}</div>
             )}
           </div>
         </div>

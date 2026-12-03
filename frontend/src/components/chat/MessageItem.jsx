@@ -2,7 +2,14 @@ import React, { useState, useEffect } from 'react';
 import { User, RefreshCw, Volume2, Square, ChevronDown, ChevronUp, Building2 } from 'lucide-react';
 import MarkdownContent from './MarkdownContent';
 import { useLanguage } from '../../i18n/LanguageContext';
-import { detectTextTtsLocale } from '../../i18n/translations';
+import { SUPPORTED_UI_LANGUAGES } from '../../i18n/translations';
+import {
+  getWebTtsSnapshot,
+  resolveMessageTtsLocale,
+  speakWebText,
+  stopWebSpeech,
+  subscribeWebTts,
+} from '../../utils/tts';
 import PersonalizedPlanCard from './cards/PersonalizedPlanCard';
 import BookingHandoffCard from './cards/BookingHandoffCard';
 import SightseeingAdvisoryCard from './cards/SightseeingAdvisoryCard';
@@ -36,7 +43,10 @@ export default function MessageItem({
 }) {
   const { t } = useLanguage();
   const [showAllHotels, setShowAllHotels] = useState(false);
-  const [isSpeaking, setIsSpeaking] = useState(false);
+  const ttsOwnerId = message.id || `msg-${index}`;
+  const [ttsSnapshot, setTtsSnapshot] = useState(() => getWebTtsSnapshot());
+  const [ttsNotice, setTtsNotice] = useState('');
+  const isSpeaking = Boolean(ttsSnapshot.isSpeaking && ttsSnapshot.ownerId === ttsOwnerId);
   const isUser = message.role === 'user';
   const hasContent = Boolean(message.content && message.content.trim().length > 0);
   const hasRecommendation = Boolean(message.recommendation);
@@ -44,50 +54,71 @@ export default function MessageItem({
   const isBookingHandoff = message.action === 'NAVIGATE_TO_BOOKING' || message.status === 'NAVIGATE_TO_BOOKING';
 
   useEffect(() => {
+    const unsubscribe = subscribeWebTts((next) => {
+      setTtsSnapshot(next);
+      if (next.isSpeaking && next.ownerId === ttsOwnerId) {
+        setTtsNotice('');
+      }
+    });
     return () => {
-      if (isSpeaking && typeof window !== 'undefined' && window.speechSynthesis) {
-        window.speechSynthesis.cancel();
+      unsubscribe();
+      if (getWebTtsSnapshot().ownerId === ttsOwnerId) {
+        stopWebSpeech();
       }
     };
-  }, [isSpeaking]);
+  }, [ttsOwnerId]);
+
+  const formatLangDisplayName = (shortCode) => {
+    const found = SUPPORTED_UI_LANGUAGES.find((l) => l.short === shortCode);
+    return found ? `${found.nativeLabel} (${found.label})` : 'this language';
+  };
 
   // Multilingual Text-To-Speech for assistant
-  const speakText = (text) => {
-    if (typeof window === 'undefined' || !window.speechSynthesis) return;
-    window.speechSynthesis.cancel();
-    const clean = text.replace(/<[^>]+>/g, ' ').replace(/[*#_`]/g, '').trim();
-    if (!clean) return;
-    const ttsLocale = detectTextTtsLocale(clean, message.tts_locale || message.response_language);
-    const utter = new SpeechSynthesisUtterance(clean);
-    utter.lang = ttsLocale;
-    utter.rate = 0.95;
-
-    try {
-      const voices = window.speechSynthesis.getVoices ? window.speechSynthesis.getVoices() : [];
-      const exact = voices.find((v) => v.lang && v.lang.toLowerCase() === ttsLocale.toLowerCase());
-      const prefix = voices.find((v) => v.lang && v.lang.toLowerCase().startsWith(ttsLocale.slice(0, 2).toLowerCase()));
-      if (exact || prefix) {
-        utter.voice = exact || prefix;
+  const speakText = async (text) => {
+    setTtsNotice('');
+    const result = await speakWebText(text, {
+      ownerId: ttsOwnerId,
+      metadata: {
+        tts_locale: message.tts_locale,
+        response_language: message.response_language,
+      },
+      onError: (err) => {
+        if (err?.reason === 'unsupported') {
+          setTtsNotice(t('chat.ttsUnsupported', 'Text-to-speech playback is not supported in this browser.'));
+        } else if (err?.reason === 'voice_unavailable') {
+          setTtsNotice(
+            t('chat.ttsNoVoice', 'No suitable {lang} voice is installed in this browser.', {
+              lang: formatLangDisplayName(err.shortLang),
+            })
+          );
+        } else if (err?.reason === 'playback_error') {
+          setTtsNotice(t('chat.ttsUnsupported', 'Text-to-speech playback is not supported in this browser.'));
+        }
+      },
+    });
+    if (result && !result.ok && result.reason !== 'cancelled' && result.reason !== 'empty') {
+      if (result.reason === 'unsupported') {
+        setTtsNotice(t('chat.ttsUnsupported', 'Text-to-speech playback is not supported in this browser.'));
+      } else if (result.reason === 'voice_unavailable') {
+        setTtsNotice(
+          t('chat.ttsNoVoice', 'No suitable {lang} voice is installed in this browser.', {
+            lang: formatLangDisplayName(result.shortLang),
+          })
+        );
       }
-    } catch {
-      // use browser default voice with utter.lang set
     }
-
-    utter.onstart = () => setIsSpeaking(true);
-    utter.onend = () => setIsSpeaking(false);
-    utter.onerror = () => setIsSpeaking(false);
-    setIsSpeaking(true);
-    window.speechSynthesis.speak(utter);
   };
 
   const stopSpeaking = () => {
-    if (typeof window !== 'undefined' && window.speechSynthesis) {
-      window.speechSynthesis.cancel();
-    }
-    setIsSpeaking(false);
+    setTtsNotice('');
+    stopWebSpeech();
   };
 
-  const msgIsUrduRtl = /[\u0600-\u06FF\uFB50-\uFDFF\uFE70-\uFEFF]/.test(message.content || '');
+  const msgLocale = resolveMessageTtsLocale(message.content, {
+    tts_locale: message.tts_locale,
+    response_language: message.response_language,
+  });
+  const msgIsUrduRtl = msgLocale === 'ur-IN' || /[\u0600-\u06FF\uFB50-\uFDFF\uFE70-\uFEFF]/.test(message.content || '');
 
   return (
     <div
@@ -507,44 +538,63 @@ export default function MessageItem({
 
       {/* TTS Audio Controls for Assistant */}
       {!isUser && hasContent && (
-        <div style={{ display: 'flex', gap: '8px', marginTop: '4px', paddingInlineStart: '42px' }}>
-          <button
-            type="button"
-            data-testid="chat-tts-listen-btn"
-            onClick={() => speakText(message.content)}
-            style={{
-              background: 'none',
-              border: 'none',
-              fontSize: '0.72rem',
-              color: 'var(--royal-plum, #54152D)',
-              cursor: 'pointer',
-              fontWeight: 600,
-              display: 'flex',
-              alignItems: 'center',
-              gap: '4px',
-            }}
-          >
-            <Volume2 size={13} />
-            <span>{t('chat.listen', 'Listen')}</span>
-          </button>
-          <button
-            type="button"
-            data-testid="chat-tts-stop-btn"
-            onClick={stopSpeaking}
-            style={{
-              background: 'none',
-              border: 'none',
-              fontSize: '0.72rem',
-              color: isSpeaking ? 'var(--royal-plum, #54152D)' : 'var(--text-muted, #A39994)',
-              cursor: 'pointer',
-              display: 'flex',
-              alignItems: 'center',
-              gap: '4px',
-            }}
-          >
-            <Square size={11} fill="currentColor" />
-            <span>{t('chat.stop', 'Stop')}</span>
-          </button>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', marginTop: '4px', paddingInlineStart: '42px' }}>
+          <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
+            <button
+              type="button"
+              data-testid="chat-tts-listen-btn"
+              onClick={() => speakText(message.content)}
+              style={{
+                background: 'none',
+                border: 'none',
+                fontSize: '0.72rem',
+                color: 'var(--royal-plum, #54152D)',
+                cursor: 'pointer',
+                fontWeight: 600,
+                display: 'flex',
+                alignItems: 'center',
+                gap: '4px',
+              }}
+            >
+              <Volume2 size={13} />
+              <span>{t('chat.listen', 'Listen')}</span>
+            </button>
+            <button
+              type="button"
+              data-testid="chat-tts-stop-btn"
+              onClick={stopSpeaking}
+              style={{
+                background: 'none',
+                border: 'none',
+                fontSize: '0.72rem',
+                color: isSpeaking ? 'var(--royal-plum, #54152D)' : 'var(--text-muted, #A39994)',
+                cursor: 'pointer',
+                display: 'flex',
+                alignItems: 'center',
+                gap: '4px',
+              }}
+            >
+              <Square size={11} fill="currentColor" />
+              <span>{t('chat.stop', 'Stop')}</span>
+            </button>
+          </div>
+          {ttsNotice && (
+            <div
+              data-testid="chat-tts-notice"
+              role="status"
+              style={{
+                fontSize: '0.74rem',
+                color: '#991B1B',
+                background: '#FEF2F2',
+                border: '1px solid #FECACA',
+                borderRadius: '8px',
+                padding: '5px 9px',
+                maxWidth: '520px',
+              }}
+            >
+              {ttsNotice}
+            </div>
+          )}
         </div>
       )}
     </div>

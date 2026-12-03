@@ -132,6 +132,7 @@ export const TRANSLATIONS = {
     'chat.micError': 'Voice recognition notice: {err}. Please try again.',
     'chat.micInitError': 'Could not access microphone. Please check system audio permissions.',
     'chat.ttsUnsupported': 'Text-to-speech playback is not supported in this browser.',
+    'chat.ttsNoVoice': 'No suitable {lang} voice is installed in this browser. Install {lang} speech voice data in your system text-to-speech settings.',
     'chat.saveItinerary': 'Save Itinerary',
     'chat.viewFullItinerary': 'View Full Itinerary',
     'chat.editItinerary': 'Smart Edit & Share',
@@ -174,6 +175,11 @@ export const TRANSLATIONS = {
     'settings.voiceDefaultLang': 'Default Speech Recognition Language',
     'settings.voiceAvailable': 'Web Speech API is available and active in your browser.',
     'settings.voiceUnavailable': 'Web Speech API is not supported in this browser. Please use Chrome, Edge, or Safari.',
+    'settings.ttsPreviewTitle': 'Voice Playback Preview',
+    'settings.ttsPreviewBtn': 'Preview Voice',
+    'settings.ttsStopPreviewBtn': 'Stop Preview',
+    'settings.ttsMatchedVoice': 'Selected voice: {name} ({locale})',
+    'settings.ttsVoiceUnavailable': 'No suitable {lang} voice is installed on this browser/device. Install {lang} voice data in system text-to-speech settings.',
     'settings.privacySection': 'Privacy, Security & Storage',
     'settings.privacyDesc': 'Simulated booking operates locally without financial payment gateways. Active connections use HTTPS/TLS.',
     'settings.activeBackend': 'Active Backend Service',
@@ -378,6 +384,7 @@ export const TRANSLATIONS = {
     'chat.micError': 'वॉइस पहचान सूचना: {err}। कृपया पुनः प्रयास करें।',
     'chat.micInitError': 'माइक्रोफ़ोन शुरू नहीं हो सका। कृपया सिस्टम ऑडियो अनुमति जांचें।',
     'chat.ttsUnsupported': 'इस ब्राउज़र में टेक्स्ट-टू-स्पीच समर्थित नहीं है।',
+    'chat.ttsNoVoice': 'इस ब्राउज़र या डिवाइस में {lang} की उपयुक्त आवाज़ उपलब्ध नहीं है। कृपया सिस्टम टेक्स्ट-टू-स्पीच सेटिंग्स में {lang} वॉइस डेटा इंस्टॉल करें।',
     'chat.saveItinerary': 'योजना सहेजें',
     'chat.viewFullItinerary': 'पूरी योजना देखें',
     'chat.editItinerary': 'स्मार्ट संपादन व साझा',
@@ -420,6 +427,11 @@ export const TRANSLATIONS = {
     'settings.voiceDefaultLang': 'डिफ़ॉल्ट स्पीच पहचान भाषा',
     'settings.voiceAvailable': 'आपके ब्राउज़र में Web Speech API सक्रिय और उपलब्ध है।',
     'settings.voiceUnavailable': 'इस ब्राउज़र में Web Speech API समर्थित नहीं है। कृपया Chrome, Edge या Safari उपयोग करें।',
+    'settings.ttsPreviewTitle': 'आवाज़ प्लेबैक प्रीव्यू',
+    'settings.ttsPreviewBtn': 'आवाज़ सुनें',
+    'settings.ttsStopPreviewBtn': 'रोकें',
+    'settings.ttsMatchedVoice': 'चयनित आवाज़: {name} ({locale})',
+    'settings.ttsVoiceUnavailable': 'इस ब्राउज़र/डिवाइस पर {lang} के लिए उपयुक्त आवाज़ उपलब्ध नहीं है। सिस्टम टेक्स्ट-टू-स्पीच सेटिंग्स में {lang} वॉइस डेटा इंस्टॉल करें।',
     'settings.privacySection': 'गोपनीयता, सुरक्षा व संग्रहण',
     'settings.privacyDesc': 'सिम्युलेटेड बुकिंग बिना भुगतान गेटवे के चलती है। सक्रिय कनेक्शन HTTPS/TLS का उपयोग करते हैं।',
     'settings.activeBackend': 'सक्रिय बैकएंड सेवा',
@@ -624,6 +636,7 @@ export const TRANSLATIONS = {
     'chat.micError': 'وائس پیغام: {err}۔ براہ کرم دوبارہ کوشش کریں۔',
     'chat.micInitError': 'مائیکروفون تک رسائی نہ ہو سکی۔ براہ کرم سسٹم اجازت چیک کریں۔',
     'chat.ttsUnsupported': 'اس براؤزر میں ٹیکسٹ ٹو اسپیچ دستیاب نہیں ہے۔',
+    'chat.ttsNoVoice': 'اس براؤزر یا ڈیوائس پر {lang} کے لیے موزوں آواز موجود نہیں ہے۔ براہ کرم سسٹم ٹیکسٹ ٹو اسپیچ ترتیبات میں {lang} وائس ڈیٹا انسٹال کریں۔',
     'chat.saveItinerary': 'پروگرام محفوظ کریں',
     'chat.viewFullItinerary': 'مکمل پروگرام دیکھیں',
     'chat.editItinerary': 'سمارٹ ترمیم اور شیئر',
@@ -666,6 +679,11 @@ export const TRANSLATIONS = {
     'settings.voiceDefaultLang': 'ڈیفالٹ اسپیچ زبان',
     'settings.voiceAvailable': 'آپ کے براؤزر میں Web Speech API فعال اور دستیاب ہے۔',
     'settings.voiceUnavailable': 'اس براؤزر میں Web Speech API دستیاب نہیں۔ Chrome، Edge یا Safari استعمال کریں۔',
+    'settings.ttsPreviewTitle': 'آواز پلے بیک پیش نظارہ',
+    'settings.ttsPreviewBtn': 'آواز سنیں',
+    'settings.ttsStopPreviewBtn': 'روکیں',
+    'settings.ttsMatchedVoice': 'منتخب آواز: {name} ({locale})',
+    'settings.ttsVoiceUnavailable': 'اس براؤزر/ڈیوائس پر {lang} کے لیے موزوں آواز دستیاب نہیں۔ سسٹم ٹیکسٹ ٹو اسپیچ ترتیبات میں {lang} وائس ڈیٹا انسٹال کریں۔',
     'settings.privacySection': 'پرائیویسی، سیکیورٹی اور اسٹوریج',
     'settings.privacyDesc': 'سمیولیٹڈ بکنگ بغیر کسی مالیاتی گیٹ وے کے مقامی طور پر کام کرتی ہے۔',
     'settings.activeBackend': 'فعال بیک اینڈ سروس',
@@ -870,6 +888,7 @@ export const TRANSLATIONS = {
     'chat.micError': 'ਵੌਇਸ ਸੂਚਨਾ: {err}। ਕਿਰਪਾ ਕਰਕੇ ਦੁਬਾਰਾ ਕੋਸ਼ਿਸ਼ ਕਰੋ।',
     'chat.micInitError': 'ਮਾਈਕ੍ਰੋਫ਼ੋਨ ਸ਼ੁਰੂ ਨਹੀਂ ਹੋ ਸਕਿਆ। ਸਿਸਟਮ ਇਜਾਜ਼ਤ ਜਾਂਚੋ।',
     'chat.ttsUnsupported': 'ਇਸ ਬ੍ਰਾਊਜ਼ਰ ਵਿੱਚ ਟੈਕਸਟ-ਟੂ-ਸਪੀਚ ਉਪਲਬਧ ਨਹੀਂ ਹੈ।',
+    'chat.ttsNoVoice': 'ਇਸ ਬ੍ਰਾਊਜ਼ਰ ਜਾਂ ਡਿਵਾਈਸ ਤੇ {lang} ਲਈ ਢੁਕਵੀਂ ਆਵਾਜ਼ ਉਪਲਬਧ ਨਹੀਂ ਹੈ। ਕਿਰਪਾ ਕਰਕੇ ਸਿਸਟਮ ਟੈਕਸਟ-ਟੂ-ਸਪੀਚ ਸੈਟਿੰਗਾਂ ਵਿੱਚ {lang} ਵੌਇਸ ਡਾਟਾ ਇੰਸਟਾਲ ਕਰੋ।',
     'chat.saveItinerary': 'ਪ੍ਰੋਗਰਾਮ ਸੰਭਾਲੋ',
     'chat.viewFullItinerary': 'ਪੂਰਾ ਪ੍ਰੋਗਰਾਮ ਵੇਖੋ',
     'chat.editItinerary': 'ਸਮਾਰਟ ਸੋਧ ਅਤੇ ਸਾਂਝਾ',
@@ -912,6 +931,11 @@ export const TRANSLATIONS = {
     'settings.voiceDefaultLang': 'ਮੂਲ ਸਪੀਚ ਪਛਾਣ ਭਾਸ਼ਾ',
     'settings.voiceAvailable': 'ਤੁਹਾਡੇ ਬ੍ਰਾਊਜ਼ਰ ਵਿੱਚ Web Speech API ਕਿਰਿਆਸ਼ੀਲ ਹੈ।',
     'settings.voiceUnavailable': 'ਇਸ ਬ੍ਰਾਊਜ਼ਰ ਵਿੱਚ Web Speech API ਉਪਲਬਧ ਨਹੀਂ ਹੈ। Chrome, Edge ਜਾਂ Safari ਵਰਤੋ।',
+    'settings.ttsPreviewTitle': 'ਆਵਾਜ਼ ਪਲੇਬੈਕ ਪ੍ਰੀਵਿਊ',
+    'settings.ttsPreviewBtn': 'ਆਵਾਜ਼ ਸੁਣੋ',
+    'settings.ttsStopPreviewBtn': 'ਰੋਕੋ',
+    'settings.ttsMatchedVoice': 'ਚੁਣੀ ਗਈ ਆਵਾਜ਼: {name} ({locale})',
+    'settings.ttsVoiceUnavailable': 'ਇਸ ਬ੍ਰਾਊਜ਼ਰ/ਡਿਵਾਈਸ ਤੇ {lang} ਲਈ ਢੁਕਵੀਂ ਆਵਾਜ਼ ਉਪਲਬਧ ਨਹੀਂ ਹੈ। ਸਿਸਟਮ ਟੈਕਸਟ-ਟੂ-ਸਪੀਚ ਸੈਟਿੰਗਾਂ ਵਿੱਚ {lang} ਵੌਇਸ ਡਾਟਾ ਇੰਸਟਾਲ ਕਰੋ।',
     'settings.privacySection': 'ਗੋਪਨੀਯਤਾ, ਸੁਰੱਖਿਆ ਅਤੇ ਸਟੋਰੇਜ',
     'settings.privacyDesc': 'ਸਿਮੂਲੇਟਿਡ ਬੁਕਿੰਗ ਬਿਨਾਂ ਵਿੱਤੀ ਗੇਟਵੇ ਦੇ ਲੋਕਲ ਤੌਰ ਤੇ ਕੰਮ ਕਰਦੀ ਹੈ।',
     'settings.activeBackend': 'ਕਿਰਿਆਸ਼ੀਲ ਬੈਕਐਂਡ ਸੇਵਾ',
@@ -1048,9 +1072,15 @@ export function detectTextTtsLocale(text, explicitHint) {
     return normalizeUiLangCode(explicitHint);
   }
   const s = String(text || '');
-  if (/[\u0900-\u097F]/.test(s)) return 'hi-IN';
-  if (/[\u0600-\u06FF\u0750-\u077F\uFB50-\uFDFF\uFE70-\uFEFF]/.test(s)) return 'ur-IN';
-  if (/[\u0A00-\u0A7F]/.test(s)) return 'pa-IN';
+  const hi = (s.match(/[\u0900-\u0963\u0966-\u097F]/g) || []).length;
+  const ur = (s.match(/[\u0600-\u06FF\u0750-\u077F\uFB50-\uFDFF\uFE70-\uFEFF]/g) || []).length;
+  const pa = (s.match(/[\u0A00-\u0A7F]/g) || []).length;
+  const top = Math.max(hi, ur, pa);
+  if (top > 0) {
+    if (pa >= hi && pa >= ur) return 'pa-IN';
+    if (ur >= hi && ur >= pa) return 'ur-IN';
+    return 'hi-IN';
+  }
   return 'en-IN';
 }
 

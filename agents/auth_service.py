@@ -693,6 +693,27 @@ def init_auth_db(db_path: Optional[str] = None) -> None:
 # 4. Authentication Service Implementation
 # -----------------------------------------------------------------------------
 
+_LANG_META_KEYS = ("detected_language", "response_language", "tts_locale")
+
+
+def _preserve_lang_metadata(msg: Dict[str, Any], base_meta: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """Preserves detected_language, response_language, and tts_locale without overwriting non-empty keys."""
+    raw_meta = msg.get("metadata")
+    if isinstance(raw_meta, dict):
+        meta = dict(raw_meta)
+    elif base_meta is not None:
+        meta = dict(base_meta)
+    else:
+        meta = {}
+    for key in _LANG_META_KEYS:
+        if meta.get(key):
+            continue
+        val = msg.get(key)
+        if val is not None and val != "":
+            meta[key] = val
+    return meta
+
+
 def derive_conversation_title(messages: List[Dict[str, Any]], fallback: str = "Yatra Consultation Chat") -> str:
     """Derives a concise, meaningful title from the first user prompt or intent."""
     if not messages:
@@ -1328,12 +1349,15 @@ class AuthService:
                             session_id=conv_id,
                             role=m.get("role", "user"),
                             content=m.get("content", ""),
-                            metadata=m.get("metadata") or {
-                                "recommendation": m.get("recommendation"),
-                                "plan": m.get("plan"),
-                                "request": m.get("request"),
-                                "itinerary": m.get("itinerary"),
-                            },
+                            metadata=_preserve_lang_metadata(
+                                m,
+                                {
+                                    "recommendation": m.get("recommendation"),
+                                    "plan": m.get("plan"),
+                                    "request": m.get("request"),
+                                    "itinerary": m.get("itinerary"),
+                                },
+                            ),
                         )
             except Exception as exc:
                 logger.debug("Silently ignored session_store sync in save_conversation: %s", exc)
@@ -1390,12 +1414,15 @@ class AuthService:
                         session_id=conv_id,
                         role=m.get("role", "user"),
                         content=m.get("content", ""),
-                        metadata=m.get("metadata") or {
-                            "recommendation": m.get("recommendation"),
-                            "plan": m.get("plan"),
-                            "request": m.get("request"),
-                            "itinerary": m.get("itinerary"),
-                        },
+                        metadata=_preserve_lang_metadata(
+                            m,
+                            {
+                                "recommendation": m.get("recommendation"),
+                                "plan": m.get("plan"),
+                                "request": m.get("request"),
+                                "itinerary": m.get("itinerary"),
+                            },
+                        ),
                     )
         except Exception as exc:
             logger.debug("Silently ignored session_store sync in save_conversation: %s", exc)
@@ -1526,16 +1553,25 @@ class AuthService:
         if not latest_msgs:
             return False
 
-        cleaned = [
-            {
+        cleaned = []
+        for m in latest_msgs:
+            meta = (
+                _preserve_lang_metadata(m)
+                if (m.get("metadata") is not None or any(m.get(k) for k in _LANG_META_KEYS))
+                else m.get("metadata")
+            )
+            entry = {
                 "id": m.get("id"),
                 "role": m.get("role"),
                 "content": m.get("content"),
                 "created_at": m.get("created_at"),
-                "metadata": m.get("metadata"),
+                "metadata": meta,
             }
-            for m in latest_msgs
-        ]
+            if isinstance(meta, dict):
+                for key in _LANG_META_KEYS:
+                    if meta.get(key):
+                        entry[key] = meta[key]
+            cleaned.append(entry)
 
         trip_req = None
         itin = None

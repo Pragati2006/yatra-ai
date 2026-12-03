@@ -1,10 +1,11 @@
-import React, { useState, useEffect, lazy, Suspense } from 'react';
+import React, { useState, useEffect, useRef, lazy, Suspense } from 'react';
 import { AlertTriangle, Info, CheckCircle2 } from 'lucide-react';
 import ChatHeader from './components/chat/ChatHeader';
 import HistoryDrawer from './components/chat/HistoryDrawer';
 import AIChat from './components/AIChat';
 import LandingScreen from './components/LandingScreen';
 import { useLanguage } from './i18n/LanguageContext';
+import { stopWebSpeech, syncWebTtsOnTabChange } from './utils/tts';
 
 // Route-level and screen-level code-splitting for high-performance initial loading
 const YatraBooking = lazy(() => import('./pages/YatraBooking'));
@@ -227,7 +228,17 @@ export default function App() {
     setActiveTab('assistant');
   };
 
+  const prevTabRef = useRef(activeTab);
+
+  useEffect(() => {
+    if (!hasStartedJourney || prevTabRef.current !== activeTab) {
+      syncWebTtsOnTabChange(prevTabRef.current, activeTab, hasStartedJourney);
+    }
+    prevTabRef.current = activeTab;
+  }, [activeTab, hasStartedJourney]);
+
   const handleOpenConversation = (convData) => {
+    stopWebSpeech();
     setActiveConversation(convData);
     if (convData?.conversation_id) {
       setActiveChatSessionId(convData.conversation_id);
@@ -238,6 +249,7 @@ export default function App() {
   };
 
   const handleStartFreshChat = () => {
+    stopWebSpeech();
     setActiveConversation(null);
     setAssistantInitialQuery(null);
     setActiveTab('assistant');

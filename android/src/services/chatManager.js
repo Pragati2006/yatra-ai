@@ -188,6 +188,21 @@ class ChatManager {
           request: compactRequest,
           destination_images: destImages,
           matched_destination: matchedDest,
+          detected_language:
+            m.detected_language ||
+            m.metadata?.detected_language ||
+            m.meta?.detected_language ||
+            null,
+          response_language:
+            m.response_language ||
+            m.metadata?.response_language ||
+            m.meta?.response_language ||
+            null,
+          tts_locale:
+            m.tts_locale ||
+            m.metadata?.tts_locale ||
+            m.meta?.tts_locale ||
+            null,
           bookingHandoff: m.bookingHandoff || null,
           timestamp:
             m.timestamp ||

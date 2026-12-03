@@ -78,7 +78,14 @@ test('Phase 8.8.65 Web UI — LanguageContext, Settings, Composer, TTS & RTL wir
   assert.ok(aiChatCode.includes('chatLanguagePref'), 'AIChat sends chatLanguagePref independently of UI appLanguage');
 
   // Web SpeechRecognition + multilingual TTS
+  const ttsCode = fs.readFileSync(path.join(SRC_DIR, 'utils', 'tts.js'), 'utf8');
   assert.ok(composerCode.includes('micStateRef'), 'MessageComposer uses ref to avoid stale micState closure onend');
-  assert.ok(msgItemCode.includes('utter.lang = ttsLocale') && msgItemCode.includes('detectTextTtsLocale'), 'MessageItem configures speechSynthesis utter.lang dynamically across en/hi/ur/pa');
+  assert.ok(
+    msgItemCode.includes('speakWebText') &&
+      ttsCode.includes('utter.lang = seg.locale') &&
+      ttsCode.includes('utter.voice = seg.voice') &&
+      ttsCode.includes('detectTextTtsLocale'),
+    'MessageItem delegates to multilingual Web TTS utility configuring utter.lang and utter.voice across en/hi/ur/pa'
+  );
   assert.ok(AI_CHAT_LANGUAGES.some((x) => x.code === 'auto'), 'AI chat defaults to auto-detect');
 });

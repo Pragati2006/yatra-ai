@@ -632,6 +632,86 @@ def get_messages(
     return messages
 
 
+def merge_latest_assistant_metadata(
+    session_id: str,
+    extra_metadata: Dict[str, Any],
+    db_path: Optional[str] = None,
+) -> bool:
+    """
+    Merges non-empty metadata fields onto the latest assistant message of a session
+    without overwriting any existing non-empty keys.
+    """
+    if not session_id or not isinstance(session_id, str) or not session_id.strip():
+        return False
+    if not isinstance(extra_metadata, dict) or not extra_metadata:
+        return False
+
+    clean_extra = {k: v for k, v in extra_metadata.items() if v is not None and v != ""}
+    if not clean_extra:
+        return False
+
+    sid = session_id.strip()
+
+    from agents.mongo_store import is_mongodb_mode
+    if is_mongodb_mode():
+        from agents import mongo_store
+        coll = mongo_store._get_coll("chat_messages")
+        latest = coll.find_one({"session_id": sid, "role": "assistant"}, sort=[("created_at", -1)])
+        if not latest:
+            return False
+        existing_meta = dict(latest.get("metadata") or {})
+        updated = False
+        for k, v in clean_extra.items():
+            if not existing_meta.get(k):
+                existing_meta[k] = v
+                updated = True
+        if not updated:
+            return True
+        coll.update_one({"_id": latest["_id"]}, {"$set": {"metadata": existing_meta}})
+        return True
+
+    actual_db_path = db_path or DEFAULT_DB_PATH
+    init_db(actual_db_path)
+
+    lock = get_session_lock(sid)
+    with lock:
+        with _get_db_connection(actual_db_path) as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                """
+                SELECT id, metadata_json
+                FROM messages
+                WHERE session_id = ? AND role = 'assistant'
+                ORDER BY id DESC
+                LIMIT 1
+                """,
+                (sid,),
+            )
+            row = cursor.fetchone()
+            if not row:
+                return False
+            msg_id, raw_meta = row
+            try:
+                existing_meta = json.loads(raw_meta) if raw_meta else {}
+                if not isinstance(existing_meta, dict):
+                    existing_meta = {}
+            except (json.JSONDecodeError, TypeError):
+                existing_meta = {}
+            updated = False
+            for k, v in clean_extra.items():
+                if not existing_meta.get(k):
+                    existing_meta[k] = v
+                    updated = True
+            if not updated:
+                return True
+            cursor.execute(
+                "UPDATE messages SET metadata_json = ? WHERE id = ?",
+                (json.dumps(existing_meta, ensure_ascii=False), msg_id),
+            )
+            conn.commit()
+            return True
+
+
 def clear_messages(
     session_id: str,
     db_path: Optional[str] = None,

@@ -192,11 +192,15 @@ test('Phase 8.8.47 — Component Defensiveness: ChatScreen, ChatBubble and Markd
   assert.ok(mdViewCode.includes('try {'), 'MarkdownView must have try-catch error boundary');
   assert.ok(mdViewCode.includes('React.memo'), 'MarkdownView must be wrapped in React.memo');
 
-  // Verify ChatBubble has React.memo and speech length protection
+  // Verify ChatBubble has React.memo and safe bounded speech chunking via utils/tts.js
   const bubblePath = path.join(SRC_DIR, 'components', 'ChatBubble.jsx');
   const bubbleCode = fs.readFileSync(bubblePath, 'utf8');
+  const ttsUtilCode = fs.readFileSync(path.join(SRC_DIR, 'utils', 'tts.js'), 'utf8');
   assert.ok(bubbleCode.includes('React.memo'), 'ChatBubble must be wrapped in React.memo');
-  assert.ok(bubbleCode.includes('cleanText.length > 800'), 'ChatBubble must cap long text before speech synthesis');
+  assert.ok(
+    bubbleCode.includes('speakAndroidText') && ttsUtilCode.includes('splitSpeechSegments') && ttsUtilCode.includes('maxChunkChars = 360'),
+    'ChatBubble delegates to tts.js which splits long responses into safe bounded chunks before Speech.speak'
+  );
 
   // Verify ItineraryPreviewCard has React.memo and defensive checks
   const cardPath = path.join(SRC_DIR, 'components', 'ItineraryPreviewCard.jsx');

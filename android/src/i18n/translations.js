@@ -124,6 +124,8 @@ export const TRANSLATIONS = {
     'chat.androidVoiceKeyboardBtn': 'Open Keyboard & Speak',
     'chat.ttsErrorTitle': 'Voice Playback Notice',
     'chat.ttsErrorBody': 'Unable to start speech synthesis on this device.',
+    'chat.ttsNoVoiceTitle': 'Language Voice Unavailable',
+    'chat.ttsNoVoiceBody': 'No suitable {lang} voice is installed on this device. Open Android Settings → Languages & input → Text-to-speech output → Preferred engine settings → Install voice data, then download {lang}.',
 
     // Auth
     'auth.title': 'Devotee Sign In',
@@ -152,6 +154,11 @@ export const TRANSLATIONS = {
     'settings.voiceSection': 'VOICE & SPEECH PREFERENCES',
     'settings.voiceDefaultLang': 'Voice Input & TTS Language',
     'settings.voiceDescAndroid': 'Sets speech playback locale (expo-speech) and Android keyboard Voice Typing guidance across en-IN, hi-IN, ur-IN, pa-IN.',
+    'settings.ttsPreviewTitle': 'Voice Playback Preview',
+    'settings.ttsPreviewBtn': 'Preview Voice',
+    'settings.ttsStopPreviewBtn': 'Stop Preview',
+    'settings.ttsMatchedVoice': 'Installed voice: {name} ({locale})',
+    'settings.ttsVoiceUnavailable': 'No suitable {lang} voice is installed. Open Android Settings → Text-to-speech output → Preferred engine settings → Install voice data to add {lang}.',
     'settings.privacySection': 'PRIVACY & DATA CONTROLS',
     'settings.clearCache': 'Clear Local Consultation Cache',
     'settings.clearCacheConfirmTitle': 'Clear Cache?',
@@ -299,6 +306,8 @@ export const TRANSLATIONS = {
     'chat.androidVoiceKeyboardBtn': 'कीबोर्ड खोलें व बोलें',
     'chat.ttsErrorTitle': 'वॉइस प्लेबैक सूचना',
     'chat.ttsErrorBody': 'इस डिवाइस पर स्पीच प्लेबैक प्रारंभ नहीं हो सका।',
+    'chat.ttsNoVoiceTitle': 'भाषा वॉइस उपलब्ध नहीं है',
+    'chat.ttsNoVoiceBody': 'इस डिवाइस पर {lang} के लिए उपयुक्त आवाज़ इंस्टॉल नहीं है। कृपया Android सेटिंग्स → भाषा व इनपुट → टेक्स्ट-टू-स्पीच आउटपुट → इंजन सेटिंग्स → वॉइस डेटा इंस्टॉल करें में जाकर {lang} डाउनलोड करें।',
 
     'auth.title': 'श्रद्धालु साइन इन',
     'auth.subtitle': 'यात्रा योजनाएं, समूह सहयोग, चैट व पास सिंक करने के लिए ईमेल OTP से साइन इन करें।',
@@ -325,6 +334,11 @@ export const TRANSLATIONS = {
     'settings.voiceSection': 'आवाज़ और स्पीच प्राथमिकताएं',
     'settings.voiceDefaultLang': 'वॉइस इनपुट व TTS भाषा',
     'settings.voiceDescAndroid': 'en-IN, hi-IN, ur-IN, pa-IN में स्पीच प्लेबैक (expo-speech) व Android कीबोर्ड वॉइस टाइपिंग सेट करता है।',
+    'settings.ttsPreviewTitle': 'आवाज़ प्लेबैक प्रीव्यू',
+    'settings.ttsPreviewBtn': 'आवाज़ सुनें',
+    'settings.ttsStopPreviewBtn': 'रोकें',
+    'settings.ttsMatchedVoice': 'इंस्टॉल की गई आवाज़: {name} ({locale})',
+    'settings.ttsVoiceUnavailable': '{lang} की उपयुक्त आवाज़ इंस्टॉल नहीं है। Android सेटिंग्स → टेक्स्ट-टू-स्पीच आउटपुट → इंजन सेटिंग्स → वॉइस डेटा इंस्टॉल करें से {lang} जोड़ें।',
     'settings.privacySection': 'गोपनीयता व डेटा नियंत्रण',
     'settings.clearCache': 'स्थानीय चैट कैश साफ़ करें',
     'settings.clearCacheConfirmTitle': 'कैश साफ़ करें?',
@@ -471,6 +485,8 @@ export const TRANSLATIONS = {
     'chat.androidVoiceKeyboardBtn': 'کی بورڈ کھولیں اور بولیں',
     'chat.ttsErrorTitle': 'آواز پلے بیک اطلاع',
     'chat.ttsErrorBody': 'اس ڈیوائس پر آواز چلانا شروع نہیں ہو سکا۔',
+    'chat.ttsNoVoiceTitle': 'زبان کی آواز دستیاب نہیں',
+    'chat.ttsNoVoiceBody': 'اس ڈیوائس پر {lang} کے لیے موزوں آواز انسٹال نہیں ہے۔ براہ کرم Android Settings → Languages & input → Text-to-speech output → Engine settings → Install voice data کھول کر {lang} ڈاؤن لوڈ کریں۔',
 
     'auth.title': 'یاتری سائن ان',
     'auth.subtitle': 'پروگرام، گروپ شیئرنگ، گفتگو اور پاس سنک کرنے کے لیے ای میل OTP سے سائن ان کریں۔',
@@ -497,6 +513,11 @@ export const TRANSLATIONS = {
     'settings.voiceSection': 'آواز اور اسپیچ ترجیحات',
     'settings.voiceDefaultLang': 'وائس ان پٹ اور TTS زبان',
     'settings.voiceDescAndroid': 'en-IN، hi-IN، ur-IN، pa-IN میں اسپیچ پلے بیک (expo-speech) اور کی بورڈ وائس ٹائپنگ سیٹ کرتا ہے۔',
+    'settings.ttsPreviewTitle': 'آواز پلے بیک پیش نظارہ',
+    'settings.ttsPreviewBtn': 'آواز سنیں',
+    'settings.ttsStopPreviewBtn': 'روکیں',
+    'settings.ttsMatchedVoice': 'موجود آواز: {name} ({locale})',
+    'settings.ttsVoiceUnavailable': '{lang} کے لیے موزوں آواز انسٹال نہیں ہے۔ Android Settings → Text-to-speech output → Engine settings → Install voice data سے {lang} شامل کریں۔',
     'settings.privacySection': 'پرائیویسی اور ڈیٹا کنٹرول',
     'settings.clearCache': 'مقامی کیش صاف کریں',
     'settings.clearCacheConfirmTitle': 'کیش صاف کریں؟',
@@ -643,6 +664,8 @@ export const TRANSLATIONS = {
     'chat.androidVoiceKeyboardBtn': 'ਕੀਬੋਰਡ ਖੋਲ੍ਹੋ ਤੇ ਬੋਲੋ',
     'chat.ttsErrorTitle': 'ਆਵਾਜ਼ ਸੂਚਨਾ',
     'chat.ttsErrorBody': 'ਇਸ ਡਿਵਾਈਸ ਤੇ ਸਪੀਚ ਪਲੇਬੈਕ ਸ਼ੁਰੂ ਨਹੀਂ ਹੋ ਸਕਿਆ।',
+    'chat.ttsNoVoiceTitle': 'ਭਾਸ਼ਾ ਵੌਇਸ ਉਪਲਬਧ ਨਹੀਂ',
+    'chat.ttsNoVoiceBody': 'ਇਸ ਡਿਵਾਈਸ ਤੇ {lang} ਲਈ ਢੁਕਵੀਂ ਆਵਾਜ਼ ਇੰਸਟਾਲ ਨਹੀਂ ਹੈ। ਕਿਰਪਾ ਕਰਕੇ Android Settings → Languages & input → Text-to-speech output → Engine settings → Install voice data ਵਿੱਚ ਜਾ ਕੇ {lang} ਡਾਊਨਲੋਡ ਕਰੋ।',
 
     'auth.title': 'ਸ਼ਰਧਾਲੂ ਸਾਈਨ ਇਨ',
     'auth.subtitle': 'ਪ੍ਰੋਗਰਾਮ, ਗਰੁੱਪ ਸਹਿਯੋਗ, ਗੱਲਬਾਤ ਅਤੇ ਪਾਸ ਸਿੰਕ ਕਰਨ ਲਈ ਈਮੇਲ OTP ਨਾਲ ਸਾਈਨ ਇਨ ਕਰੋ।',
@@ -669,6 +692,11 @@ export const TRANSLATIONS = {
     'settings.voiceSection': 'ਆਵਾਜ਼ ਅਤੇ ਸਪੀਚ ਤਰਜੀਹਾਂ',
     'settings.voiceDefaultLang': 'ਵੌਇਸ ਇਨਪੁਟ ਅਤੇ TTS ਭਾਸ਼ਾ',
     'settings.voiceDescAndroid': 'en-IN, hi-IN, ur-IN, pa-IN ਵਿੱਚ ਸਪੀਚ ਪਲੇਬੈਕ (expo-speech) ਅਤੇ ਕੀਬੋਰਡ ਵੌਇਸ ਟਾਈਪਿੰਗ ਸੈੱਟ ਕਰਦਾ ਹੈ।',
+    'settings.ttsPreviewTitle': 'ਆਵਾਜ਼ ਪਲੇਬੈਕ ਪ੍ਰੀਵਿਊ',
+    'settings.ttsPreviewBtn': 'ਆਵਾਜ਼ ਸੁਣੋ',
+    'settings.ttsStopPreviewBtn': 'ਰੋਕੋ',
+    'settings.ttsMatchedVoice': 'ਇੰਸਟਾਲ ਆਵਾਜ਼: {name} ({locale})',
+    'settings.ttsVoiceUnavailable': '{lang} ਲਈ ਢੁਕਵੀਂ ਆਵਾਜ਼ ਇੰਸਟਾਲ ਨਹੀਂ ਹੈ। Android Settings → Text-to-speech output → Engine settings → Install voice data ਰਾਹੀਂ {lang} ਜੋੜੋ।',
     'settings.privacySection': 'ਗੋਪਨੀਯਤਾ ਅਤੇ ਡਾਟਾ ਕੰਟਰੋਲ',
     'settings.clearCache': 'ਲੋਕਲ ਚੈਟ ਕੈਸ਼ ਸਾਫ਼ ਕਰੋ',
     'settings.clearCacheConfirmTitle': 'ਕੈਸ਼ ਸਾਫ਼ ਕਰੀਏ?',
@@ -760,9 +788,15 @@ export function detectTextTtsLocale(text, explicitHint) {
     return normalizeUiLangCode(explicitHint);
   }
   const s = String(text || '');
-  if (/[\u0900-\u097F]/.test(s)) return 'hi-IN';
-  if (/[\u0600-\u06FF\u0750-\u077F\uFB50-\uFDFF\uFE70-\uFEFF]/.test(s)) return 'ur-IN';
-  if (/[\u0A00-\u0A7F]/.test(s)) return 'pa-IN';
+  const hi = (s.match(/[\u0900-\u0963\u0966-\u097F]/g) || []).length;
+  const ur = (s.match(/[\u0600-\u06FF\u0750-\u077F\uFB50-\uFDFF\uFE70-\uFEFF]/g) || []).length;
+  const pa = (s.match(/[\u0A00-\u0A7F]/g) || []).length;
+  const top = Math.max(hi, ur, pa);
+  if (top > 0) {
+    if (pa >= hi && pa >= ur) return 'pa-IN';
+    if (ur >= hi && ur >= pa) return 'ur-IN';
+    return 'hi-IN';
+  }
   return 'en-IN';
 }
 

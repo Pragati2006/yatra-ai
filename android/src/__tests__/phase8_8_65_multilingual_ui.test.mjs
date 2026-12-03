@@ -70,7 +70,14 @@ test('Phase 8.8.65 Android UI — Provider, Settings, Composer, TTS, API & RTL i
   assert.ok(apiCode.includes('conversation_language') && apiCode.includes('tts_locale'), 'Android api.js forwards conversation_language and extracts tts_locale');
   assert.ok(chatMgrCode.includes('sendChatMessage(cleanText, currentSession, conversationLanguage)'), 'chatManager passes conversationLanguage independently');
   assert.ok(chatScreenCode.includes('chatManager.sendMessage(text, chatLanguagePref)'), 'ChatScreen uses independent chatLanguagePref');
-  assert.ok(bubbleCode.includes('language: ttsLocale') && bubbleCode.includes('detectTextTtsLocale'), 'ChatBubble uses dynamic multilingual expo-speech language instead of hardcoded en-IN');
+  const ttsCode = fs.readFileSync(path.join(SRC_DIR, 'utils', 'tts.js'), 'utf8');
+  assert.ok(
+    bubbleCode.includes('speakAndroidText') &&
+      ttsCode.includes('language: seg.locale') &&
+      ttsCode.includes('getAvailableVoicesAsync') &&
+      ttsCode.includes('detectTextTtsLocale'),
+    'ChatBubble delegates to multilingual Android TTS utility using getAvailableVoicesAsync and dynamic locale selection'
+  );
   assert.ok(composerCode.includes('chatLanguagePref') && composerCode.includes('voiceLanguage'), 'MessageComposer exposes both Voice Locale and AI Reply Language controls');
   assert.ok(settingsCode.includes('setAppLanguage') && settingsCode.includes('setChatLanguagePref') && settingsCode.includes('setVoiceLanguage'), 'SettingsScreen wires all 3 independent language settings');
   assert.ok(drawerCode.includes('useLanguage') && drawerCode.includes('rowDirection'), 'SidebarDrawer uses useLanguage and RTL rowDirection');
