@@ -96,7 +96,7 @@ export default function ItineraryScreen({ route, navigation }) {
     params.destination ||
     req.destination ||
     'Shri Mata Vaishno Devi Shrine';
-  const duration = parseInt(
+  const parsedDuration = parseInt(
     savedRecord?.duration_days ||
       recData.duration_days ||
       (Array.isArray(recData.days) && recData.days.length) ||
@@ -105,14 +105,16 @@ export default function ItineraryScreen({ route, navigation }) {
       4,
     10
   );
+  const duration = Number.isFinite(parsedDuration) && parsedDuration > 0 ? parsedDuration : 4;
   const nights = Math.max(1, duration - 1);
-  const pax = parseInt(
+  const parsedPax = parseInt(
     savedRecord?.travellers_count || recData.travellers_count || params.pax || req.pax || 2,
     10
   );
+  const pax = Number.isFinite(parsedPax) && parsedPax > 0 ? parsedPax : 2;
   const origin = recData.request?.origin || params.origin || req.origin || 'New Delhi';
   const initialStartDate =
-    savedRecord?.start_date || recData.start_date || params.startDate || req.start_date || '2026-11-25';
+    savedRecord?.start_date || recData.start_date || params.startDate || req.start_date || 'Flexible Dates';
 
   // Editable trip states
   const [startDate, setStartDate] = useState(initialStartDate);
@@ -191,7 +193,8 @@ export default function ItineraryScreen({ route, navigation }) {
   // Day-wise Schedule data
   const activeItinSource = savedRecord?.data || guestDraft || params.itinerary || params.recommendation?.itinerary || params.plan?.itinerary || null;
   const rawItin = activeItinSource;
-  const itinDays = activeItinSource?.days || (Array.isArray(activeItinSource) ? activeItinSource : []);
+  const rawItinDays = activeItinSource?.days || (Array.isArray(activeItinSource) ? activeItinSource : []);
+  const itinDays = Array.isArray(rawItinDays) ? rawItinDays.filter((d) => d && typeof d === 'object') : [];
   const isGuestMode = !savedRecord?.itinerary_id;
   const myRole = savedRecord?.my_role || 'GUEST';
   const canEdit = savedRecord ? savedRecord.can_edit : true;
@@ -208,7 +211,7 @@ export default function ItineraryScreen({ route, navigation }) {
     return {
       title: guestDraft?.title || `${destination} (${duration} Days)`,
       destination,
-      start_date: startDate,
+      start_date: startDate && startDate !== 'Flexible Dates' ? startDate : undefined,
       duration_days: guestDraft?.duration_days || daysPayload.length || duration,
       travellers_count: pax,
       request: req,
@@ -357,6 +360,9 @@ export default function ItineraryScreen({ route, navigation }) {
         const currentObj = buildCurrentDraftPayload();
         try {
           const res = await previewGuestItineraryEdit(currentObj, payload);
+          if (!res?.preview) {
+            throw new Error('Preview response was incomplete.');
+          }
           setPreviewState(res.preview);
           setPendingPayload(payload);
         } catch {
@@ -491,15 +497,18 @@ export default function ItineraryScreen({ route, navigation }) {
   };
 
   // Sightseeing places
-  const feasiblePlaces = params.feasible_places || params.recommendation?.suggested_places || [
+  const rawFeasible = params.feasible_places || params.recommendation?.suggested_places || [
     'Banganga Holy Checkpoint',
     'Charan Paduka Temple',
     'Ardhkuwari Holy Cave',
     'Mata Vaishno Devi Bhawan',
     'Bhairavnath Temple & Ropeway',
   ];
+  const feasiblePlaces = Array.isArray(rawFeasible) ? rawFeasible.filter((p) => p !== null && p !== undefined) : [];
 
-  const infeasiblePlaces = params.infeasible_places || [];
+  const infeasiblePlaces = Array.isArray(params.infeasible_places)
+    ? params.infeasible_places.filter((p) => p !== null && p !== undefined)
+    : [];
 
   // Recalculate itemized budget dynamically based on user selections
   const roomsCount = Math.ceil(pax / 2);
@@ -538,7 +547,7 @@ export default function ItineraryScreen({ route, navigation }) {
           if (navigation.canGoBack()) {
             navigation.goBack();
           } else {
-            navigation.navigate('Assistant');
+            navigation.navigate('MainTabs', { screen: 'Assistant' });
           }
         }}
       />
@@ -740,20 +749,26 @@ export default function ItineraryScreen({ route, navigation }) {
                     </Text>
                   </View>
 
-                  {activities.map((act, actIdx) => {
-                    const actText = typeof act === 'string' ? act : act.activity || act.description || 'Devotional activity';
-                    const timeText = typeof act === 'object' && act.time ? act.time : null;
+                  {activities
+                    .filter((act) => act !== null && act !== undefined)
+                    .map((act, actIdx) => {
+                      const isObj = typeof act === 'object';
+                      const actText =
+                        typeof act === 'string'
+                          ? act
+                          : act.activity || act.description || act.title || act.place || 'Devotional activity';
+                      const timeText = isObj && act.time ? String(act.time).trim() : '';
 
-                    return (
-                      <View key={`act-${actIdx}`} style={styles.activityRow}>
-                        <View style={styles.activityDot} />
-                        <View style={styles.activityBody}>
-                          {timeText && <Text style={styles.activityTime}>{timeText}</Text>}
-                          <Text style={styles.activityDesc}>{actText}</Text>
+                      return (
+                        <View key={`act-${actIdx}`} style={styles.activityRow}>
+                          <View style={styles.activityDot} />
+                          <View style={styles.activityBody}>
+                            {Boolean(timeText) && <Text style={styles.activityTime}>{timeText}</Text>}
+                            <Text style={styles.activityDesc}>{String(actText)}</Text>
+                          </View>
                         </View>
-                      </View>
-                    );
-                  })}
+                      );
+                    })}
                 </View>
               );
             })
@@ -810,7 +825,7 @@ export default function ItineraryScreen({ route, navigation }) {
               <View key={`feas-${idx}`} style={styles.feasibleRow}>
                 <CheckIcon size={15} color={colors.royalPlum} strokeWidth={2.5} />
                 <Text style={styles.feasibleText}>
-                  {typeof place === 'string' ? place : place.name || 'Holy Site'}
+                  {typeof place === 'string' ? place : place?.name || 'Holy Site'}
                 </Text>
               </View>
             ))}
@@ -824,7 +839,7 @@ export default function ItineraryScreen({ route, navigation }) {
               </View>
               {infeasiblePlaces.map((item, idx) => (
                 <Text key={`inf-${idx}`} style={styles.infeasibleItem}>
-                  • {typeof item === 'string' ? item : item.name}: excluded to maintain reasonable darshan pace.
+                  • {typeof item === 'string' ? item : item?.name || 'Site'}: excluded to maintain reasonable darshan pace.
                 </Text>
               ))}
             </View>
@@ -1008,7 +1023,7 @@ export default function ItineraryScreen({ route, navigation }) {
               {(previewState?.diff_summary || []).map((line, i) => (
                 <Text key={`diff-${i}`} style={styles.diffBullet}>• {line}</Text>
               ))}
-              {previewState?.impact_warning && (
+              {Boolean(previewState?.impact_warning) && (
                 <View style={styles.impactWarnBox}>
                   <Text style={styles.impactWarnText}>{previewState.impact_warning}</Text>
                   <TouchableOpacity
@@ -1020,15 +1035,18 @@ export default function ItineraryScreen({ route, navigation }) {
                 </View>
               )}
               {(previewState?.after?.days || [])
+                .filter((d) => d && typeof d === 'object')
                 .filter((d) => !(previewState?.affected_days || []).length || previewState.affected_days.includes(d.day_number))
-                .map((d) => (
-                  <View key={`after-${d.day_number}`} style={styles.afterPreviewBox}>
-                    <Text style={{ fontWeight: '800', color: colors.royalPlum }}>Updated Day {d.day_number}: {d.title}</Text>
-                    {(d.activities || []).map((a, idx) => (
-                      <Text key={`a-${idx}`} style={{ fontSize: 12, marginTop: 2 }}>
-                        • {typeof a === 'string' ? a : `${a.time ? a.time + ' · ' : ''}${a.activity}`}
-                      </Text>
-                    ))}
+                .map((d, dIdx) => (
+                  <View key={`after-${d.day_number || dIdx}`} style={styles.afterPreviewBox}>
+                    <Text style={{ fontWeight: '800', color: colors.royalPlum }}>Updated Day {d.day_number || dIdx + 1}: {d.title}</Text>
+                    {(Array.isArray(d.activities) ? d.activities : [])
+                      .filter((a) => a !== null && a !== undefined)
+                      .map((a, idx) => (
+                        <Text key={`a-${idx}`} style={{ fontSize: 12, marginTop: 2 }}>
+                          • {typeof a === 'string' ? a : `${a.time ? a.time + ' · ' : ''}${a.activity || a.description || ''}`}
+                        </Text>
+                      ))}
                   </View>
                 ))}
             </ScrollView>

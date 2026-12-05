@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
   View,
   Text,
@@ -40,6 +40,14 @@ import {
   getGuestItinerarySession,
   setGuestItinerarySession,
 } from '../services/api';
+import {
+  validateGuestItineraryForm,
+  buildGuestItineraryRequest,
+  validateCreateItineraryModal,
+  normalizeGeneratedItineraryResponse,
+  formatItineraryGenerationError,
+  sanitizeWholeNumberInput,
+} from '../utils/itineraryForm';
 import { useLanguage } from '../i18n/LanguageContext';
 
 function RoleChip({ role }) {
@@ -71,6 +79,8 @@ export default function ItinerariesScreen({ navigation }) {
   const [newDays, setNewDays] = useState('4');
   const [newPax, setNewPax] = useState('2');
   const [newStartDate, setNewStartDate] = useState('');
+  const [createFieldErrors, setCreateFieldErrors] = useState({});
+  const [creatingTrip, setCreatingTrip] = useState(false);
 
   // Guest generator state (no auth required)
   const [guestSessionDraft, setGuestSessionDraft] = useState(() => getGuestItinerarySession().draft);
@@ -82,6 +92,16 @@ export default function ItinerariesScreen({ navigation }) {
   const [guestBudget, setGuestBudget] = useState('18000');
   const [guestPace, setGuestPace] = useState('balanced');
   const [generatingGuest, setGeneratingGuest] = useState(false);
+  const [guestFieldErrors, setGuestFieldErrors] = useState({});
+  const [guestError, setGuestError] = useState(null);
+  const isMountedRef = useRef(true);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
 
   const loadData = useCallback(async (isRefresh = false) => {
     if (isRefresh) setRefreshing(true);
@@ -90,6 +110,7 @@ export default function ItinerariesScreen({ navigation }) {
     setGuestSessionDraft(getGuestItinerarySession().draft);
     try {
       const me = await getAuthMe();
+      if (!isMountedRef.current) return;
       if (!me?.authenticated || !me?.user) {
         setUser(null);
         setItems([]);
@@ -97,12 +118,17 @@ export default function ItinerariesScreen({ navigation }) {
       }
       setUser(me.user);
       const res = await listItineraries();
-      setItems(res?.itineraries || []);
+      if (!isMountedRef.current) return;
+      setItems(res?.itinerary_list || res?.itineraries || []);
     } catch (err) {
-      setError(err?.message || 'Unable to load saved itineraries.');
+      if (isMountedRef.current) {
+        setError(err?.message || 'Unable to load saved itineraries.');
+      }
     } finally {
-      setLoading(false);
-      setRefreshing(false);
+      if (isMountedRef.current) {
+        setLoading(false);
+        setRefreshing(false);
+      }
     }
   }, []);
 
@@ -162,7 +188,7 @@ export default function ItinerariesScreen({ navigation }) {
       destination: draftObj.destination || draftObj.title,
       duration: draftObj.duration_days,
       pax: draftObj.travellers_count,
-      origin: draftObj.request?.origin || 'New Delhi',
+      origin: draftObj.request?.origin || guestOrigin.trim() || 'New Delhi',
       startDate: draftObj.start_date,
       itinerary: draftObj,
       initialEditMode: openEditor,
@@ -170,64 +196,74 @@ export default function ItinerariesScreen({ navigation }) {
   };
 
   const handleGenerateGuest = async (overrideParams = null) => {
+    if (generatingGuest) return;
+    setGuestError(null);
+
+    let params = overrideParams;
+    if (!params) {
+      const validation = validateGuestItineraryForm({
+        destination: guestDest,
+        origin: guestOrigin,
+        duration: guestDuration,
+        pax: guestPax,
+        budget: guestBudget,
+        startDate: guestStartDate,
+        pace: guestPace,
+      });
+      if (!validation.valid) {
+        setGuestFieldErrors(validation.errors);
+        return;
+      }
+      setGuestFieldErrors({});
+      params = buildGuestItineraryRequest(validation.normalized);
+    }
+
     setGeneratingGuest(true);
-    const params = overrideParams || {
-      title: `${guestDest.trim() || 'Vaishno Devi Yatra'} (${parseInt(guestDuration, 10) || 4} Days)`,
-      destination: guestDest.trim() || 'Shri Mata Vaishno Devi Shrine',
-      origin: guestOrigin.trim() || 'New Delhi',
-      start_date: guestStartDate.trim() || undefined,
-      duration_days: Math.max(1, Math.min(30, parseInt(guestDuration, 10) || 4)),
-      travellers_count: Math.max(1, parseInt(guestPax, 10) || 2),
-      budget: guestBudget ? Number(guestBudget) : undefined,
-      pace: guestPace,
-    };
-    let generated = null;
     try {
       const res = await generateGuestItinerary(params);
-      generated = res?.itinerary || null;
-    } catch {
-      const dur = params.duration_days || 4;
-      const days = Array.from({ length: dur }, (_, idx) => {
-        const dNum = idx + 1;
-        return {
-          day_number: dNum,
-          title: dNum === 1 ? 'Arrival at Katra & RFID Parchi' : dNum === 2 ? 'Sacred Bhawan Darshan' : dNum === dur ? 'Morning Prasad & Departure' : `Day ${dNum} Local Excursion`,
-          activities: dNum === 2
-            ? [{ time: '06:00 AM', duration: '5 hrs', activity: 'Sacred Bhawan trek via Ardhkuwari Cave', place: 'Ardhkuwari Cave', notes: '' }]
-            : [{ time: '09:30 AM', duration: '2 hrs', activity: `Day ${dNum} scheduled pilgrimage program`, notes: '' }],
-        };
-      });
-      generated = {
-        ...params,
-        days,
-        recommendations: ['Collect mandatory free RFID Yatra Parchi at Katra registration counter.'],
-      };
-    } finally {
-      setGeneratingGuest(false);
-    }
-    if (generated) {
+      const generated = normalizeGeneratedItineraryResponse(res);
+      if (!isMountedRef.current) return;
       setGuestItinerarySession(generated, []);
       setGuestSessionDraft(generated);
       handleOpenGuestDraft(generated, false);
+    } catch (err) {
+      if (!isMountedRef.current) return;
+      setGuestError(formatItineraryGenerationError(err));
+    } finally {
+      if (isMountedRef.current) {
+        setGeneratingGuest(false);
+      }
     }
   };
 
   const handleCreate = async () => {
-    const dur = Math.max(1, Math.min(90, parseInt(newDays, 10) || 4));
-    const pax = Math.max(1, parseInt(newPax, 10) || 2);
+    const modalValidation = validateCreateItineraryModal({
+      title: newTitle,
+      days: newDays,
+      pax: newPax,
+      startDate: newStartDate,
+    });
+    if (!modalValidation.valid) {
+      setCreateFieldErrors(modalValidation.errors);
+      return;
+    }
+    setCreateFieldErrors({});
+    const { title: cleanTitle, duration_days: dur, travellers_count: pax, start_date: cleanStart } = modalValidation.normalized;
+
     if (!user) {
       setCreateVisible(false);
       await handleGenerateGuest({
-        title: newTitle.trim() || 'Sacred Vaishno Devi Yatra',
-        destination: 'Shri Mata Vaishno Devi Shrine',
+        title: cleanTitle,
+        destination: guestDest.trim() || 'Shri Mata Vaishno Devi Shrine',
         origin: guestOrigin.trim() || 'New Delhi',
-        start_date: newStartDate.trim() || undefined,
-        duration_days: dur,
+        start_date: cleanStart,
+        duration_days: Math.min(30, dur),
         travellers_count: pax,
         pace: guestPace,
       });
       return;
     }
+
     const days = Array.from({ length: dur }, (_, idx) => {
       const dNum = idx + 1;
       return {
@@ -250,25 +286,33 @@ export default function ItinerariesScreen({ navigation }) {
       };
     });
 
+    setCreatingTrip(true);
     try {
       const res = await upsertItinerary({
-        title: newTitle.trim() || 'Sacred Vaishno Devi Yatra',
+        title: cleanTitle,
         itinerary: {
-          title: newTitle.trim() || 'Sacred Vaishno Devi Yatra',
+          title: cleanTitle,
           destination: 'Shri Mata Vaishno Devi Shrine',
-          start_date: newStartDate.trim() || undefined,
+          start_date: cleanStart,
           duration_days: dur,
           travellers_count: pax,
           days,
         },
       });
+      if (!isMountedRef.current) return;
       setCreateVisible(false);
       await loadData();
       if (res?.itinerary) {
         handleOpenItinerary(res.itinerary, false, false);
       }
     } catch (err) {
-      Alert.alert('Create Failed', err?.message || 'Unable to create itinerary.');
+      if (isMountedRef.current) {
+        Alert.alert('Create Failed', err?.message || 'Unable to create itinerary.');
+      }
+    } finally {
+      if (isMountedRef.current) {
+        setCreatingTrip(false);
+      }
     }
   };
 
@@ -306,12 +350,13 @@ export default function ItinerariesScreen({ navigation }) {
         title={t('itineraries.title', 'My Itineraries')}
         subtitle="Saved Plans, Editing & Group Sharing"
         showBack={true}
-        onBackPress={() => (navigation.canGoBack() ? navigation.goBack() : navigation.navigate('Assistant'))}
+        onBackPress={() => (navigation.canGoBack() ? navigation.goBack() : navigation.navigate('MainTabs', { screen: 'Assistant' }))}
       />
 
       <ScrollView
         style={styles.container}
         contentContainerStyle={[styles.content, { paddingBottom: Math.max(40, insets.bottom + 24) }]}
+        keyboardShouldPersistTaps="handled"
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => loadData(true)} tintColor={colors.royalPlum} />}
       >
         {!user && !loading ? (
@@ -319,55 +364,130 @@ export default function ItinerariesScreen({ navigation }) {
             <View style={styles.card}>
               <View style={styles.cardHeader}>
                 <Text style={styles.cardTitle}>Guest Itinerary Generator</Text>
-                <View style={styles.roleChip}>
-                  <Text style={styles.roleChipText}>NO LOGIN REQUIRED</Text>
+                <View style={[styles.roleChip, { backgroundColor: colors.softPlum || '#F0E3E7' }]}>
+                  <Text style={[styles.roleChipText, { color: colors.royalPlum || '#54152D' }]}>NO LOGIN REQUIRED</Text>
                 </View>
               </View>
               <Text style={styles.metaText}>
                 Generate, view, edit, and regenerate your complete pilgrimage itinerary without signing in. Sign in only when you choose Save or Share.
               </Text>
+
+              <Text style={styles.fieldLabel}>Destination / Pilgrimage Site *</Text>
               <TextInput
-                style={styles.modalInput}
+                style={[styles.modalInput, Boolean(guestFieldErrors.destination) && styles.inputError]}
                 value={guestDest}
-                onChangeText={setGuestDest}
-                placeholder="Destination (e.g., Shri Mata Vaishno Devi Shrine)"
+                onChangeText={(val) => {
+                  setGuestDest(val);
+                  if (guestFieldErrors.destination) setGuestFieldErrors((p) => ({ ...p, destination: null }));
+                }}
+                placeholder="e.g., Shri Mata Vaishno Devi Shrine"
+                placeholderTextColor={colors.textPlaceholder || '#A39994'}
+                accessibilityLabel="Destination or Pilgrimage Site"
               />
+              {Boolean(guestFieldErrors.destination) && (
+                <Text style={styles.fieldErrorText}>{guestFieldErrors.destination}</Text>
+              )}
+
+              <Text style={styles.fieldLabel}>Starting Location (Departure City) *</Text>
               <TextInput
-                style={styles.modalInput}
+                style={[styles.modalInput, Boolean(guestFieldErrors.origin) && styles.inputError]}
                 value={guestOrigin}
-                onChangeText={setGuestOrigin}
-                placeholder="Departure City (e.g., New Delhi)"
+                onChangeText={(val) => {
+                  setGuestOrigin(val);
+                  if (guestFieldErrors.origin) setGuestFieldErrors((p) => ({ ...p, origin: null }));
+                }}
+                placeholder="e.g., New Delhi"
+                placeholderTextColor={colors.textPlaceholder || '#A39994'}
+                accessibilityLabel="Starting Location"
               />
+              {Boolean(guestFieldErrors.origin) && (
+                <Text style={styles.fieldErrorText}>{guestFieldErrors.origin}</Text>
+              )}
+
               <View style={styles.modalRow}>
-                <TextInput
-                  style={[styles.modalInput, { flex: 1 }]}
-                  value={guestDuration}
-                  onChangeText={setGuestDuration}
-                  keyboardType="numeric"
-                  placeholder="Days"
-                />
-                <TextInput
-                  style={[styles.modalInput, { flex: 1 }]}
-                  value={guestPax}
-                  onChangeText={setGuestPax}
-                  keyboardType="numeric"
-                  placeholder="Travellers"
-                />
-                <TextInput
-                  style={[styles.modalInput, { flex: 1 }]}
-                  value={guestBudget}
-                  onChangeText={setGuestBudget}
-                  keyboardType="numeric"
-                  placeholder="Budget ₹"
-                />
+                <View style={styles.halfCol}>
+                  <Text style={styles.fieldLabel}>Trip Duration (Days) *</Text>
+                  <TextInput
+                    style={[styles.modalInput, styles.compactInput, Boolean(guestFieldErrors.duration) && styles.inputError]}
+                    value={guestDuration}
+                    onChangeText={(val) => {
+                      setGuestDuration(sanitizeWholeNumberInput(val));
+                      if (guestFieldErrors.duration) setGuestFieldErrors((p) => ({ ...p, duration: null }));
+                    }}
+                    keyboardType="number-pad"
+                    inputMode="numeric"
+                    maxLength={2}
+                    placeholder="e.g., 4"
+                    placeholderTextColor={colors.textPlaceholder || '#A39994'}
+                    accessibilityLabel="Trip Duration in Days"
+                  />
+                  <Text style={styles.helperText}>Whole days (1–30)</Text>
+                  {Boolean(guestFieldErrors.duration) && (
+                    <Text style={styles.fieldErrorText}>{guestFieldErrors.duration}</Text>
+                  )}
+                </View>
+
+                <View style={styles.halfCol}>
+                  <Text style={styles.fieldLabel}>Travellers (People) *</Text>
+                  <TextInput
+                    style={[styles.modalInput, styles.compactInput, Boolean(guestFieldErrors.pax) && styles.inputError]}
+                    value={guestPax}
+                    onChangeText={(val) => {
+                      setGuestPax(sanitizeWholeNumberInput(val));
+                      if (guestFieldErrors.pax) setGuestFieldErrors((p) => ({ ...p, pax: null }));
+                    }}
+                    keyboardType="number-pad"
+                    inputMode="numeric"
+                    maxLength={2}
+                    placeholder="e.g., 2"
+                    placeholderTextColor={colors.textPlaceholder || '#A39994'}
+                    accessibilityLabel="Number of Travellers"
+                  />
+                  <Text style={styles.helperText}>1–30 pilgrims</Text>
+                  {Boolean(guestFieldErrors.pax) && (
+                    <Text style={styles.fieldErrorText}>{guestFieldErrors.pax}</Text>
+                  )}
+                </View>
               </View>
+
+              <Text style={styles.fieldLabel}>Estimated Total Budget (INR ₹, Optional)</Text>
               <TextInput
-                style={styles.modalInput}
-                value={guestStartDate}
-                onChangeText={setGuestStartDate}
-                placeholder="Start Date YYYY-MM-DD (optional)"
+                style={[styles.modalInput, Boolean(guestFieldErrors.budget) && styles.inputError]}
+                value={guestBudget}
+                onChangeText={(val) => {
+                  setGuestBudget(sanitizeWholeNumberInput(val));
+                  if (guestFieldErrors.budget) setGuestFieldErrors((p) => ({ ...p, budget: null }));
+                }}
+                keyboardType="number-pad"
+                inputMode="numeric"
+                placeholder="e.g., 18000 (minimum ₹1,000 or leave blank)"
+                placeholderTextColor={colors.textPlaceholder || '#A39994'}
+                accessibilityLabel="Estimated Total Budget in INR"
               />
-              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginBottom: 10 }}>
+              {Boolean(guestFieldErrors.budget) && (
+                <Text style={styles.fieldErrorText}>{guestFieldErrors.budget}</Text>
+              )}
+
+              <Text style={styles.fieldLabel}>Travel Start Date (Optional, YYYY-MM-DD)</Text>
+              <TextInput
+                style={[styles.modalInput, Boolean(guestFieldErrors.startDate) && styles.inputError]}
+                value={guestStartDate}
+                onChangeText={(val) => {
+                  setGuestStartDate(val);
+                  if (guestFieldErrors.startDate) setGuestFieldErrors((p) => ({ ...p, startDate: null }));
+                }}
+                placeholder="e.g., 2026-12-15 (leave blank for flexible dates)"
+                placeholderTextColor={colors.textPlaceholder || '#A39994'}
+                autoCapitalize="none"
+                maxLength={10}
+                accessibilityLabel="Optional Travel Start Date YYYY-MM-DD"
+              />
+              {Boolean(guestFieldErrors.startDate) && (
+                <Text style={styles.fieldErrorText}>{guestFieldErrors.startDate}</Text>
+              )}
+
+              <Text style={styles.fieldLabel}>Travel Pace</Text>
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginBottom: 12 }}>
                 {['balanced', 'relaxed', 'devotional', 'packed'].map((p) => (
                   <TouchableOpacity
                     key={p}
@@ -380,20 +500,26 @@ export default function ItinerariesScreen({ navigation }) {
                   </TouchableOpacity>
                 ))}
               </View>
-              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
-                <TouchableOpacity
-                  style={[styles.primaryBtn, { flex: 1, alignItems: 'center' }]}
-                  onPress={() => handleGenerateGuest()}
-                  disabled={generatingGuest}
-                >
-                  <Text style={styles.primaryBtnText}>
-                    {generatingGuest ? 'Generating...' : 'Generate Itinerary'}
-                  </Text>
-                </TouchableOpacity>
-                <TouchableOpacity style={styles.joinBtn} onPress={() => setCreateVisible(true)}>
-                  <Text style={styles.joinBtnText}>Create Itinerary</Text>
-                </TouchableOpacity>
-              </View>
+
+              {Boolean(guestError?.message) && (
+                <View style={styles.errorBanner}>
+                  <Text style={styles.errorText}>{guestError.message}</Text>
+                  <TouchableOpacity onPress={() => handleGenerateGuest()} accessibilityLabel="Retry Generate Itinerary">
+                    <Text style={styles.retryText}>Retry</Text>
+                  </TouchableOpacity>
+                </View>
+              )}
+
+              <TouchableOpacity
+                style={[styles.primaryBtn, { alignItems: 'center' }, generatingGuest && { opacity: 0.7 }]}
+                onPress={() => handleGenerateGuest()}
+                disabled={generatingGuest}
+                accessibilityLabel="Generate Itinerary"
+              >
+                <Text style={styles.primaryBtnText}>
+                  {generatingGuest ? 'Generating...' : 'Generate Itinerary'}
+                </Text>
+              </TouchableOpacity>
             </View>
 
             {guestSessionDraft && (
@@ -546,7 +672,7 @@ export default function ItinerariesScreen({ navigation }) {
                   <View style={styles.metaLine}>
                     <ClockIcon size={12} color={colors.textSecondary} />
                     <Text style={styles.updatedText}>
-                      Updated {new Date(item.updated_at).toLocaleDateString()}
+                      Updated {item.updated_at && !isNaN(new Date(item.updated_at).getTime()) ? new Date(item.updated_at).toLocaleDateString() : 'Recently'}
                     </Text>
                   </View>
 
@@ -589,18 +715,91 @@ export default function ItinerariesScreen({ navigation }) {
           <View style={[styles.modalCard, { maxHeight: '85%' }]}>
             <ScrollView showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
               <Text style={styles.modalTitle}>Create Itinerary</Text>
-              <TextInput style={styles.modalInput} value={newTitle} onChangeText={setNewTitle} placeholder="Trip Title" />
+
+              <Text style={styles.fieldLabel}>Trip Title *</Text>
+              <TextInput
+                style={[styles.modalInput, Boolean(createFieldErrors.title) && styles.inputError]}
+                value={newTitle}
+                onChangeText={(val) => {
+                  setNewTitle(val);
+                  if (createFieldErrors.title) setCreateFieldErrors((p) => ({ ...p, title: null }));
+                }}
+                placeholder="e.g., Sacred Vaishno Devi Yatra"
+                placeholderTextColor={colors.textPlaceholder || '#A39994'}
+              />
+              {Boolean(createFieldErrors.title) && (
+                <Text style={styles.fieldErrorText}>{createFieldErrors.title}</Text>
+              )}
+
               <View style={styles.modalRow}>
-                <TextInput style={[styles.modalInput, { flex: 1 }]} value={newDays} onChangeText={setNewDays} keyboardType="numeric" placeholder="Days" />
-                <TextInput style={[styles.modalInput, { flex: 1 }]} value={newPax} onChangeText={setNewPax} keyboardType="numeric" placeholder="Travellers" />
+                <View style={styles.halfCol}>
+                  <Text style={styles.fieldLabel}>Trip Duration (Days) *</Text>
+                  <TextInput
+                    style={[styles.modalInput, Boolean(createFieldErrors.days) && styles.inputError]}
+                    value={newDays}
+                    onChangeText={(val) => {
+                      setNewDays(sanitizeWholeNumberInput(val));
+                      if (createFieldErrors.days) setCreateFieldErrors((p) => ({ ...p, days: null }));
+                    }}
+                    keyboardType="number-pad"
+                    inputMode="numeric"
+                    maxLength={2}
+                    placeholder="e.g., 4"
+                    placeholderTextColor={colors.textPlaceholder || '#A39994'}
+                  />
+                  {Boolean(createFieldErrors.days) && (
+                    <Text style={styles.fieldErrorText}>{createFieldErrors.days}</Text>
+                  )}
+                </View>
+
+                <View style={styles.halfCol}>
+                  <Text style={styles.fieldLabel}>Travellers *</Text>
+                  <TextInput
+                    style={[styles.modalInput, Boolean(createFieldErrors.pax) && styles.inputError]}
+                    value={newPax}
+                    onChangeText={(val) => {
+                      setNewPax(sanitizeWholeNumberInput(val));
+                      if (createFieldErrors.pax) setCreateFieldErrors((p) => ({ ...p, pax: null }));
+                    }}
+                    keyboardType="number-pad"
+                    inputMode="numeric"
+                    maxLength={2}
+                    placeholder="e.g., 2"
+                    placeholderTextColor={colors.textPlaceholder || '#A39994'}
+                  />
+                  {Boolean(createFieldErrors.pax) && (
+                    <Text style={styles.fieldErrorText}>{createFieldErrors.pax}</Text>
+                  )}
+                </View>
               </View>
-              <TextInput style={styles.modalInput} value={newStartDate} onChangeText={setNewStartDate} placeholder="Start Date YYYY-MM-DD (optional)" />
+
+              <Text style={styles.fieldLabel}>Travel Start Date (Optional, YYYY-MM-DD)</Text>
+              <TextInput
+                style={[styles.modalInput, Boolean(createFieldErrors.startDate) && styles.inputError]}
+                value={newStartDate}
+                onChangeText={(val) => {
+                  setNewStartDate(val);
+                  if (createFieldErrors.startDate) setCreateFieldErrors((p) => ({ ...p, startDate: null }));
+                }}
+                placeholder="e.g., 2026-12-15 (optional)"
+                placeholderTextColor={colors.textPlaceholder || '#A39994'}
+                autoCapitalize="none"
+                maxLength={10}
+              />
+              {Boolean(createFieldErrors.startDate) && (
+                <Text style={styles.fieldErrorText}>{createFieldErrors.startDate}</Text>
+              )}
+
               <View style={styles.modalActions}>
                 <TouchableOpacity style={styles.cancelBtn} onPress={() => setCreateVisible(false)}>
                   <Text style={styles.cancelBtnText}>Cancel</Text>
                 </TouchableOpacity>
-                <TouchableOpacity style={styles.primaryBtn} onPress={handleCreate}>
-                  <Text style={styles.primaryBtnText}>Create</Text>
+                <TouchableOpacity
+                  style={[styles.primaryBtn, creatingTrip && { opacity: 0.7 }]}
+                  onPress={handleCreate}
+                  disabled={creatingTrip}
+                >
+                  <Text style={styles.primaryBtnText}>{creatingTrip ? 'Creating...' : 'Create'}</Text>
                 </TouchableOpacity>
               </View>
             </ScrollView>
@@ -659,8 +858,14 @@ const styles = StyleSheet.create({
   modalBackdrop: { flex: 1, backgroundColor: 'rgba(42, 10, 24, 0.5)', justifyContent: 'center', padding: 18 },
   modalCard: { backgroundColor: '#FFFCF9', borderRadius: 16, padding: 18 },
   modalTitle: { fontSize: 17, fontWeight: '800', color: colors.royalPlum || '#54152D', marginBottom: 12 },
-  modalInput: { borderWidth: 1, borderColor: '#E9DED6', borderRadius: 10, padding: 10, marginBottom: 10, backgroundColor: '#FFFFFF' },
-  modalRow: { flexDirection: 'row', gap: 8 },
+  fieldLabel: { fontSize: 12, fontWeight: '700', color: colors.royalPlum || '#54152D', marginBottom: 4, marginTop: 2 },
+  helperText: { fontSize: 11, color: colors.textSecondary || '#796D69', marginTop: -6, marginBottom: 8 },
+  fieldErrorText: { fontSize: 11.5, color: colors.danger || '#C75A60', fontWeight: '600', marginTop: -6, marginBottom: 8 },
+  modalInput: { borderWidth: 1, borderColor: '#E9DED6', borderRadius: 10, padding: 10, marginBottom: 10, backgroundColor: '#FFFFFF', color: colors.textPrimary || '#30272A', fontSize: 13.5 },
+  compactInput: { marginBottom: 8 },
+  inputError: { borderColor: colors.danger || '#C75A60' },
+  modalRow: { flexDirection: 'row', gap: 10 },
+  halfCol: { flex: 1, minWidth: 0 },
   modalActions: { flexDirection: 'row', justifyContent: 'flex-end', gap: 8, marginTop: 4 },
   cancelBtn: { paddingHorizontal: 14, paddingVertical: 10, borderRadius: 10, borderWidth: 1, borderColor: '#E9DED6' },
   cancelBtnText: { fontWeight: '700', color: '#30272A' },
