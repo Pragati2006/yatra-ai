@@ -27,6 +27,7 @@ from agents.itinerary_editor import (
     normalize_itinerary_data,
     preview_itinerary_edit,
     sanitize_itinerary_data_for_member,
+    sanitize_itinerary_data_for_public,
 )
 from utils.masking import mask_email
 
@@ -34,6 +35,7 @@ logger = logging.getLogger(__name__)
 
 VALID_SHARE_ROLES = {"VIEWER", "EDITOR"}
 VALID_MEMBER_ROLES = {"OWNER", "EDITOR", "VIEWER"}
+VALID_SHARE_MODES = {"COLLAB_INVITE", "PUBLIC_READ"}
 MAX_EDIT_HISTORY = 25
 
 
@@ -114,6 +116,7 @@ def ensure_collab_sqlite_schema(db_path: str) -> None:
                 itinerary_id TEXT NOT NULL,
                 token_hash TEXT UNIQUE NOT NULL,
                 role TEXT NOT NULL,
+                access_mode TEXT NOT NULL DEFAULT 'COLLAB_INVITE',
                 created_by TEXT NOT NULL,
                 created_at TEXT NOT NULL,
                 expires_at TEXT NOT NULL,
@@ -122,6 +125,12 @@ def ensure_collab_sqlite_schema(db_path: str) -> None:
             );
             """
         )
+        try:
+            cursor.execute(
+                "ALTER TABLE itinerary_invites ADD COLUMN access_mode TEXT NOT NULL DEFAULT 'COLLAB_INVITE'"
+            )
+        except sqlite3.OperationalError:
+            pass
         cursor.execute(
             "CREATE INDEX IF NOT EXISTS idx_itin_invites_itin ON itinerary_invites (itinerary_id, revoked_at);"
         )
@@ -819,12 +828,19 @@ class ItineraryCollabService:
         itinerary_id: str,
         role: str = "VIEWER",
         expires_in_hours: int = 72,
+        access_mode: str = "COLLAB_INVITE",
     ) -> Dict[str, Any]:
-        """Generates a cryptographically random invite token and stores only its SHA-256 hash."""
+        """Generates a cryptographically random share/invite token and stores only its SHA-256 hash."""
         self._ensure_schema()
+        mode_upper = str(access_mode or "COLLAB_INVITE").strip().upper()
+        if mode_upper not in VALID_SHARE_MODES:
+            raise CollabServiceError("access_mode must be COLLAB_INVITE or PUBLIC_READ.", status_code=400)
+
         role_upper = str(role or "VIEWER").strip().upper()
         if role_upper not in VALID_SHARE_ROLES:
             raise CollabServiceError("Invite role must be VIEWER or EDITOR.", status_code=400)
+        if mode_upper == "PUBLIC_READ" and role_upper != "VIEWER":
+            raise CollabServiceError("Public share links must be strictly read-only (VIEWER).", status_code=400)
 
         try:
             hours = int(expires_in_hours)
@@ -855,11 +871,13 @@ class ItineraryCollabService:
                 created_by=owner_user_id,
                 created_at=now_iso,
                 expires_at=expires_iso,
+                access_mode=mode_upper,
             )
             return {
                 "invite_id": invite_id,
                 "itinerary_id": itinerary_id,
                 "role": role_upper,
+                "access_mode": mode_upper,
                 "invite_token": raw_token,
                 "expires_at": expires_iso,
                 "created_at": now_iso,
@@ -871,10 +889,10 @@ class ItineraryCollabService:
             cursor.execute(
                 """
                 INSERT INTO itinerary_invites
-                    (invite_id, itinerary_id, token_hash, role, created_by, created_at, expires_at, revoked_at, use_count)
-                VALUES (?, ?, ?, ?, ?, ?, ?, NULL, 0)
+                    (invite_id, itinerary_id, token_hash, role, access_mode, created_by, created_at, expires_at, revoked_at, use_count)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, 0)
                 """,
-                (invite_id, itinerary_id, t_hash, role_upper, owner_user_id, now_iso, expires_iso),
+                (invite_id, itinerary_id, t_hash, role_upper, mode_upper, owner_user_id, now_iso, expires_iso),
             )
             conn.commit()
 
@@ -882,6 +900,7 @@ class ItineraryCollabService:
             "invite_id": invite_id,
             "itinerary_id": itinerary_id,
             "role": role_upper,
+            "access_mode": mode_upper,
             "invite_token": raw_token,
             "expires_at": expires_iso,
             "created_at": now_iso,
@@ -910,7 +929,7 @@ class ItineraryCollabService:
             now_iso = self._now_iso()
             cursor.execute(
                 """
-                SELECT invite_id, role, created_at, expires_at, revoked_at, use_count
+                SELECT invite_id, role, COALESCE(access_mode, 'COLLAB_INVITE'), created_at, expires_at, revoked_at, use_count
                 FROM itinerary_invites
                 WHERE itinerary_id = ?
                 ORDER BY created_at DESC
@@ -918,11 +937,12 @@ class ItineraryCollabService:
                 (itinerary_id,),
             )
             invites = []
-            for iid, role, created_at, expires_at, revoked_at, use_count in cursor.fetchall():
+            for iid, role, access_mode, created_at, expires_at, revoked_at, use_count in cursor.fetchall():
                 status = "REVOKED" if revoked_at else ("EXPIRED" if expires_at <= now_iso else "ACTIVE")
                 invites.append({
                     "invite_id": iid,
                     "role": role,
+                    "access_mode": access_mode or "COLLAB_INVITE",
                     "created_at": created_at,
                     "expires_at": expires_at,
                     "revoked_at": revoked_at,
@@ -1048,7 +1068,7 @@ class ItineraryCollabService:
             cursor = conn.cursor()
             cursor.execute(
                 """
-                SELECT invite_id, itinerary_id, role, created_by, expires_at, revoked_at
+                SELECT invite_id, itinerary_id, role, COALESCE(access_mode, 'COLLAB_INVITE'), created_by, expires_at, revoked_at
                 FROM itinerary_invites
                 WHERE token_hash = ?
                 """,
@@ -1058,7 +1078,9 @@ class ItineraryCollabService:
             if not row:
                 raise ItineraryInviteError("Invitation token is invalid or unrecognized.", status_code=403)
 
-            invite_id, itinerary_id, role, created_by, expires_at, revoked_at = row
+            invite_id, itinerary_id, role, access_mode, created_by, expires_at, revoked_at = row
+            if str(access_mode or "COLLAB_INVITE").strip().upper() == "PUBLIC_READ":
+                raise ItineraryInviteError("This link is a read-only public share link, not a collaborator invitation.", status_code=403)
             if revoked_at is not None:
                 raise ItineraryInviteError("This invitation link has been revoked.", status_code=410)
             if str(expires_at) <= now_iso:
@@ -1086,6 +1108,93 @@ class ItineraryCollabService:
             conn.commit()
 
         return self.get_itinerary_for_user(user_id, itinerary_id)
+
+    def get_public_shared_itinerary(self, raw_token: str) -> Dict[str, Any]:
+        """
+        Resolves a PUBLIC_READ cryptographic share link without authentication.
+        Enforces token validity, access_mode isolation, revocation, expiry, and strict PII/secret sanitization.
+        Never exposes internal database IDs, chat history, auth tokens, or private bookings.
+        """
+        self._ensure_schema()
+        token_clean = str(raw_token or "").strip()
+        if not token_clean or len(token_clean) < 8:
+            raise ItineraryInviteError("Shared itinerary link is invalid or malformed.", status_code=403)
+        t_hash = hash_invite_token(token_clean)
+        now_iso = self._now_iso()
+
+        if self._is_mongo():
+            from agents import mongo_store
+            doc, inv_meta = mongo_store.resolve_public_itinerary_share(t_hash, now_iso)
+            raw_data = doc.get("data")
+            if isinstance(raw_data, str):
+                try:
+                    raw_data = json.loads(raw_data)
+                except Exception:
+                    raw_data = {}
+            title = (doc.get("title") or "Vaishno Devi Yatra Itinerary").strip()
+            created_at = doc.get("created_at") or now_iso
+            updated_at = doc.get("updated_at") or created_at
+            revision = int(doc.get("revision") or 1)
+            expires_at = inv_meta.get("expires_at")
+        else:
+            with sqlite3.connect(self._db_path(), timeout=10.0) as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    """
+                    SELECT invite_id, itinerary_id, role, COALESCE(access_mode, 'COLLAB_INVITE'), expires_at, revoked_at
+                    FROM itinerary_invites
+                    WHERE token_hash = ?
+                    """,
+                    (t_hash,),
+                )
+                row = cursor.fetchone()
+                if not row:
+                    raise ItineraryInviteError("Shared itinerary link is invalid or unrecognized.", status_code=403)
+                invite_id, itinerary_id, _, access_mode, expires_at, revoked_at = row
+                if str(access_mode or "COLLAB_INVITE").strip().upper() != "PUBLIC_READ":
+                    raise ItineraryInviteError("This link requires sign-in as an invited collaborator.", status_code=403)
+                if revoked_at is not None:
+                    raise ItineraryInviteError("This shared itinerary link has been revoked.", status_code=410)
+                if str(expires_at) <= now_iso:
+                    raise ItineraryInviteError("This shared itinerary link has expired.", status_code=410)
+
+                cursor.execute(
+                    "SELECT title, created_at, updated_at, revision, data_json FROM saved_itineraries WHERE itinerary_id = ?",
+                    (itinerary_id,),
+                )
+                itin_row = cursor.fetchone()
+                if not itin_row:
+                    raise ItineraryInviteError("Shared itinerary is no longer available.", status_code=404)
+
+                cursor.execute(
+                    "UPDATE itinerary_invites SET use_count = use_count + 1 WHERE invite_id = ?",
+                    (invite_id,),
+                )
+                conn.commit()
+                title = (itin_row[0] or "Vaishno Devi Yatra Itinerary").strip()
+                created_at = itin_row[1] or now_iso
+                updated_at = itin_row[2] or created_at
+                revision = int(itin_row[3] or 1)
+                raw_data = json.loads(itin_row[4]) if itin_row[4] else {}
+
+        safe_data, travel_summary = sanitize_itinerary_data_for_public(raw_data, title_fallback=title)
+        return {
+            "title": safe_data.get("title") or title,
+            "destination": travel_summary["destination"],
+            "destinations": travel_summary["destinations"],
+            "start_date": travel_summary["start_date"],
+            "end_date": travel_summary["end_date"],
+            "duration_days": travel_summary["duration_days"],
+            "travellers_count": travel_summary["travellers_count"],
+            "updated_at": updated_at,
+            "created_at": created_at,
+            "revision": revision,
+            "read_only": True,
+            "access_mode": "PUBLIC_READ",
+            "expires_at": expires_at,
+            "travel_summary": travel_summary,
+            "data": safe_data,
+        }
 
 
 itinerary_collab_service = ItineraryCollabService()

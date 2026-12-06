@@ -8,6 +8,8 @@ import {
   Alert,
   ActivityIndicator,
   Platform,
+  Modal,
+  TextInput,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as Speech from 'expo-speech';
@@ -33,9 +35,12 @@ import {
   checkBackendHealth,
   logoutUser,
   getStoredAuthToken,
+  deleteUserAccount,
 } from '../services/api';
-import { getStoredUser, clearAllStorage } from '../utils/storage';
+import { getStoredUser, clearAllStorage, getTokenStorageStatus } from '../utils/storage';
+import { ACCOUNT_DELETION_PHRASE, clearMobileConsentRecords } from '../utils/privacyConfig';
 import { useLanguage } from '../i18n/LanguageContext';
+import { useAuth, deriveDisplayName } from '../context/AuthContext';
 import { SUPPORTED_UI_LANGUAGES, AI_CHAT_LANGUAGES, getShortLang } from '../i18n/translations';
 import {
   TTS_PREVIEW_SAMPLES,
@@ -63,16 +68,73 @@ export default function SettingsScreen({ navigation }) {
     setChatLanguagePref,
     t,
   } = useLanguage();
+  const {
+    user: authUser,
+    hasToken: authHasToken,
+    isHydrating: authHydrating,
+    refreshAuth,
+    signOut,
+  } = useAuth();
   const [backendUrl, setBackendUrl] = useState('');
   const [healthStatus, setHealthStatus] = useState(null);
   const [checking, setChecking] = useState(false);
   const [modalVisible, setModalVisible] = useState(false);
-  const [hasAuthToken, setHasAuthToken] = useState(false);
-  const [user, setUser] = useState(null);
+  const [hasAuthToken, setHasAuthToken] = useState(Boolean(authHasToken));
+  const [user, setUser] = useState(authUser || null);
+  const [tokenStorageStatus, setTokenStorageStatus] = useState({
+    secureStoreAvailable: null,
+    storageMode: 'checking',
+    isPersistent: false,
+    notice: null,
+  });
+
+  useEffect(() => {
+    setHasAuthToken(Boolean(authHasToken));
+    setUser(authUser || null);
+  }, [authHasToken, authUser]);
   const [previewLang, setPreviewLang] = useState(voiceLanguage || 'en-IN');
   const [voiceSupport, setVoiceSupport] = useState(null);
   const [ttsSnapshot, setTtsSnapshot] = useState(() => getAndroidTtsSnapshot());
   const [previewNotice, setPreviewNotice] = useState('');
+  const [deleteModalVisible, setDeleteModalVisible] = useState(false);
+  const [deletePhrase, setDeletePhrase] = useState('');
+  const [deletingAccount, setDeletingAccount] = useState(false);
+
+  const handleConfirmDeleteAccount = async () => {
+    if (deletePhrase.trim().toUpperCase() !== ACCOUNT_DELETION_PHRASE) {
+      Alert.alert(
+        'Confirmation Required',
+        `Please type "${ACCOUNT_DELETION_PHRASE}" to permanently delete your account.`
+      );
+      return;
+    }
+    setDeletingAccount(true);
+    try {
+      await deleteUserAccount({
+        confirmDeletion: true,
+        confirmationPhrase: deletePhrase.trim(),
+      });
+      await clearAllStorage();
+      await clearMobileConsentRecords();
+      await signOut();
+      setHasAuthToken(false);
+      setUser(null);
+      setDeleteModalVisible(false);
+      setDeletePhrase('');
+      Alert.alert(
+        'Account Deleted',
+        'Your account and personal records have been permanently deleted. Shared collaborative trips remain accessible to remaining collaborators.'
+      );
+      loadSettings();
+    } catch (err) {
+      Alert.alert(
+        'Deletion Failed',
+        err?.data?.detail?.message || err?.message || 'Unable to delete account right now.'
+      );
+    } finally {
+      setDeletingAccount(false);
+    }
+  };
   const previewLangRef = useRef(previewLang);
   previewLangRef.current = previewLang;
   const activeInspectionReqRef = useRef(0);
@@ -110,6 +172,7 @@ export default function SettingsScreen({ navigation }) {
     const focusUnsubscribe = navigation?.addListener
       ? navigation.addListener('focus', () => {
           refreshVoiceSupport(previewLangRef.current);
+          refreshAuth({ silent: Boolean(authUser) });
         })
       : null;
     const blurUnsubscribe = navigation?.addListener
@@ -174,10 +237,19 @@ export default function SettingsScreen({ navigation }) {
   const loadSettings = async () => {
     const url = await getRuntimeApiUrl();
     setBackendUrl(url);
+    try {
+      const secStatus = await getTokenStorageStatus();
+      if (mountedRef.current && secStatus) {
+        setTokenStorageStatus(secStatus);
+      }
+    } catch {
+      // keep safe checking/fallback state
+    }
+    await refreshAuth({ silent: Boolean(authUser) });
     const token = await getStoredAuthToken();
     setHasAuthToken(!!token);
     const u = await getStoredUser();
-    if (u) setUser(u);
+    setUser(u || null);
     runHealthTest(url);
   };
 
@@ -203,7 +275,7 @@ export default function SettingsScreen({ navigation }) {
           text: 'Sign Out',
           style: 'destructive',
           onPress: async () => {
-            await logoutUser();
+            await signOut();
             setHasAuthToken(false);
             setUser(null);
             Alert.alert('Signed Out', 'You have been signed out. Returned to guest mode.');
@@ -264,21 +336,47 @@ export default function SettingsScreen({ navigation }) {
           <View style={[styles.infoRow, { flexDirection: rowDirection }]}>
             <Text style={styles.infoLabel}>{t('settings.currentStatus', 'Account Status:')}</Text>
             <Text style={styles.infoValue}>
-              {hasAuthToken ? t('auth.verifiedBadge', 'Authenticated Devotee') : t('common.guestMode', 'Guest Mode (No Token)')}
+              {authHydrating && !hasAuthToken
+                ? t('common.loading', 'Restoring Session...')
+                : hasAuthToken
+                ? t('auth.verifiedBadge', 'Authenticated Devotee')
+                : t('common.guestMode', 'Guest Mode (No Token)')}
             </Text>
           </View>
 
           {user && (
-            <View style={[styles.infoRow, { flexDirection: rowDirection }]}>
-              <Text style={styles.infoLabel}>{t('auth.emailLabel', 'Registered User:')}</Text>
-              <Text style={styles.infoValue}>{user.email || user.name || 'Devotee'}</Text>
-            </View>
+            <>
+              <View style={[styles.infoRow, { flexDirection: rowDirection }]}>
+                <Text style={styles.infoLabel}>{t('settings.profileNameLabel', 'Devotee Name:')}</Text>
+                <Text style={styles.infoValue}>{deriveDisplayName(user)}</Text>
+              </View>
+              <View style={[styles.infoRow, { flexDirection: rowDirection }]}>
+                <Text style={styles.infoLabel}>{t('auth.emailLabel', 'Registered User:')}</Text>
+                <Text style={styles.infoValue}>{user.email || user.name || 'Devotee'}</Text>
+              </View>
+            </>
           )}
 
-          {hasAuthToken ? (
-            <TouchableOpacity style={styles.logoutBtn} onPress={handleLogout} activeOpacity={0.8}>
-              <Text style={styles.logoutBtnText}>{t('common.signOut', 'Sign Out Devotee')}</Text>
-            </TouchableOpacity>
+          {authHydrating && !user ? (
+            <ActivityIndicator size="small" color={colors.primary} style={{ marginVertical: 10 }} />
+          ) : hasAuthToken ? (
+            <View>
+              <TouchableOpacity style={styles.logoutBtn} onPress={handleLogout} activeOpacity={0.8}>
+                <Text style={styles.logoutBtnText}>{t('common.signOut', 'Sign Out Devotee')}</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                testID="android-settings-delete-account-btn"
+                style={styles.dangerBtn}
+                onPress={() => {
+                  setDeletePhrase('');
+                  setDeleteModalVisible(true);
+                }}
+                activeOpacity={0.8}
+              >
+                <TrashIcon size={14} color="#C0392B" />
+                <Text style={styles.dangerBtnText}>Delete Account &amp; Data</Text>
+              </TouchableOpacity>
+            </View>
           ) : (
             <TouchableOpacity
               style={styles.authActionBtn}
@@ -529,17 +627,96 @@ export default function SettingsScreen({ navigation }) {
 
           <View style={styles.infoRow}>
             <Text style={styles.infoLabel}>Token Storage:</Text>
-            <Text style={styles.infoValue}>Expo.SecureStore (Encrypted)</Text>
+            <Text style={styles.infoValue}>
+              {tokenStorageStatus.secureStoreAvailable === true
+                ? 'Expo.SecureStore (Encrypted)'
+                : tokenStorageStatus.secureStoreAvailable === false
+                ? 'Memory-Only Session (SecureStore Unavailable)'
+                : 'Checking Device Keystore...'}
+            </Text>
           </View>
+          {tokenStorageStatus.secureStoreAvailable === false && (
+            <View style={{ backgroundColor: '#FFF7ED', borderColor: '#FDBA74', borderWidth: 1, borderRadius: 8, padding: 10, marginBottom: 10 }}>
+              <Text style={{ fontSize: 12, color: '#9A3412', lineHeight: 17 }}>
+                {tokenStorageStatus.notice ||
+                  'Encrypted SecureStore is unavailable on this device. Your authentication token is kept in memory only and will not be saved to unencrypted AsyncStorage.'}
+              </Text>
+            </View>
+          )}
           <View style={styles.infoRow}>
             <Text style={styles.infoLabel}>Host Policy:</Text>
             <Text style={styles.infoValue}>10.0.2.2 / *.trycloudflare.com</Text>
           </View>
 
+          <TouchableOpacity
+            testID="android-settings-privacy-policy-btn"
+            style={[styles.configureBtn, { marginBottom: 4 }]}
+            onPress={() => navigation.navigate('PrivacyPolicy')}
+            activeOpacity={0.8}
+          >
+            <Text style={styles.configureBtnText}>Privacy Policy, Terms &amp; Grievance Desk</Text>
+          </TouchableOpacity>
+
           <TouchableOpacity style={styles.dangerBtn} onPress={handleClearCache} activeOpacity={0.8}>
             <TrashIcon size={14} color="#C0392B" />
             <Text style={styles.dangerBtnText}>{t('settings.clearCache', 'Clear Storage & Reset Tokens')}</Text>
           </TouchableOpacity>
+
+          <Modal
+            visible={deleteModalVisible}
+            transparent={true}
+            animationType="fade"
+            onRequestClose={() => !deletingAccount && setDeleteModalVisible(false)}
+          >
+            <View style={{ flex: 1, backgroundColor: 'rgba(20, 6, 10, 0.65)', justifyContent: 'center', padding: 20 }}>
+              <View style={{ backgroundColor: '#FFFFFF', borderRadius: 16, padding: 18, borderWidth: 1.5, borderColor: '#FCA5A5' }}>
+                <Text style={{ fontSize: 16, fontWeight: '800', color: '#991B1B', marginBottom: 8 }}>
+                  Permanent Account Deletion
+                </Text>
+                <Text style={{ fontSize: 12.5, color: '#4A3B32', lineHeight: 18, marginBottom: 10 }}>
+                  This permanently removes your account, active sessions, saved conversations, private saved itineraries, and simulated booking records. Remaining collaborators keep shared itinerary access with your personal attribution removed.
+                </Text>
+                <Text style={{ fontSize: 12, fontWeight: '700', color: '#7F1D1D', marginBottom: 6 }}>
+                  Type "{ACCOUNT_DELETION_PHRASE}" to confirm:
+                </Text>
+                <TextInput
+                  testID="android-settings-delete-phrase-input"
+                  value={deletePhrase}
+                  onChangeText={setDeletePhrase}
+                  placeholder={ACCOUNT_DELETION_PHRASE}
+                  autoCapitalize="characters"
+                  style={{
+                    borderWidth: 1,
+                    borderColor: '#FCA5A5',
+                    borderRadius: 8,
+                    paddingHorizontal: 10,
+                    paddingVertical: 8,
+                    fontSize: 13,
+                    marginBottom: 12,
+                  }}
+                />
+                <View style={{ flexDirection: 'row', justifyContent: 'flex-end', gap: 10 }}>
+                  <TouchableOpacity
+                    disabled={deletingAccount}
+                    onPress={() => setDeleteModalVisible(false)}
+                    style={{ paddingVertical: 8, paddingHorizontal: 12, borderRadius: 8, borderWidth: 1, borderColor: '#D1D5DB' }}
+                  >
+                    <Text style={{ fontWeight: '700', color: '#374151', fontSize: 12.5 }}>Cancel</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    testID="android-settings-confirm-delete-btn"
+                    disabled={deletingAccount}
+                    onPress={handleConfirmDeleteAccount}
+                    style={{ paddingVertical: 8, paddingHorizontal: 14, borderRadius: 8, backgroundColor: '#B91C1C' }}
+                  >
+                    <Text style={{ fontWeight: '800', color: '#FFFFFF', fontSize: 12.5 }}>
+                      {deletingAccount ? 'Deleting...' : 'Permanently Delete'}
+                    </Text>
+                  </TouchableOpacity>
+                </View>
+              </View>
+            </View>
+          </Modal>
         </View>
 
         {/* H: ABOUT YATRA AI */}

@@ -2,6 +2,12 @@ import React, { useState, useEffect } from 'react';
 import { ShieldCheck, X, AlertCircle, CheckCircle2, ArrowRight } from 'lucide-react';
 import { requestOtp, verifyOtp } from '../services/api';
 import { useLanguage } from '../i18n/LanguageContext';
+import PrivacyPolicyView from './PrivacyPolicyView';
+import {
+  PRIVACY_POLICY_VERSION,
+  TERMS_VERSION,
+  setLocalPolicyConsentAck,
+} from '../utils/privacyConfig';
 
 export default function AuthModal({
   isOpen,
@@ -21,6 +27,8 @@ export default function AuthModal({
   const [cooldown, setCooldown] = useState(0);
   const [authenticatedUser, setAuthenticatedUser] = useState(null);
   const [saveActiveWork, setSaveActiveWork] = useState(true);
+  const [adultPolicyAccepted, setAdultPolicyAccepted] = useState(false);
+  const [showPrivacyModal, setShowPrivacyModal] = useState(false);
 
   useEffect(() => {
     let timer;
@@ -47,6 +55,10 @@ export default function AuthModal({
     const cleanEmail = email.trim();
     if (!cleanEmail || !cleanEmail.includes('@')) {
       setErrorMsg('Please enter a valid email address.');
+      return;
+    }
+    if (!adultPolicyAccepted) {
+      setErrorMsg('Independent accounts require confirming age 18+ and accepting the Privacy Policy & Terms of Service.');
       return;
     }
 
@@ -85,12 +97,26 @@ export default function AuthModal({
       setErrorMsg('Please enter the 6-digit numeric verification code.');
       return;
     }
+    if (!adultPolicyAccepted) {
+      setErrorMsg('Please confirm you are 18+ and accept the Privacy Policy & Terms of Service.');
+      return;
+    }
 
     setLoading(true);
     setErrorMsg('');
     try {
-      const res = await verifyOtp(email.trim(), cleanCode);
+      const res = await verifyOtp(email.trim(), cleanCode, {
+        isAdultConfirmed: true,
+        policyAccepted: true,
+        policyVersion: PRIVACY_POLICY_VERSION,
+        termsVersion: TERMS_VERSION,
+      });
       if (res.status === 'success') {
+        setLocalPolicyConsentAck({
+          policyVersion: PRIVACY_POLICY_VERSION,
+          termsVersion: TERMS_VERSION,
+          isAdultConfirmed: true,
+        });
         setAuthenticatedUser(res.user);
         if (onAuthSuccess) {
           onAuthSuccess(res.user, res.session_token);
@@ -251,10 +277,67 @@ export default function AuthModal({
                 </div>
               )}
 
+              {/* AUD-006 / AUD-007: Mandatory 18+ Eligibility & Privacy Policy / Terms Acceptance */}
+              <div
+                style={{
+                  marginBottom: '1rem',
+                  padding: '0.75rem',
+                  background: '#F8F4EC',
+                  borderRadius: '10px',
+                  border: '1px solid #E5D2AD',
+                }}
+              >
+                <label
+                  htmlFor="authAdultPolicyCheckbox"
+                  style={{
+                    display: 'flex',
+                    alignItems: 'flex-start',
+                    gap: '10px',
+                    fontSize: '0.8rem',
+                    color: '#4A3B32',
+                    lineHeight: 1.45,
+                    cursor: 'pointer',
+                  }}
+                >
+                  <input
+                    id="authAdultPolicyCheckbox"
+                    data-testid="auth-adult-policy-checkbox"
+                    type="checkbox"
+                    checked={adultPolicyAccepted}
+                    onChange={(e) => setAdultPolicyAccepted(e.target.checked)}
+                    style={{ marginTop: '2px', width: '16px', height: '16px', flexShrink: 0, cursor: 'pointer' }}
+                  />
+                  <span>
+                    I confirm I am <strong>18 years or older</strong> (independent accounts are restricted under 18) and I accept the{' '}
+                    <button
+                      type="button"
+                      data-testid="auth-open-privacy-btn"
+                      onClick={(ev) => {
+                        ev.preventDefault();
+                        ev.stopPropagation();
+                        setShowPrivacyModal(true);
+                      }}
+                      style={{
+                        background: 'none',
+                        border: 'none',
+                        padding: 0,
+                        color: '#58111A',
+                        textDecoration: 'underline',
+                        fontWeight: 700,
+                        cursor: 'pointer',
+                        fontSize: 'inherit',
+                      }}
+                    >
+                      Privacy Policy &amp; Terms of Service
+                    </button>.
+                  </span>
+                </label>
+              </div>
+
               <button
                 type="submit"
                 data-testid="auth-send-otp-btn"
-                disabled={loading}
+                disabled={loading || !adultPolicyAccepted}
                 className="btn btn-primary"
                 style={{
                   width: '100%',
@@ -425,6 +508,10 @@ export default function AuthModal({
           )}
         </div>
       </div>
+
+      {showPrivacyModal && (
+        <PrivacyPolicyView asModal onClose={() => setShowPrivacyModal(false)} />
+      )}
     </div>
   );
 }

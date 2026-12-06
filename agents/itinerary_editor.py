@@ -74,6 +74,90 @@ PRIVATE_FIELD_KEYS = {
     "raw_email",
 }
 
+PUBLIC_FORBIDDEN_FIELD_KEYS = PRIVATE_FIELD_KEYS | {
+    "user_id",
+    "owner_user_id",
+    "itinerary_id",
+    "source_key",
+    "source_session_id",
+    "session_id",
+    "conversation_id",
+    "chat_history",
+    "messages",
+    "ai_response",
+    "pilgrims",
+    "passengers",
+    "passenger_names",
+    "passenger_ages",
+    "booking_id",
+    "booking_refs",
+    "pnr",
+    "reference_id",
+    "members",
+    "invites",
+    "edit_history",
+    "auth_token",
+    "guest_session_token",
+    "ai_consent_token",
+    "email",
+    "masked_email",
+    "primary_contact",
+    "contact",
+    "contact_email",
+    "emergency_contact",
+}
+
+
+def _redact_inline_pii_for_public(text: str) -> str:
+    """Redacts accidental inline emails, phone numbers (10+ digits), and 12-digit national IDs from free text."""
+    if not isinstance(text, str) or not text:
+        return text
+    # Redact email addresses
+    scrubbed = re.sub(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b", "[redacted-email]", text)
+    # Redact 12-digit national ID patterns (e.g. 1234-5678-9012)
+    scrubbed = re.sub(r"\b\d{4}[\s-]?\d{4}[\s-]?\d{4}\b", "[redacted-id]", scrubbed)
+    # Redact 10+ digit phone numbers (+91-9811122233, 9811122233) without matching ISO dates like 2026-12-20
+    scrubbed = re.sub(r"(?<!\d)(?:\+\d{1,3}[\s-]?)?(?:\d[\s-]?){9}\d(?!\d)", "[redacted-contact]", scrubbed)
+    return scrubbed
+
+
+def _strip_public_private_keys_recursive(obj: Any) -> Any:
+    """Recursively strips ALL PII, chat, auth, internal ID, and booking secrets for unauthenticated public view."""
+    if isinstance(obj, str):
+        return _redact_inline_pii_for_public(obj)
+    if isinstance(obj, list):
+        return [_strip_public_private_keys_recursive(item) for item in obj]
+    if isinstance(obj, dict):
+        cleaned: Dict[str, Any] = {}
+        for k, v in obj.items():
+            k_lower = str(k).strip().lower()
+            if k_lower in PUBLIC_FORBIDDEN_FIELD_KEYS:
+                continue
+            if any(
+                tok in k_lower
+                for tok in (
+                    "email",
+                    "phone",
+                    "aadhaar",
+                    "passport",
+                    "password",
+                    "secret",
+                    "otp",
+                    "payment",
+                    "receipt",
+                    "token",
+                    "pnr",
+                    "pilgrim",
+                    "passenger",
+                    "session_id",
+                    "booking_id",
+                )
+            ):
+                continue
+            cleaned[k] = _strip_public_private_keys_recursive(v)
+        return cleaned
+    return obj
+
 
 def _strip_private_keys_recursive(obj: Any) -> Any:
     """Recursively strips sensitive/private keys from arbitrary JSON-like structures."""
@@ -135,6 +219,46 @@ def sanitize_itinerary_data_for_member(
         if isinstance(cleaned.get("request"), dict):
             cleaned["request"] = _strip_private_keys_recursive(cleaned["request"])
     return cleaned
+
+
+def sanitize_itinerary_data_for_public(
+    data: Any,
+    title_fallback: str = "Vaishno Devi Yatra Itinerary",
+) -> Tuple[Dict[str, Any], Dict[str, Any]]:
+    """
+    Returns `(cleaned_data, travel_summary)` strictly sanitized for anonymous public sharing.
+    Never retains private chat history, booking receipts, internal IDs, emails, or pilgrim PII.
+    """
+    normalized = normalize_itinerary_data(data, title_fallback=title_fallback)
+    summary = extract_itinerary_summary_fields(normalized, title=normalized.get("title") or title_fallback)
+    cleaned = _strip_public_private_keys_recursive(normalized)
+    if not isinstance(cleaned, dict):
+        cleaned = {}
+
+    for key in ("booking_refs", "edit_history", "chat_history", "messages", "pilgrims", "members"):
+        cleaned.pop(key, None)
+
+    req = cleaned.get("request") if isinstance(cleaned.get("request"), dict) else {}
+    origin = cleaned.get("origin") or req.get("origin") or None
+    mode = cleaned.get("mode") or req.get("mode") or None
+    category = cleaned.get("category") or req.get("category") or None
+    pace = cleaned.get("pace") or req.get("pace") or None
+    budget = cleaned.get("budget") or cleaned.get("estimated_budget") or req.get("budget") or None
+
+    travel_summary = {
+        "origin": origin,
+        "destination": summary["destination"],
+        "destinations": summary["destinations"],
+        "start_date": summary["start_date"],
+        "end_date": summary["end_date"],
+        "duration_days": summary["duration_days"],
+        "travellers_count": summary["travellers_count"],
+        "mode": mode,
+        "category": category,
+        "pace": pace,
+        "budget": budget,
+    }
+    return cleaned, travel_summary
 
 
 def activity_to_text(act: Any) -> str:
@@ -409,6 +533,9 @@ def _call_groq_day_regeneration(
         f"day_number={day_num}, non-empty title, and non-empty activities list where each activity has time, duration, activity, place, notes. "
         "Match the language/script of the user instruction for title, activity, and notes if written in Hindi, Urdu, or Punjabi."
     )
+
+    from utils.masking import sanitize_prompt_for_external_ai
+    prompt = sanitize_prompt_for_external_ai(prompt)
 
     try:
         llm = ChatGroq(
@@ -962,11 +1089,16 @@ def preview_itinerary_edit(
     }
 
 
-def generate_guest_itinerary_payload(spec: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+def generate_structured_itinerary_payload(spec: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """
-    Statelessly generates a complete, normalized day-by-day pilgrimage itinerary
-    with sightseeing, transport, hotel, and budget recommendations for guest or
-    authenticated preview without writing to any database.
+    Shared itinerary generation & normalization contract used across:
+    1. Guest itinerary generation
+    2. Authenticated itinerary generation
+    3. AI chat itinerary tool responses
+
+    Statelessly produces a complete day-by-day pilgrimage itinerary with time-wise
+    activities, sightseeing locations, indicative transport & accommodation references,
+    itemized budget breakdown, and practical pilgrimage notes.
     """
     params = dict(spec or {})
     destination = str(params.get("destination") or "Shri Mata Vaishno Devi Shrine").strip() or "Shri Mata Vaishno Devi Shrine"
@@ -1061,6 +1193,21 @@ def generate_guest_itinerary_payload(spec: Optional[Dict[str, Any]] = None) -> D
             })
         normalized_days.append(day_obj)
 
+    extracted_places: List[str] = []
+    seen_places = set()
+    for p_name in sightseeing_places:
+        clean_p = str(p_name or "").strip()
+        if clean_p and clean_p.lower() not in seen_places:
+            seen_places.add(clean_p.lower())
+            extracted_places.append(clean_p)
+    for d in normalized_days:
+        for act in (d.get("activities") or []):
+            if isinstance(act, dict):
+                pl = str(act.get("place") or "").strip()
+                if pl and pl.lower() not in seen_places:
+                    seen_places.add(pl.lower())
+                    extracted_places.append(pl)
+
     title = str(params.get("title") or f"{destination} ({duration_days} Days)").strip()
     nights = max(1, duration_days - 1)
     est_transport = (850 if mode == "train" else 4200) * travellers_count * 2
@@ -1069,9 +1216,28 @@ def generate_guest_itinerary_payload(spec: Optional[Dict[str, Any]] = None) -> D
     est_total = est_transport + est_stay + est_meals
     user_budget = prefs.get("budget")
 
+    recommended_transport = {
+        "mode": mode.title(),
+        "route": f"{origin} to Shri Mata Vaishno Devi Katra (SVDK)",
+        "name": f"Recommended {mode.title()} Connection ({origin} -> Katra)",
+        "indicative_roundtrip_per_person": (850 if mode == "train" else 4200) * 2,
+        "data_tier": "Indicative Estimate",
+        "note": "Verify live seat/ticket availability on IRCTC or official carrier portal.",
+    }
+    recommended_hotel = {
+        "name": "Katra Base Stay / SMVDSB Bhawan (Indicative Reference)",
+        "location": "Katra / Banganga Corridor",
+        "rooms_suggested": max(1, (travellers_count + 1) // 2),
+        "nights": nights,
+        "indicative_per_night": 2400,
+        "data_tier": "Indicative Estimate",
+        "note": "Official Shrine Board Bhawan rooms are reserved at maavaishnodevi.org.",
+    }
+
     normalized = normalize_itinerary_data({
         "title": title,
         "destination": destination,
+        "origin": origin,
         "start_date": start_date,
         "duration_days": duration_days,
         "travellers_count": travellers_count,
@@ -1088,6 +1254,9 @@ def generate_guest_itinerary_payload(spec: Optional[Dict[str, Any]] = None) -> D
             **({"budget": user_budget} if user_budget else {}),
         },
         "days": normalized_days,
+        "sightseeing_places": extracted_places,
+        "transport_summary": recommended_transport,
+        "accommodation_summary": recommended_hotel,
         "budget_evaluation": {
             "transport_estimate": est_transport,
             "accommodation_estimate": est_stay,
@@ -1103,8 +1272,22 @@ def generate_guest_itinerary_payload(spec: Optional[Dict[str, Any]] = None) -> D
             "Book Shrine Board Bhawan (Niharika / Shakti Bhawan) or verified Katra stay in advance.",
             "Carry warm woollens for Bhawan (~1,585 m) and Bhairon Temple (~2,011 m).",
         ],
+        "notes": str(params.get("notes") or f"Pilgrimage itinerary from {origin} to {destination} for {travellers_count} traveller(s) ({pace} pace).").strip(),
     }, title_fallback=title)
     normalized["budget_estimate"] = normalized.get("budget_evaluation")
+    normalized["sightseeing_places"] = extracted_places
+    normalized["transport_summary"] = recommended_transport
+    normalized["accommodation_summary"] = recommended_hotel
+    normalized["origin"] = origin
     return normalized
+
+
+def generate_guest_itinerary_payload(spec: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """
+    Statelessly generates a complete, normalized day-by-day pilgrimage itinerary
+    with sightseeing, transport, hotel, and budget recommendations for guest or
+    authenticated preview without writing to any database.
+    """
+    return generate_structured_itinerary_payload(spec)
 
 

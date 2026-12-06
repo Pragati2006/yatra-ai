@@ -555,7 +555,24 @@ test('Phase 8.8.90 (11,12) — Guest editing/regeneration and login handoff pres
   )[0];
   assert.ok(previewBtn, 'Preview Before & After button must exist in editMode');
   await previewBtn.props.onPress();
-  assert.ok(editedPayloadSent, 'Guest edit preview must invoke previewGuestItineraryEdit');
+  // AUD-015 / Phase 8.8.101: AI-backed regenerate_day requires explicit AI disclosure confirmation first
+  assert.equal(editedPayloadSent, null, 'previewGuestItineraryEdit must wait for AI disclosure ack');
+  detailTree = hDetail.rerender();
+  const aiCheck = hDetail.findElements(
+    detailTree,
+    (el) => el.props?.testID === 'android-itin-ai-disclosure-checkbox'
+  )[0];
+  assert.ok(aiCheck, 'AI disclosure checkbox must appear before Groq-backed day regeneration');
+  await aiCheck.props.onPress();
+  detailTree = hDetail.rerender();
+  const aiAcceptBtn = hDetail.findElements(
+    detailTree,
+    (el) => el.props?.testID === 'android-itin-ai-disclosure-accept-btn'
+  )[0];
+  assert.ok(aiAcceptBtn, 'AI disclosure Accept & Continue button must appear');
+  await aiAcceptBtn.props.onPress();
+  detailTree = hDetail.rerender();
+  assert.ok(editedPayloadSent, 'Guest edit preview must invoke previewGuestItineraryEdit after AI consent');
 
   // Trigger Save to Itineraries -> must navigate to Auth with guestItineraryDraft preserved
   const saveBtn = hDetail.findElements(

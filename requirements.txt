@@ -4,19 +4,21 @@
 # ==============================================================================
 
 # Web Frameworks & ASGI Server
-fastapi>=0.110.0
+fastapi>=0.135.2,<0.137.0
+starlette>=1.3.1
 uvicorn>=0.28.0
 pydantic>=2.0.0
 
 # Data Processing & HTTP Utilities
 pandas>=2.0.0
 requests>=2.31.0
-python-dotenv>=1.0.0
+urllib3>=2.8.0
+python-dotenv>=1.2.2
 beautifulsoup4>=4.12.0
 
 # Database (MongoDB Atlas + SRV DNS Resolution)
 pymongo>=4.6.0
-dnspython>=2.0.0
+dnspython>=2.9.2
 
 # AI & LLM Orchestration
 groq>=0.9.0

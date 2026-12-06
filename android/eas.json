@@ -16,6 +16,16 @@
         "EXPO_PUBLIC_API_URL": "https://yatra-ai-smap.onrender.com"
       }
     },
+    "staging": {
+      "distribution": "internal",
+      "android": {
+        "buildType": "apk"
+      },
+      "env": {
+        "EXPO_PUBLIC_APP_ENV": "staging",
+        "EXPO_PUBLIC_API_URL": ""
+      }
+    },
     "production": {
       "android": {
         "buildType": "apk"

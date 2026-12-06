@@ -1,4 +1,5 @@
 import os
+import re
 import json
 import logging
 from typing import Optional, Dict, Any
@@ -11,7 +12,7 @@ from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from starlette.middleware.base import BaseHTTPMiddleware
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from backend.routes.weather import router as weather_router
 import agents.coordinator as coordinator
 import agents.session_store as session_store
@@ -35,8 +36,17 @@ logger = logging.getLogger(__name__)
 
 
 def is_production_mode() -> bool:
-    env = os.getenv("APP_ENV", os.getenv("ENV", "development")).lower()
+    env = os.getenv("APP_ENV", os.getenv("ENV", "development")).strip().lower()
     return env in ("production", "prod", "live")
+
+
+def is_staging_mode() -> bool:
+    env = os.getenv("APP_ENV", os.getenv("ENV", "development")).strip().lower()
+    return env in ("staging", "stage")
+
+
+def is_strict_deployed_mode() -> bool:
+    return is_production_mode() or is_staging_mode()
 
 
 def is_local_or_lan_origin(origin: str) -> bool:
@@ -69,6 +79,8 @@ def resolve_cors_origins() -> list[str]:
       Localhost and private LAN origins are strictly forbidden in production.
     """
     is_prod = is_production_mode()
+    is_staging = is_staging_mode()
+    is_strict = is_prod or is_staging
     raw_env_origins = os.getenv("CORS_ALLOWED_ORIGINS", "")
     parsed_origins = [o.strip() for o in raw_env_origins.split(",") if o.strip()]
 
@@ -82,7 +94,7 @@ def resolve_cors_origins() -> list[str]:
     ]
 
     allowed: list[str] = []
-    if not is_prod:
+    if not is_strict:
         allowed.extend(dev_localhost_origins)
 
     for origin in parsed_origins:
@@ -91,35 +103,89 @@ def resolve_cors_origins() -> list[str]:
             continue
         if origin.startswith("http://") or origin.startswith("https://"):
             clean_origin = origin.rstrip("/")
-            if is_prod:
+            if is_strict:
+                mode_name = "staging" if is_staging and not is_prod else "production"
                 if not clean_origin.startswith("https://"):
-                    logger.warning("CORS security violation: Insecure HTTP origin '%s' rejected in production mode.", clean_origin)
+                    logger.warning("CORS security violation: Insecure HTTP origin '%s' rejected in %s mode.", clean_origin, mode_name)
                     continue
                 if is_local_or_lan_origin(clean_origin):
-                    logger.warning("CORS security violation: Localhost/private LAN origin '%s' rejected in production mode.", clean_origin)
+                    logger.warning("CORS security violation: Localhost/private LAN origin '%s' rejected in %s mode.", clean_origin, mode_name)
                     continue
             if clean_origin not in allowed:
                 allowed.append(clean_origin)
         else:
             logger.warning("Ignoring malformed CORS origin: '%s'", origin)
 
-    # Always ensure the official Cloudflare Pages web frontend is permitted
-    official_prod_frontend = "https://yatra-ai.pages.dev"
-    if official_prod_frontend not in allowed:
-        allowed.append(official_prod_frontend)
+    # Always ensure the official Cloudflare Pages web frontend is permitted ONLY in non-staging (dev/production).
+    # In staging mode, never silently grant production origin access unless explicitly configured.
+    if not is_staging:
+        official_prod_frontend = "https://yatra-ai.pages.dev"
+        if official_prod_frontend not in allowed:
+            allowed.append(official_prod_frontend)
 
     return allowed
 
 
 is_prod = is_production_mode()
+is_strict_deployed = is_strict_deployed_mode()
+
+
+def validate_production_startup_config() -> None:
+    """Validates mandatory production/staging secrets and staging DB isolation on startup; fails closed."""
+    if is_strict_deployed_mode():
+        from agents.auth_service import validate_and_get_auth_secret
+        validate_and_get_auth_secret()
+    if is_staging_mode():
+        import mongo_db
+        from backend.routes.itineraries import validate_staging_public_frontend_url
+        mongo_db.validate_staging_database_config()
+        validate_staging_public_frontend_url()
+
+
+validate_production_startup_config()
+
+from contextlib import asynccontextmanager
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    validate_production_startup_config()
+    try:
+        from agents.mongo_store import is_mongodb_mode, ensure_indexes
+        if is_mongodb_mode():
+            ensure_indexes()
+    except Exception as exc:
+        logger.debug("MongoDB index check skipped/deferred at startup: %s", exc)
+    try:
+        from agents.auth_service import auth_service
+        auth_service.purge_expired_ephemeral_records()
+    except Exception as exc:
+        logger.debug("Retention cleanup deferred at startup: %s", exc)
+    retention_sched = None
+    try:
+        from agents.privacy_service import get_retention_scheduler
+        retention_sched = get_retention_scheduler()
+        retention_sched.start()
+    except Exception as exc:
+        logger.debug("Periodic retention scheduler deferred at startup: %s", exc)
+    try:
+        yield
+    finally:
+        if retention_sched is not None:
+            try:
+                retention_sched.stop(timeout=2.0)
+            except Exception:
+                pass
+
 
 app = FastAPI(
     title="Yatra AI — Unified Pilgrimage & Tourism Assistant API",
     description="AI-powered Vaishno Devi Yatra Planning and Booking API",
     version="1.0.0",
-    docs_url=None if is_prod else "/docs",
-    redoc_url=None if is_prod else "/redoc",
-    openapi_url=None if is_prod else "/openapi.json",
+    docs_url=None if is_strict_deployed else "/docs",
+    redoc_url=None if is_strict_deployed else "/redoc",
+    openapi_url=None if is_strict_deployed else "/openapi.json",
+    lifespan=lifespan,
 )
 
 
@@ -174,15 +240,38 @@ def unhandled_exception_handler(request: Request, exc: Exception):
         headers={"X-Correlation-ID": cid},
     )
 
-# Dynamic CORS middleware
+CORS_ALLOWED_METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]
+CORS_ALLOWED_HEADERS = [
+    "Authorization",
+    "Content-Type",
+    "Accept",
+    "Origin",
+    "X-Requested-With",
+    "X-CSRF-Token",
+    "X-Guest-Session-Token",
+    "X-Guest-Session-Id",
+    "X-AI-Consent-Token",
+    "X-AI-Consent-Enforce",
+    "X-AI-Consent-Declined",
+    "X-Deletion-Retry-Token",
+    "X-Client-Platform",
+    "X-Correlation-ID",
+    "X-Request-ID",
+    "Cache-Control",
+]
+
+# Dynamic CORS middleware (explicit methods & headers; no wildcard '*')
 cors_allowed = resolve_cors_origins()
 app.add_middleware(
     CORSMiddleware,
     allow_origins=cors_allowed,
     allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_methods=CORS_ALLOWED_METHODS,
+    allow_headers=CORS_ALLOWED_HEADERS,
 )
+# Outermost security headers, request body size guard & route rate-limiter (AUD-010, AUD-011)
+from utils.rate_limiter import RequestSecurityGuardMiddleware
+app.add_middleware(RequestSecurityGuardMiddleware)
 app.include_router(tourism_router)
 app.include_router(weather_router)
 app.include_router(yatra_router)
@@ -190,14 +279,14 @@ app.include_router(auth_router)
 app.include_router(itineraries_router)
 
 class ChatRequest(BaseModel):
-    message: str
-    session_id: str | None = None
+    message: str = Field(..., min_length=1, max_length=16000)
+    session_id: str | None = Field(default=None, max_length=256)
     current_request: dict | None = None
-    current_itinerary: list | None = None
-    last_tourism_place: str | None = None
+    current_itinerary: list | None = Field(default=None, max_length=60)
+    last_tourism_place: str | None = Field(default=None, max_length=256)
     last_itinerary_context: dict | None = None
-    pending_options: list | None = None
-    conversation_language: str | None = None
+    pending_options: list | None = Field(default=None, max_length=100)
+    conversation_language: str | None = Field(default=None, max_length=16)
 
 
 @app.get("/")
@@ -340,10 +429,51 @@ def get_session_owner_id(session_id: str) -> Optional[str]:
     return None
 
 
-def verify_chat_session_access(session_id: Optional[str], http_request: Optional[Request]) -> Optional[Dict[str, Any]]:
-    """Enforces strict conversation ownership for chat and streaming endpoints.
+_SESSION_ID_REGEX = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$")
+
+
+def validate_chat_session_id_format(session_id: Optional[str]) -> Optional[str]:
+    """Validates non-None session identifiers against a strict safe character allowlist."""
+    if session_id is None:
+        return None
+    if not isinstance(session_id, str):
+        raise HTTPException(status_code=400, detail="Malformed session identifier.")
+    if session_id == "":
+        return None
+    cleaned = session_id.strip()
+    if (
+        not cleaned
+        or cleaned != session_id
+        or ".." in cleaned
+        or not _SESSION_ID_REGEX.fullmatch(cleaned)
+    ):
+        raise HTTPException(
+            status_code=400,
+            detail="Malformed session identifier.",
+        )
+    return cleaned
+
+
+def _extract_guest_token(http_request: Optional[Request]) -> Optional[str]:
+    """Extracts guest session capability token strictly from HTTP request header (never URL query params)."""
+    if http_request is None or not hasattr(http_request, "headers"):
+        return None
+    raw = http_request.headers.get("X-Guest-Session-Token")
+    if isinstance(raw, str) and raw.strip():
+        return raw.strip()
+    return None
+
+
+def verify_chat_session_access(
+    session_id: Optional[str],
+    http_request: Optional[Request],
+    *,
+    allow_new_guest_session: bool = True,
+) -> Optional[Dict[str, Any]]:
+    """Enforces strict conversation ownership for chat, streaming, and history endpoints.
     - If session_id is owned by an authenticated user, caller must present a valid token for that user.
-    - If caller is a different user or unauthenticated guest, raises HTTPException(403).
+    - If session_id is an existing unowned guest session, caller over HTTP must present a valid
+      server-issued X-Guest-Session-Token capability bound to that session_id.
     - Returns current authenticated user dict or None.
     """
     current_user = None
@@ -357,6 +487,9 @@ def verify_chat_session_access(session_id: Optional[str], http_request: Optional
         except Exception:
             pass
 
+    if http_request is not None:
+        session_id = validate_chat_session_id_format(session_id)
+
     if not session_id:
         return current_user
 
@@ -364,7 +497,7 @@ def verify_chat_session_access(session_id: Optional[str], http_request: Optional
     owner_uid = get_session_owner_id(session_id)
 
     if owner_uid:
-        if not current_uid or current_uid != owner_uid:
+        if http_request is not None and (not current_uid or current_uid != owner_uid):
             logger.warning(
                 "Access denied: caller %s attempted to access conversation %s owned by %s",
                 current_uid or "anonymous_guest",
@@ -374,6 +507,28 @@ def verify_chat_session_access(session_id: Optional[str], http_request: Optional
             raise HTTPException(
                 status_code=403,
                 detail="Access denied to private conversation session.",
+            )
+        return current_user
+
+    # Unowned session (guest or brand-new)
+    if http_request is not None:
+        existing_session = session_store.get_session(session_id)
+        guest_token = _extract_guest_token(http_request)
+        if existing_session is not None:
+            if not session_store.verify_guest_session_token(session_id, guest_token):
+                raise HTTPException(
+                    status_code=403,
+                    detail="Access denied: valid guest session capability token required.",
+                )
+        elif not allow_new_guest_session:
+            if not current_user:
+                raise HTTPException(
+                    status_code=401,
+                    detail="Authentication or valid guest session capability token required.",
+                )
+            raise HTTPException(
+                status_code=403,
+                detail="Conversation history not found or access denied.",
             )
 
     return current_user
@@ -394,10 +549,59 @@ def sanitize_for_json(data: Any) -> Any:
     return data
 
 
+@app.get("/api/privacy/policy")
+def public_privacy_policy_alias():
+    """Convenience alias returning Privacy Policy, Terms, Grievance Contact, AI Disclosure & Retention."""
+    from agents.privacy_service import get_privacy_policy_bundle
+    return {"status": "success", "privacy": get_privacy_policy_bundle()}
+
+
+def finalize_chat_session_access(
+    result: Any,
+    *,
+    requested_session_id: Optional[str],
+    current_user: Optional[Dict[str, Any]],
+) -> None:
+    """
+    Shared post-turn session persistence helper used by /api/chat and legacy /api/yatra/:
+    links newly created/resumed sessions to authenticated users or attaches issued
+    guest session capability tokens for unowned sessions.
+    """
+    sid = (result or {}).get("session_id") if isinstance(result, dict) else None
+    sid = sid or requested_session_id
+    if current_user is not None:
+        try:
+            from agents.auth_service import auth_service
+            if sid:
+                sess = session_store.get_session(sid)
+                if not sess or not sess.get("user_id") or sess.get("user_id") == current_user["user_id"]:
+                    session_store.update_session_user(sid, current_user["user_id"])
+                    session_store.pop_pending_guest_token(sid)
+                    auth_service.sync_saved_conversation_messages(current_user["user_id"], sid)
+        except Exception as exc:
+            logger.debug("Silently ignored session user update error: %s", exc)
+    else:
+        if sid and isinstance(result, dict):
+            guest_tok = session_store.pop_pending_guest_token(sid)
+            if not guest_tok:
+                guest_tok = session_store.ensure_guest_session_token(sid)
+            if guest_tok:
+                result["guest_session_token"] = guest_tok
+
+
 @app.post("/api/chat")
 def chat(request: ChatRequest, response: Response = None, http_request: Request = None):
-    # Enforce session ownership
+    if http_request is not None:
+        from backend.routes.auth import verify_csrf_protection
+        verify_csrf_protection(http_request)
+    # Enforce session ownership & external AI disclosure consent
     current_user = verify_chat_session_access(request.session_id, http_request)
+    from agents.auth_service import auth_service
+    auth_service.verify_http_ai_disclosure_consent(
+        http_request,
+        user=current_user,
+        session_id=request.session_id,
+    )
     calling_user_id = current_user.get("user_id") if current_user else None
 
     try:
@@ -434,18 +638,12 @@ def chat(request: ChatRequest, response: Response = None, http_request: Request 
             },
         )
 
-    # Link session to authenticated user if signed in
-    if current_user is not None:
-        try:
-            from agents.auth_service import auth_service
-            sid = (result or {}).get("session_id") or request.session_id
-            if sid:
-                sess = session_store.get_session(sid)
-                if not sess or not sess.get("user_id") or sess.get("user_id") == current_user["user_id"]:
-                    session_store.update_session_user(sid, current_user["user_id"])
-                    auth_service.sync_saved_conversation_messages(current_user["user_id"], sid)
-        except Exception as exc:
-            logger.debug("Silently ignored session user update error: %s", exc)
+    # Link session to authenticated user if signed in, or attach new guest capability token
+    finalize_chat_session_access(
+        result,
+        requested_session_id=request.session_id,
+        current_user=current_user,
+    )
 
     if response is not None:
         timing = (result or {}).get("timing") or {}
@@ -461,8 +659,17 @@ def chat_stream(request: ChatRequest, http_request: Request = None):
     from fastapi.responses import StreamingResponse
     import json
 
-    # Enforce session ownership
+    if http_request is not None:
+        from backend.routes.auth import verify_csrf_protection
+        verify_csrf_protection(http_request)
+    # Enforce session ownership & external AI disclosure consent
     stream_user = verify_chat_session_access(request.session_id, http_request)
+    from agents.auth_service import auth_service
+    auth_service.verify_http_ai_disclosure_consent(
+        http_request,
+        user=stream_user,
+        session_id=request.session_id,
+    )
     calling_user_id = stream_user.get("user_id") if stream_user else None
 
     # Link session to authenticated user if signed in before stream begins
@@ -492,6 +699,17 @@ def chat_stream(request: ChatRequest, http_request: Request = None):
                 conversation_language=request.conversation_language,
             )
             for event in stream_gen:
+                if (
+                    stream_user is None
+                    and isinstance(event, dict)
+                    and event.get("type") == "done"
+                    and isinstance(event.get("response"), dict)
+                ):
+                    done_sid = event["response"].get("session_id") or request.session_id
+                    if done_sid:
+                        g_tok = session_store.pop_pending_guest_token(done_sid) or session_store.ensure_guest_session_token(done_sid)
+                        if g_tok:
+                            event["response"]["guest_session_token"] = g_tok
                 yield f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
         except Exception as exc:
             stream_has_error = True
@@ -539,44 +757,13 @@ def chat_stream(request: ChatRequest, http_request: Request = None):
 def get_chat_history(session_id: str, http_request: Request = None):
     """
     Returns persistent chat history for a session in chronological order.
-    Returns an empty message list for unknown or new sessions without creating a session record.
-    Enforces per-user data isolation: rejects unauthorized access if session is owned by a user.
-    Raises HTTPException 500 on database retrieval errors.
+    Enforces per-user data isolation for authenticated sessions AND requires a valid
+    server-issued X-Guest-Session-Token capability for guest history retrieval.
+    Raises HTTPException 401/403 on unauthorized access, or 500 on database retrieval errors.
     """
     try:
         from agents.auth_service import auth_service
-        # Verify ownership if session is bound to an authenticated user
-        session_obj = session_store.get_session(session_id)
-        owner_user_id = session_obj.get("user_id") if session_obj else None
-
-        doc_owner_id = None
-        if not owner_user_id:
-            if auth_service.is_mongodb():
-                try:
-                    from agents import mongo_store
-                    conv_coll = mongo_store._get_coll("auth_saved_conversations")
-                    d = conv_coll.find_one({"$or": [{"conversation_id": session_id}, {"_id": session_id}]})
-                    if d:
-                        doc_owner_id = d.get("user_id")
-                except Exception:
-                    pass
-            else:
-                import sqlite3
-                try:
-                    with sqlite3.connect(auth_service.db_path, timeout=5.0) as conn:
-                        row = conn.cursor().execute("SELECT user_id FROM saved_conversations WHERE conversation_id = ?", (session_id,)).fetchone()
-                        if row:
-                            doc_owner_id = row[0]
-                except Exception:
-                    pass
-
-        target_owner_id = owner_user_id or doc_owner_id
-        if target_owner_id and http_request is not None:
-            from backend.routes.auth import extract_session_token
-            token = extract_session_token(http_request)
-            current_user = auth_service.get_user_by_session_token(token) if token else None
-            if not current_user or current_user.get("user_id") != target_owner_id:
-                raise HTTPException(status_code=403, detail="Access denied to private conversation history.")
+        verify_chat_session_access(session_id, http_request, allow_new_guest_session=False)
 
         messages = session_store.get_messages(session_id)
         if not messages:

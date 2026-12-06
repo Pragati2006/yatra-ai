@@ -10,11 +10,20 @@ import {
   getAuthToken,
   saveAuthToken,
   clearAuthToken,
+  getGuestSessionToken,
+  saveGuestSessionToken,
+  clearGuestSessionTokens,
   getStoredBackendUrl,
   setStoredBackendUrl,
 } from '../utils/storage';
 import * as storage from '../utils/storage';
 import { CURATED_FLIGHTS, filterAndSortFlights } from '../utils/flightCatalog.js';
+import {
+  AI_DISCLOSURE_VERSION,
+  getMobileAiConsentToken,
+  setMobileAiDisclosureAck,
+} from '../utils/privacyConfig.js';
+import * as privacyConfig from '../utils/privacyConfig.js';
 
 const STATIC_CATALOG_TTL_MS = 10 * 60 * 1000; // 10 minutes
 const WEATHER_CACHE_TTL_MS = 5 * 60 * 1000;   // 5 minutes
@@ -53,6 +62,31 @@ const dedupedFetch = (key, fetcher) => {
   return promise;
 };
 
+let activeGuestSessionId = null;
+
+export const ensureGuestSession = async (preferredSessionId = null) => {
+  const candidate = (preferredSessionId || activeGuestSessionId || '').trim();
+  if (candidate && typeof getGuestSessionToken === 'function') {
+    const existing = await getGuestSessionToken(candidate).catch(() => null);
+    if (existing) {
+      activeGuestSessionId = candidate;
+      return { session_id: candidate, guest_session_token: existing };
+    }
+  }
+  const res = await request('/api/auth/guest-session', {
+    method: 'POST',
+    timeoutMs: DEFAULT_REQUEST_TIMEOUT_MS,
+    body: candidate ? { session_id: candidate } : {},
+  });
+  const sid = res?.session_id || candidate || null;
+  const tok = res?.guest_session_token || null;
+  if (sid && tok && typeof saveGuestSessionToken === 'function') {
+    await saveGuestSessionToken(sid, tok);
+    activeGuestSessionId = sid;
+  }
+  return { session_id: sid, guest_session_token: tok };
+};
+
 export const clearUserSessionCaches = () => {
   for (const key of Array.from(responseCache.keys())) {
     if (key.startsWith('history:')) {
@@ -77,18 +111,82 @@ export const DEFAULT_PRODUCTION_BACKEND = 'https://yatra-ai-smap.onrender.com';
 export const DEFAULT_EMULATOR_BACKEND = 'http://10.0.2.2:8000';
 export const DEFAULT_LOCALHOST_BACKEND = 'http://127.0.0.1:8000';
 
-export const getInitialDefaultBackend = () => {
+export const isAndroidStaging = () => {
+  const envVal = (
+    (typeof process !== 'undefined' && process.env?.EXPO_PUBLIC_APP_ENV) ||
+    Constants?.expoConfig?.extra?.appEnv ||
+    ''
+  ).toString().trim().toLowerCase();
+  return envVal === 'staging' || envVal === 'stage';
+};
+
+export const isAndroidProduction = () => {
+  if (isAndroidStaging()) {
+    return false;
+  }
+  if (typeof __DEV__ !== 'undefined') {
+    return !__DEV__;
+  }
+  return typeof process !== 'undefined' && process.env?.NODE_ENV === 'production';
+};
+
+export const getAllowedProductionHosts = ({ isStaging = isAndroidStaging(), envApiUrl = typeof process !== 'undefined' ? process.env?.EXPO_PUBLIC_API_URL : '' } = {}) => {
+  const hosts = [];
+  const addFromUrl = (raw) => {
+    if (!raw || typeof raw !== 'string') return;
+    try {
+      const u = new URL(raw.trim());
+      if (u.protocol === 'https:' && u.hostname) hosts.push(u.hostname.toLowerCase());
+    } catch {
+      // ignore malformed config
+    }
+  };
+  if (isStaging) {
+    // In staging builds, ONLY permit explicit staging HTTPS hosts (never fallback to prod)
+    addFromUrl(envApiUrl);
+    return Array.from(new Set(hosts.filter((h) => h !== 'yatra-ai-smap.onrender.com')));
+  }
+  addFromUrl(DEFAULT_PRODUCTION_BACKEND);
+  if (envApiUrl) {
+    addFromUrl(envApiUrl);
+  }
+  const extraApiUrl = Constants?.expoConfig?.extra?.apiUrl;
+  if (extraApiUrl && typeof extraApiUrl === 'string') {
+    addFromUrl(extraApiUrl);
+  }
+  return Array.from(new Set(hosts));
+};
+
+export const getInitialDefaultBackend = ({
+  isStaging = isAndroidStaging(),
+  isProd = isAndroidProduction(),
+  envApiUrl = typeof process !== 'undefined' ? process.env?.EXPO_PUBLIC_API_URL : '',
+} = {}) => {
+  const allowedHosts = getAllowedProductionHosts({ isStaging, envApiUrl });
+  if (isStaging) {
+    if (envApiUrl && typeof envApiUrl === 'string') {
+      const candidate = envApiUrl.trim().replace(/\/+$/, '');
+      const check = validateBackendUrl(candidate, { isDev: false, isProd: false, isStaging: true, allowedHosts });
+      if (check.isValid) return check.baseUrl;
+    }
+    // Fail closed in staging: NEVER fall back to DEFAULT_PRODUCTION_BACKEND or app.json extra prod url
+    return '';
+  }
   // 1. Check EXPO_PUBLIC_API_URL from environment (Expo build-time or runtime)
-  if (typeof process !== 'undefined' && process.env?.EXPO_PUBLIC_API_URL) {
-    return process.env.EXPO_PUBLIC_API_URL.trim().replace(/\/+$/, '');
+  if (envApiUrl && typeof envApiUrl === 'string') {
+    const candidate = envApiUrl.trim().replace(/\/+$/, '');
+    const check = validateBackendUrl(candidate, { isDev: !isProd, isProd, allowedHosts });
+    if (check.isValid) return check.baseUrl;
   }
   // 2. Check app.json / eas.json extra config
   const extraApiUrl = Constants?.expoConfig?.extra?.apiUrl;
   if (extraApiUrl && typeof extraApiUrl === 'string') {
-    return extraApiUrl.trim().replace(/\/+$/, '');
+    const candidate = extraApiUrl.trim().replace(/\/+$/, '');
+    const check = validateBackendUrl(candidate, { isDev: !isProd, isProd, allowedHosts });
+    if (check.isValid) return check.baseUrl;
   }
-  // 3. In production mode (standalone APK / release bundle), default to live Render backend
-  if (typeof __DEV__ !== 'undefined' && !__DEV__) {
+  // 3. In production mode (standalone APK / release bundle), default strictly to live Render backend
+  if (isProd) {
     return DEFAULT_PRODUCTION_BACKEND;
   }
   // 4. Default for local emulator development
@@ -130,8 +228,12 @@ export const invalidateSessionLocally = async (reason = 'session_expired') => {
     await storage.removeStoredUser();
   }
   if (typeof storage.clearBookingDraft === 'function') {
-    await storage.clearBookingDraft();
+    await storage.clearBookingDraft(null, { clearAllScopes: true });
   }
+  if (typeof privacyConfig?.clearMobileConsentRecords === 'function') {
+    await privacyConfig.clearMobileConsentRecords();
+  }
+  activeGuestSessionId = null;
   notifyAuthInvalidated(reason);
 };
 
@@ -149,17 +251,35 @@ export const initApiConfig = async ({ force = false } = {}) => {
 
   _initApiPromise = (async () => {
     try {
+      const isStaging = isAndroidStaging();
+      const isProd = isAndroidProduction();
+      const allowedHosts = getAllowedProductionHosts({ isStaging });
       const stored = await getStoredBackendUrl();
       if (stored) {
-        const validation = validateBackendUrl(stored, { isDev: true });
+        const validation = validateBackendUrl(stored, {
+          isDev: !isProd && !isStaging,
+          isProd,
+          isStaging,
+          allowedHosts,
+        });
         if (validation.isValid) {
           activeBaseUrl = validation.baseUrl;
           isConfiguredState = true;
           configErrorState = '';
           return { ok: true, baseUrl: activeBaseUrl };
         }
+        if (isProd || isStaging) {
+          // Reject & clear untrusted production/staging backend override stored in AsyncStorage
+          await setStoredBackendUrl('').catch(() => {});
+        }
       }
-      const defaultUrl = getInitialDefaultBackend();
+      const defaultUrl = getInitialDefaultBackend({ isStaging, isProd });
+      if (isStaging && !defaultUrl) {
+        activeBaseUrl = '';
+        isConfiguredState = false;
+        configErrorState = 'Staging build requires an explicitly configured HTTPS staging backend URL (production fallback is forbidden).';
+        return { ok: false, error: configErrorState, baseUrl: '' };
+      }
       activeBaseUrl = defaultUrl;
       isConfiguredState = true;
       configErrorState = '';
@@ -178,10 +298,19 @@ export const initApiConfig = async ({ force = false } = {}) => {
 };
 
 /**
- * Updates the backend URL and safely clears previous tokens to prevent leakage
+ * Updates the backend URL and safely clears previous tokens to prevent leakage.
+ * Rejects arbitrary overrides in production builds.
  */
 export const setBackendUrl = async (newUrl) => {
-  const validation = validateBackendUrl(newUrl, { isDev: true });
+  const isStaging = isAndroidStaging();
+  const isProd = isAndroidProduction();
+  const allowedHosts = getAllowedProductionHosts({ isStaging });
+  const validation = validateBackendUrl(newUrl, {
+    isDev: !isProd && !isStaging,
+    isProd,
+    isStaging,
+    allowedHosts,
+  });
   if (!validation.isValid) {
     return { ok: false, error: validation.error };
   }
@@ -250,7 +379,21 @@ async function request(endpoint, options = {}) {
   if (cleanBase.endsWith('/api') && endpoint.startsWith('/api/')) {
     cleanBase = cleanBase.slice(0, -4);
   }
-  const url = `${cleanBase}${endpoint}`;
+
+  // AUD-016: Validate target base URL BEFORE attaching any tokens or dispatching fetch
+  const isProd = isAndroidProduction();
+  const allowedHosts = getAllowedProductionHosts();
+  const baseValidation = validateBackendUrl(cleanBase, {
+    isDev: !isProd,
+    isProd,
+    allowedHosts,
+  });
+  if (!baseValidation.isValid) {
+    const blockedErr = new Error(baseValidation.error || 'Untrusted API backend host rejected before dispatch.');
+    blockedErr.code = 'UNTRUSTED_BACKEND_URL';
+    throw blockedErr;
+  }
+  const url = `${baseValidation.baseUrl}${endpoint}`;
 
   const requestHeaders = {
     'Content-Type': 'application/json',
@@ -266,6 +409,40 @@ async function request(endpoint, options = {}) {
     requestHeaders['Authorization'] = `Bearer ${token}`;
   } else if (requiresAuth) {
     throw new Error('Authentication required for this operation.');
+  }
+
+  // Attach guest session capability token header for matching session_id if stored
+  let resolvedGuestSid = body?.session_id || requestHeaders['X-Guest-Session-Id'] || null;
+  if (!requestHeaders['X-Guest-Session-Token']) {
+    if (!resolvedGuestSid && typeof endpoint === 'string') {
+      const histMatch = endpoint.match(/\/api\/chat\/history\/([^/?#]+)/);
+      if (histMatch && histMatch[1]) {
+        try {
+          resolvedGuestSid = decodeURIComponent(histMatch[1]);
+        } catch {
+          resolvedGuestSid = histMatch[1];
+        }
+      } else if (endpoint.includes('/api/itineraries/guest/')) {
+        resolvedGuestSid = activeGuestSessionId;
+      }
+    }
+    if (resolvedGuestSid && typeof getGuestSessionToken === 'function') {
+      const guestTok = await getGuestSessionToken(resolvedGuestSid);
+      if (guestTok) {
+        requestHeaders['X-Guest-Session-Token'] = guestTok;
+        if (!requestHeaders['X-Guest-Session-Id']) {
+          requestHeaders['X-Guest-Session-Id'] = resolvedGuestSid;
+        }
+      }
+    }
+  }
+
+  if (!requestHeaders['X-AI-Consent-Token'] && typeof getMobileAiConsentToken === 'function') {
+    const scopeKey = hadBearerToken ? 'auth' : (resolvedGuestSid ? `guest:${resolvedGuestSid}` : null);
+    const aiTok = await getMobileAiConsentToken(scopeKey).catch(() => null);
+    if (aiTok) {
+      requestHeaders['X-AI-Consent-Token'] = aiTok;
+    }
   }
 
   const fetchOptionsBase = {
@@ -398,23 +575,25 @@ export const sendChat = async (messageData) => {
         last_tourism_place: messageData.last_tourism_place || null,
         last_itinerary_context: messageData.last_itinerary_context || null,
         pending_options: messageData.pending_options || null,
-        ...(messageData.conversation_language && messageData.conversation_language !== 'auto'
-          ? { conversation_language: messageData.conversation_language }
-          : {}),
+        conversation_language: messageData.conversation_language || 'auto',
       };
 
-  return request('/api/chat', {
+  const res = await request('/api/chat', {
     method: 'POST',
     body: payload,
     timeoutMs: 45000, // 45s for LLM orchestration
   });
+  if (res?.session_id && res?.guest_session_token && typeof saveGuestSessionToken === 'function') {
+    await saveGuestSessionToken(res.session_id, res.guest_session_token);
+  }
+  return res;
 };
 
-export const sendChatMessage = async (text, sessionId = null, conversationLanguage = null) => {
+export const sendChatMessage = async (text, sessionId = null, conversationLanguage = 'auto') => {
   const res = await sendChat({
     message: text,
     session_id: sessionId,
-    conversation_language: conversationLanguage,
+    conversation_language: conversationLanguage || 'auto',
   });
   if (!res) {
     return {
@@ -744,18 +923,112 @@ export const requestOtp = async (email) => {
   });
 };
 
-export const verifyOtp = async (email, otpCode) => {
+export const verifyOtp = async (email, otpCode, consentMeta = {}) => {
+  const payload = { email, otp_code: otpCode };
+  if (consentMeta.declaredAge !== undefined && consentMeta.declaredAge !== null) {
+    payload.declared_age = consentMeta.declaredAge;
+  }
+  if (consentMeta.isAdultConfirmed !== undefined) {
+    payload.is_adult_confirmed = consentMeta.isAdultConfirmed;
+  }
+  if (consentMeta.policyAccepted !== undefined) {
+    payload.policy_accepted = consentMeta.policyAccepted;
+  }
+  if (consentMeta.policyVersion) {
+    payload.policy_version = consentMeta.policyVersion;
+  }
+  if (consentMeta.termsVersion) {
+    payload.terms_version = consentMeta.termsVersion;
+  }
   const res = await request('/api/auth/verify-otp', {
     method: 'POST',
     timeoutMs: WAKEUP_TIMEOUT_MS,
     maxRetries: 0,
-    body: { email, otp_code: otpCode },
+    body: payload,
   });
 
   if (res && res.session_token) {
     clearUserSessionCaches();
-    await saveAuthToken(res.session_token);
+    activeGuestSessionId = null;
+    if (typeof privacyConfig?.clearGuestMobileAiConsentRecord === 'function') {
+      await privacyConfig.clearGuestMobileAiConsentRecord();
+    }
+    const tokenStorageResult = await saveAuthToken(res.session_token);
+    res._tokenStorage = tokenStorageResult;
   }
+  return res;
+};
+
+export const fetchPrivacyPolicy = async () => {
+  const tok = await getAuthToken();
+  const headers = {};
+  if (!tok && activeGuestSessionId && typeof getGuestSessionToken === 'function') {
+    const gTok = await getGuestSessionToken(activeGuestSessionId);
+    if (gTok) {
+      headers['X-Guest-Session-Id'] = activeGuestSessionId;
+      headers['X-Guest-Session-Token'] = gTok;
+    }
+  }
+  return request('/api/auth/privacy-policy', {
+    method: 'GET',
+    headers,
+    timeoutMs: DEFAULT_REQUEST_TIMEOUT_MS,
+  });
+};
+
+export const recordPolicyConsent = async (consentPayload = {}) => {
+  const payload = { ...consentPayload };
+  const tok = await getAuthToken();
+  const reqHeaders = {};
+  if (!tok && payload.ai_disclosure_accepted) {
+    try {
+      const preferredSid =
+        payload.session_id ||
+        (payload.subject_key && payload.subject_key !== 'guest' ? payload.subject_key : null);
+      const guestSess = await ensureGuestSession(preferredSid);
+      if (guestSess?.session_id) {
+        payload.session_id = guestSess.session_id;
+        reqHeaders['X-Guest-Session-Id'] = guestSess.session_id;
+      }
+      if (guestSess?.guest_session_token) {
+        reqHeaders['X-Guest-Session-Token'] = guestSess.guest_session_token;
+      }
+    } catch {
+      // ignore if offline; server enforces session-bound consent when reachable
+    }
+  }
+  const res = await request('/api/auth/consent', {
+    method: 'POST',
+    timeoutMs: DEFAULT_REQUEST_TIMEOUT_MS,
+    headers: reqHeaders,
+    body: payload,
+  });
+  const saved = res?.consent;
+  if (saved?.ai_consent_token && typeof setMobileAiDisclosureAck === 'function') {
+    const resolvedSid = saved.session_id || payload.session_id || null;
+    const scopeKey = tok ? 'auth' : (resolvedSid ? `guest:${resolvedSid}` : null);
+    await setMobileAiDisclosureAck(
+      saved.ai_disclosure_version || AI_DISCLOSURE_VERSION,
+      saved.ai_consent_token,
+      { scopeKey }
+    );
+  }
+  return res;
+};
+
+export const deleteUserAccount = async ({
+  confirmDeletion = true,
+  confirmationPhrase = 'DELETE MY ACCOUNT',
+} = {}) => {
+  const res = await request('/api/auth/account', {
+    method: 'DELETE',
+    timeoutMs: DEFAULT_REQUEST_TIMEOUT_MS,
+    body: {
+      confirm_deletion: confirmDeletion,
+      confirmation_phrase: confirmationPhrase,
+    },
+  });
+  await clearUserSessionCaches();
   return res;
 };
 
@@ -772,6 +1045,9 @@ export const logout = async () => {
   try {
     await request('/api/auth/logout', { method: 'POST', maxRetries: 0 });
   } finally {
+    if (typeof clearGuestSessionTokens === 'function') {
+      await clearGuestSessionTokens();
+    }
     await invalidateSessionLocally('logout');
   }
 };
@@ -846,10 +1122,17 @@ export const undoItineraryEdit = async (itineraryId, expectedRevision = null) =>
   });
 };
 
-export const createItineraryInvite = async (itineraryId, { role = 'VIEWER', expiresInHours = 72 } = {}) => {
+export const createItineraryInvite = async (
+  itineraryId,
+  { role = 'VIEWER', expiresInHours = 72, accessMode = 'COLLAB_INVITE' } = {}
+) => {
   return request(`/api/itineraries/${encodeURIComponent(itineraryId)}/shares`, {
     method: 'POST',
-    body: { role, expires_in_hours: expiresInHours },
+    body: {
+      role: accessMode === 'PUBLIC_READ' ? 'VIEWER' : role,
+      expires_in_hours: expiresInHours,
+      access_mode: accessMode,
+    },
   });
 };
 
@@ -914,6 +1197,16 @@ export const generateGuestItinerary = async (params) => {
   });
 };
 
+export const generateAuthenticatedItinerary = async (params) => {
+  clearUserSessionCaches();
+  return request('/api/itineraries/generate', {
+    method: 'POST',
+    body: params,
+    timeoutMs: WAKEUP_TIMEOUT_MS,
+    maxRetries: 0,
+  });
+};
+
 export const previewGuestItineraryEdit = async (itineraryData, editPayload) => {
   return request('/api/itineraries/guest/edit/preview', {
     method: 'POST',
@@ -953,6 +1246,64 @@ export const saveBooking = async (bookingData) => {
     method: 'POST',
     body: bookingData,
   });
+};
+
+export const fetchBookingPdf = async (bookingId) => {
+  if (!bookingId || !String(bookingId).trim()) {
+    throw new Error('Missing booking reference ID for PDF download.');
+  }
+  await initApiConfig();
+  const token = await getAuthToken();
+  if (!token) {
+    const authErr = new Error('Authentication required to download your booking PDF pass. Please sign in.');
+    authErr.status = 401;
+    throw authErr;
+  }
+  const cleanId = encodeURIComponent(String(bookingId).trim());
+  const url = `${activeBaseUrl}/api/yatra/booking/${cleanId}/pdf`;
+
+  const response = await fetch(url, {
+    method: 'GET',
+    headers: {
+      Authorization: `Bearer ${token}`,
+      Accept: 'application/pdf',
+    },
+  });
+
+  if (response.status === 401) {
+    await invalidateSessionLocally('session_expired');
+    const err = new Error('Your session expired. Please sign in again to download your PDF pass.');
+    err.status = 401;
+    err.authInvalidated = true;
+    throw err;
+  }
+
+  if (!response.ok) {
+    let detail = `Failed to download booking PDF (HTTP ${response.status}).`;
+    try {
+      const errJson = await response.json();
+      detail = errJson?.detail?.message || errJson?.detail || detail;
+    } catch {
+      // keep default detail
+    }
+    const err = new Error(detail);
+    err.status = response.status;
+    throw err;
+  }
+
+  const arrayBuffer = await response.arrayBuffer();
+  const { Buffer } = await import('buffer');
+  const buf = Buffer.from(arrayBuffer);
+  if (buf.length < 8 || buf.slice(0, 5).toString('ascii') !== '%PDF-') {
+    throw new Error('Server did not return a valid PDF document.');
+  }
+
+  return {
+    base64: buf.toString('base64'),
+    byteLength: buf.length,
+    filename: `Pilgrim_Pass_${String(bookingId).trim().replace(/[^\w-]/g, '')}.pdf`,
+    contentType: 'application/pdf',
+  };
 };
 
 export default {
@@ -1000,6 +1351,9 @@ export default {
   triggerRpaBooking,
   requestOtp,
   verifyOtp,
+  fetchPrivacyPolicy,
+  recordPolicyConsent,
+  deleteUserAccount,
   getAuthMe,
   logout,
   logoutUser,
@@ -1019,6 +1373,7 @@ export default {
   revokeItineraryInvite,
   acceptItineraryInvite,
   generateGuestItinerary,
+  generateAuthenticatedItinerary,
   previewGuestItineraryEdit,
   getGuestItinerarySession,
   setGuestItinerarySession,
@@ -1028,4 +1383,5 @@ export default {
   saveConversation,
   getSavedBookings,
   saveBooking,
+  fetchBookingPdf,
 };

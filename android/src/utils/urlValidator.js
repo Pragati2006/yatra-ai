@@ -5,6 +5,7 @@
  * Enforces HTTPS for all public network domains.
  */
 
+export const DEFAULT_PRODUCTION_BACKEND_HOST = 'yatra-ai-smap.onrender.com';
 export const APPROVED_TUNNEL_HOST_PATTERN = /^[a-z0-9][a-z0-9-]{1,62}\.trycloudflare\.com$/;
 
 /**
@@ -20,7 +21,11 @@ export const APPROVED_TUNNEL_HOST_PATTERN = /^[a-z0-9][a-z0-9-]{1,62}\.trycloudf
  */
 export const isPrivateNetworkHost = (hostname) => {
   if (!hostname || typeof hostname !== 'string') return false;
-  const lower = hostname.toLowerCase().trim();
+  const trimmed = hostname.trim();
+  if (!trimmed || trimmed.endsWith('.') || trimmed.includes('*') || trimmed.includes('@') || /\s/.test(trimmed)) {
+    return false;
+  }
+  const lower = trimmed.toLowerCase();
 
   // Localhost names
   if (lower === 'localhost' || lower === '127.0.0.1' || lower === '::1') {
@@ -67,9 +72,43 @@ export const isPrivateNetworkHost = (hostname) => {
   return false;
 };
 
-export const isApprovedHost = (hostname, { isDev = false, allowedHosts = [] } = {}) => {
+export const isApprovedHost = (hostname, { isDev = false, isProd = false, isStaging = false, allowedHosts = [] } = {}) => {
   if (!hostname || typeof hostname !== 'string') return false;
-  const lower = hostname.toLowerCase().trim();
+  const trimmed = hostname.trim();
+  if (!trimmed || trimmed.endsWith('.') || trimmed.includes('*') || trimmed.includes('@') || /\s/.test(trimmed)) {
+    return false;
+  }
+  const lower = trimmed.toLowerCase();
+
+  if (isStaging) {
+    // In staging builds, reject private/local hosts and strictly forbid the production backend host.
+    if (isPrivateNetworkHost(lower) || lower === DEFAULT_PRODUCTION_BACKEND_HOST) {
+      return false;
+    }
+    const stagingAllowed = new Set();
+    for (const host of allowedHosts) {
+      if (host && typeof host === 'string' && !host.includes('*')) {
+        const nh = host.toLowerCase().trim();
+        if (nh && !nh.endsWith('.') && nh !== DEFAULT_PRODUCTION_BACKEND_HOST) {
+          stagingAllowed.add(nh);
+        }
+      }
+    }
+    return stagingAllowed.has(lower);
+  }
+
+  if (isProd) {
+    // In production builds, reject private network / localhost / wildcard overrides;
+    // permit strictly approved production backend hosts (explicit allowlist + default Render service).
+    if (isPrivateNetworkHost(lower)) {
+      return false;
+    }
+    const prodAllowed = new Set([DEFAULT_PRODUCTION_BACKEND_HOST]);
+    for (const host of allowedHosts) {
+      if (host && typeof host === 'string') prodAllowed.add(host.toLowerCase().trim());
+    }
+    return prodAllowed.has(lower);
+  }
 
   // 1. Private local development networks (including emulator, localhost, LAN IPs)
   if (isPrivateNetworkHost(lower)) {
@@ -118,14 +157,16 @@ export const getPresetUrls = () => [
   { label: 'Localhost (127.0.0.1:8000)', url: 'http://127.0.0.1:8000' },
 ];
 
-export const validateBackendUrl = (rawUrl, { isDev = false, allowedHosts = [] } = {}) => {
+export const validateBackendUrl = (rawUrl, { isDev = false, isProd = false, isStaging = false, allowedHosts = [] } = {}) => {
   const normalized = normalizeUrl(rawUrl);
   if (!normalized) {
     return {
       isValid: false,
       baseUrl: '',
       sanitizedUrl: '',
-      error: 'Backend URL cannot be empty.',
+      error: isStaging
+        ? 'Staging backend URL must be explicitly configured (production fallback is forbidden).'
+        : 'Backend URL cannot be empty.',
     };
   }
 
@@ -162,23 +203,49 @@ export const validateBackendUrl = (rawUrl, { isDev = false, allowedHosts = [] } 
 
   const isPrivate = isPrivateNetworkHost(parsed.hostname);
 
-  // Require HTTPS for public network domains
-  if (!isPrivate && parsed.protocol !== 'https:') {
+  // Require HTTPS for all public network domains, staging, and production endpoints
+  if ((isProd || isStaging || !isPrivate) && parsed.protocol !== 'https:') {
     return {
       isValid: false,
       baseUrl: '',
       sanitizedUrl: '',
-      error: 'Public backend connections strictly require HTTPS. HTTP is only permitted for private local-network development addresses (e.g. 192.168.x.x, 10.x.x.x, 10.0.2.2).',
+      error: isStaging
+        ? 'Staging backend connections strictly require HTTPS on an explicit staging host.'
+        : isProd
+          ? 'Production backend connections strictly require HTTPS on the approved production host.'
+          : 'Public backend connections strictly require HTTPS. HTTP is only permitted for private local-network development addresses (e.g. 192.168.x.x, 10.x.x.x, 10.0.2.2).',
+    };
+  }
+
+  if (parsed.hostname && parsed.hostname.endsWith('.')) {
+    return {
+      isValid: false,
+      baseUrl: '',
+      sanitizedUrl: '',
+      error: `Untrusted backend origin rejected: "${parsed.hostname}".`,
+    };
+  }
+
+  if ((isProd || isStaging) && parsed.port && parsed.port !== '443') {
+    return {
+      isValid: false,
+      baseUrl: '',
+      sanitizedUrl: '',
+      error: `Untrusted port "${parsed.port}" rejected in ${isStaging ? 'staging' : 'production'}.`,
     };
   }
 
   // Check host approval policy
-  if (!isApprovedHost(parsed.hostname, { isDev, allowedHosts })) {
+  if (!isApprovedHost(parsed.hostname, { isDev, isProd, isStaging, allowedHosts })) {
     return {
       isValid: false,
       baseUrl: '',
       sanitizedUrl: '',
-      error: `Untrusted backend origin rejected: "${parsed.hostname}". Allowed origins are private development networks (192.168.x.x, 10.x.x.x, 10.0.2.2, localhost) or verified *.trycloudflare.com tunnels.`,
+      error: isStaging
+        ? `Untrusted or forbidden staging backend origin rejected: "${parsed.hostname}". Production host fallback is forbidden in staging.`
+        : isProd
+          ? `Untrusted backend origin rejected: "${parsed.hostname}". Production builds permit only "${DEFAULT_PRODUCTION_BACKEND_HOST}".`
+          : `Untrusted backend origin rejected: "${parsed.hostname}". Allowed origins are private development networks (192.168.x.x, 10.x.x.x, 10.0.2.2, localhost) or approved development tunnels.`,
     };
   }
 

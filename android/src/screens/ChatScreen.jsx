@@ -10,6 +10,7 @@ import {
   KeyboardAvoidingView,
   Keyboard,
   Platform,
+  Modal,
 } from 'react-native';
 import { colors } from '../theme/colors';
 import { spacing } from '../theme/spacing';
@@ -23,6 +24,7 @@ import * as Speech from 'expo-speech';
 import { chatManager } from '../services/chatManager';
 import { registerSpeechEngine, stopAndroidSpeech } from '../utils/tts';
 import { useLanguage } from '../i18n/LanguageContext';
+import { useAuth } from '../context/AuthContext';
 
 registerSpeechEngine(Speech);
 import {
@@ -34,7 +36,14 @@ import {
   getAuthMe,
   logoutUser,
   subscribeAuthInvalidation,
+  recordPolicyConsent,
 } from '../services/api';
+import {
+  AI_DISCLOSURE_VERSION,
+  DEFAULT_PRIVACY_BUNDLE,
+  hasAcceptedCurrentAiDisclosure,
+  setMobileAiDisclosureAck,
+} from '../utils/privacyConfig';
 import {
   getStoredUser,
   setStoredUser,
@@ -64,6 +73,7 @@ const INITIAL_WELCOME_MESSAGE = {
 
 export default function ChatScreen({ navigation, route }) {
   const { t, chatLanguagePref, textAlign, rowDirection, shortLang, themeColors } = useLanguage();
+  const { user: authUser, refreshAuth, signOut } = useAuth();
   const [messages, setMessages] = useState(() => chatManager.getState().messages);
   const [loading, setLoading] = useState(() => chatManager.getState().isGenerating);
   const [backendUrl, setBackendUrl] = useState('');
@@ -71,7 +81,11 @@ export default function ChatScreen({ navigation, route }) {
   const [latency, setLatency] = useState(null);
   const [modalVisible, setModalVisible] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
-  const [user, setUser] = useState(null);
+  const [user, setUser] = useState(authUser || null);
+
+  useEffect(() => {
+    setUser(authUser || null);
+  }, [authUser]);
   const [sessionId, setSessionId] = useState(() => chatManager.getState().activeSessionId);
   const [activeTripRequest, setActiveTripRequest] = useState(() => chatManager.getState().activeTripRequest);
   const flatListRef = useRef(null);
@@ -123,6 +137,9 @@ export default function ChatScreen({ navigation, route }) {
   }, [route?.params?.sessionId, route?.params?.loadedAt]);
 
   const [isKeyboardVisible, setIsKeyboardVisible] = useState(false);
+  const [aiDisclosureVisible, setAiDisclosureVisible] = useState(false);
+  const [pendingAiPromptText, setPendingAiPromptText] = useState(null);
+  const [aiAckChecked, setAiAckChecked] = useState(false);
 
   const safeScrollToEnd = (animated = true) => {
     try {
@@ -178,13 +195,7 @@ export default function ChatScreen({ navigation, route }) {
   };
 
   const handleLogout = async () => {
-    try {
-      await logoutUser();
-    } catch {
-      // Ensure local session cleanup always completes offline
-    }
-    await removeStoredUser();
-    await clearAuthToken();
+    await signOut();
     await clearBookingDraft();
     setUser(null);
   };
@@ -206,6 +217,11 @@ export default function ChatScreen({ navigation, route }) {
   }, [messages, sessionId]);
 
   const loadUser = async () => {
+    const restored = await refreshAuth({ silent: Boolean(authUser) });
+    if (restored) {
+      setUser(restored);
+      return;
+    }
     const token = await getAuthToken();
     const u = await getStoredUser();
     if (!token) {
@@ -214,21 +230,6 @@ export default function ChatScreen({ navigation, route }) {
       return;
     }
     if (u) setUser(u);
-
-    try {
-      const me = await getAuthMe();
-      if (me?.authenticated && me?.user) {
-        await setStoredUser(me.user);
-        setUser(me.user);
-      } else if (me && me.authenticated === false) {
-        setUser(null);
-      }
-    } catch (err) {
-      if (err?.status === 401 || err?.authInvalidated) {
-        setUser(null);
-      }
-      // Keep cached profile on transient network/cold-start errors
-    }
   };
 
   const checkHealth = async (retryCount = 0) => {
@@ -252,8 +253,17 @@ export default function ChatScreen({ navigation, route }) {
     t('welcome.prompt4', 'Plan a 3-day Katra trip from Delhi'),
   ];
 
-  const handleSend = async (text) => {
+  const handleSend = async (text, { bypassAiAck = false } = {}) => {
     if (!text || !text.trim()) return;
+
+    if (!bypassAiAck) {
+      const acked = await hasAcceptedCurrentAiDisclosure();
+      if (!acked) {
+        setPendingAiPromptText(text);
+        setAiDisclosureVisible(true);
+        return;
+      }
+    }
 
     await stopAndroidSpeech({ speech: Speech });
 
@@ -432,6 +442,123 @@ export default function ChatScreen({ navigation, route }) {
           checkHealth();
         }}
       />
+
+      {/* 7. External AI (Groq) Disclosure & Consent Modal (AUD-015) */}
+      <Modal
+        visible={aiDisclosureVisible}
+        transparent={true}
+        animationType="fade"
+        onRequestClose={() => {
+          setAiDisclosureVisible(false);
+          setPendingAiPromptText(null);
+        }}
+      >
+        <View style={{ flex: 1, backgroundColor: 'rgba(20, 6, 10, 0.65)', justifyContent: 'center', padding: 18 }}>
+          <View style={{ backgroundColor: '#FFFFFF', borderRadius: 16, padding: 18, borderWidth: 1.5, borderColor: '#E5D2AD' }}>
+            <Text style={{ fontSize: 16, fontWeight: '800', color: colors.primary, marginBottom: 6 }}>
+              {DEFAULT_PRIVACY_BUNDLE.ai_disclosure.title}
+            </Text>
+            <Text style={{ fontSize: 12.5, color: '#2A2020', lineHeight: 18, marginBottom: 8 }}>
+              {DEFAULT_PRIVACY_BUNDLE.ai_disclosure.summary}
+            </Text>
+            {DEFAULT_PRIVACY_BUNDLE.ai_disclosure.what_is_sent.map((line, i) => (
+              <Text key={i} style={{ fontSize: 11.5, color: '#4A3B32', lineHeight: 17, marginBottom: 4 }}>
+                • {line}
+              </Text>
+            ))}
+            {DEFAULT_PRIVACY_BUNDLE.ai_disclosure.user_guidance.map((line, i) => (
+              <Text key={`g-${i}`} style={{ fontSize: 11.5, color: '#7F1D1D', lineHeight: 17, marginBottom: 4 }}>
+                • {line}
+              </Text>
+            ))}
+            <TouchableOpacity
+              testID="android-ai-disclosure-checkbox"
+              onPress={() => setAiAckChecked((v) => !v)}
+              activeOpacity={0.75}
+              style={{
+                flexDirection: 'row',
+                alignItems: 'flex-start',
+                gap: 10,
+                backgroundColor: '#F8F4EC',
+                borderRadius: 10,
+                borderWidth: 1,
+                borderColor: '#E5D2AD',
+                padding: 10,
+                marginTop: 8,
+                marginBottom: 12,
+              }}
+            >
+              <View
+                style={{
+                  width: 20,
+                  height: 20,
+                  borderRadius: 5,
+                  borderWidth: 1.5,
+                  borderColor: aiAckChecked ? colors.primary : '#9C8A7A',
+                  backgroundColor: aiAckChecked ? colors.primary : '#FFFFFF',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  marginTop: 2,
+                }}
+              >
+                {aiAckChecked && <Text style={{ color: '#FFFFFF', fontSize: 12, fontWeight: '800' }}>✓</Text>}
+              </View>
+              <Text style={{ flex: 1, fontSize: 11.5, color: '#4A3B32', lineHeight: 17 }}>
+                {DEFAULT_PRIVACY_BUNDLE.ai_disclosure.acknowledgment_label}
+              </Text>
+            </TouchableOpacity>
+            <View style={{ flexDirection: 'row', justifyContent: 'flex-end', gap: 10 }}>
+              <TouchableOpacity
+                onPress={() => {
+                  setAiDisclosureVisible(false);
+                  setPendingAiPromptText(null);
+                  setAiAckChecked(false);
+                }}
+                style={{ paddingVertical: 8, paddingHorizontal: 12, borderRadius: 8, borderWidth: 1, borderColor: '#D1D5DB' }}
+              >
+                <Text style={{ fontWeight: '700', color: '#374151', fontSize: 12.5 }}>Cancel</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                testID="android-ai-disclosure-accept-btn"
+                disabled={!aiAckChecked}
+                onPress={async () => {
+                  let consentToken = null;
+                  try {
+                    const consentRes = await recordPolicyConsent({
+                      ai_disclosure_accepted: true,
+                      ai_disclosure_version: AI_DISCLOSURE_VERSION,
+                      session_id: sessionId || undefined,
+                      scope: 'external_ai_groq',
+                    });
+                    consentToken = consentRes?.consent?.ai_consent_token || null;
+                    if (consentRes?.consent?.session_id && consentRes.consent.session_id !== sessionId) {
+                      chatManager.setActiveSessionId?.(consentRes.consent.session_id);
+                    }
+                  } catch {
+                    // server validates consent token when live
+                  }
+                  await setMobileAiDisclosureAck(AI_DISCLOSURE_VERSION, consentToken);
+                  const promptToDispatch = pendingAiPromptText;
+                  setAiDisclosureVisible(false);
+                  setPendingAiPromptText(null);
+                  setAiAckChecked(false);
+                  if (promptToDispatch) {
+                    await handleSend(promptToDispatch, { bypassAiAck: true });
+                  }
+                }}
+                style={{
+                  paddingVertical: 8,
+                  paddingHorizontal: 14,
+                  borderRadius: 8,
+                  backgroundColor: aiAckChecked ? colors.primary : '#D1D5DB',
+                }}
+              >
+                <Text style={{ fontWeight: '800', color: '#FFFFFF', fontSize: 12.5 }}>Accept &amp; Send</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+      </Modal>
     </KeyboardAvoidingView>
   );
 }

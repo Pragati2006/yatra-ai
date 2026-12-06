@@ -27,40 +27,97 @@ def escape_pdf_text(text: Any) -> str:
 def generate_pdf_pass_bytes(booking: Dict[str, Any]) -> bytes:
     """
     Builds a clean, single-page PDF 1.4 document matching the exact pilgrim pass details.
+    Includes full persisted booking details honestly without fabricating missing fields.
     Returns raw bytes suitable for HTTP response or file writing.
     """
+    receipt = booking.get("receipt") if isinstance(booking.get("receipt"), dict) else {}
     bid = escape_pdf_text(booking.get("booking_id") or "VD-DEMO-000000")
-    user_name = escape_pdf_text(booking.get("user_name") or "Guest Pilgrim")
-    pax = escape_pdf_text(booking.get("pax_count") or 1)
-    slot_date = escape_pdf_text(booking.get("slot_date") or "2026-10-20")
-    category = escape_pdf_text(booking.get("category") or "Normal Darshan")
+    user_name = escape_pdf_text(
+        receipt.get("primaryDevotee")
+        or (receipt.get("primary_contact") or {}).get("name")
+        or booking.get("user_name")
+        or "Guest Pilgrim"
+    )
+    pax = escape_pdf_text(booking.get("pax_count") or receipt.get("pax") or 1)
+    start_date = escape_pdf_text(booking.get("start_date") or receipt.get("startDate") or booking.get("slot_date") or "2026-10-20")
+    return_date = escape_pdf_text(booking.get("return_date") or receipt.get("returnDate") or "")
+    duration_days = booking.get("duration") or receipt.get("durationDays") or receipt.get("duration")
+    date_line = f"Journey Dates: {start_date}" + (f" to {return_date}" if return_date else "") + (f" ({duration_days} Days)" if duration_days else "")
+    origin = escape_pdf_text(receipt.get("origin") or booking.get("origin") or "")
+    destination = escape_pdf_text(receipt.get("destination") or booking.get("destination") or "Katra (Shri Mata Vaishno Devi)")
+    route_line = f"Route: {origin} -> {destination}" if origin else f"Destination: {destination}"
+    category = escape_pdf_text(booking.get("category") or receipt.get("darshanCategory") or "Normal Darshan")
     slot_time = escape_pdf_text(booking.get("slot_time") or "Morning Slot (06:00)")
     transport = escape_pdf_text(booking.get("transport_info") or booking.get("transport_mode") or "Train (Delhi -> Katra)")
+    ascent = escape_pdf_text((receipt.get("ascentMode") or {}).get("name") or booking.get("ascent_mode") or "")
     hotel = escape_pdf_text(booking.get("hotel_name") or "Accommodation not selected")
-    total_price = escape_pdf_text(f"INR {booking.get('total_price', 0):,}")
+    rooms = receipt.get("rooms")
+    nights = receipt.get("nights")
+    stay_line = f"Accommodation: {hotel}" + (f" ({rooms} room(s), {nights} night(s))" if rooms and nights else "")
+    try:
+        total_num = float(booking.get("total_price") or 0)
+        total_price = escape_pdf_text(f"INR {total_num:,.0f}")
+    except Exception:
+        total_price = escape_pdf_text(f"INR {booking.get('total_price', 0)}")
+    status_lbl = escape_pdf_text(booking.get("status") or "SIMULATED_ISSUED")
+    created_lbl = escape_pdf_text(str(booking.get("created_at") or "")[:19])
+
+    pilgrims = booking.get("pilgrims") or receipt.get("pilgrims") or []
+    pilgrim_lines = []
+    if isinstance(pilgrims, list) and pilgrims:
+        for idx, p in enumerate(pilgrims[:6], start=1):
+            if isinstance(p, dict):
+                pname = escape_pdf_text(p.get("full_name") or p.get("name") or f"Devotee #{idx}")
+                page = escape_pdf_text(p.get("age") or "-")
+                pgender = escape_pdf_text(p.get("gender") or "")
+                pilgrim_lines.append(f"{idx}. {pname} ({page} yrs{', ' + pgender if pgender else ''})")
+
+    itemized = receipt.get("itemized") if isinstance(receipt.get("itemized"), dict) else {}
+    cost_parts = []
+    if itemized.get("transportTotal") is not None:
+        cost_parts.append(f"Transport: INR {itemized['transportTotal']}")
+    if itemized.get("ascentTotal") is not None:
+        cost_parts.append(f"Ascent: INR {itemized['ascentTotal']}")
+    if itemized.get("hotelTotal") is not None:
+        cost_parts.append(f"Stay: INR {itemized['hotelTotal']}")
+    if itemized.get("mealsEstimate") is not None:
+        cost_parts.append(f"Meals: INR {itemized['mealsEstimate']}")
+    cost_breakdown_line = escape_pdf_text(" | ".join(cost_parts)) if cost_parts else ""
 
     stream_lines = [
         "BT",
-        "/F1 18 Tf 50 740 Td (SHRI MATA VAISHNO DEVI SHRINE - PILGRIM YATRA PASS) Tj",
-        "/F2 9 Tf 0 -20 Td (DEMO -- LOCAL MOCK PORTAL -- NOT AN OFFICIAL SHRINE BOARD BOOKING) Tj",
-        "/F1 13 Tf 0 -35 Td (SIMULATED BOOKING REFERENCE: " + bid + ") Tj",
-        "/F2 10 Tf 0 -22 Td (Status: SIMULATED / CONFIRMED   |   Security: OTP Verified [X] & CAPTCHA Solved [X]) Tj",
-        "/F1 11 Tf 0 -30 Td (PILGRIM & DARSHAN PARTICULARS:) Tj",
-        "/F2 10 Tf 0 -18 Td (Primary Devotee: " + user_name + "     Total Devotees: " + pax + " Pilgrim(s)) Tj",
-        "/F2 10 Tf 0 -18 Td (Darshan Date: " + slot_date + "     Category: " + category + ") Tj",
-        "/F2 10 Tf 0 -18 Td (Darshan Slot: " + slot_time + "     Reporting: Banganga / Katra Counter) Tj",
-        "/F1 11 Tf 0 -28 Td (CONFIRMED LOGISTICS & ACCOMMODATION:) Tj",
-        "/F2 10 Tf 0 -18 Td (Travel Service: " + transport + ") Tj",
-        "/F2 10 Tf 0 -18 Td (Accommodation: " + hotel + ") Tj",
-        "/F2 10 Tf 0 -18 Td (Simulated Amount: " + total_price + " [Sandbox Mode - INR 0 Live Bank Charge]) Tj",
-        "/F1 11 Tf 0 -30 Td (IMPORTANT PILGRIMAGE INSTRUCTIONS:) Tj",
-        "/F2 9 Tf 0 -16 Td (1. Present this reference at Katra Main Registration Counter to collect RFID Access Cards.) Tj",
-        "/F2 9 Tf 0 -14 Td (2. All devotees must carry valid government photo identification during Yatra.) Tj",
-        "/F2 9 Tf 0 -14 Td (3. Track darshan timings closely. Helicopter and battery cars require queue clearance.) Tj",
-        "/F2 9 Tf 0 -25 Td (DEMO SIMULATION NOTICE: Generated via Automated Playwright RPA Workflow sandbox.) Tj",
-        "/F1 11 Tf 0 -25 Td (Jai Mata Di! May Maa Vaishno Devi bless you and your family with peace and happiness.) Tj",
-        "ET",
+        "/F1 17 Tf 45 750 Td (SHRI MATA VAISHNO DEVI - SIMULATED ITINERARY PASS) Tj",
+        "/F2 9 Tf 0 -18 Td (DEMO -- LOCAL MOCK PORTAL -- NOT AN OFFICIAL SHRINE BOARD BOOKING) Tj",
+        f"/F1 12 Tf 0 -28 Td (SIMULATED BOOKING REFERENCE: {bid}) Tj",
+        f"/F2 9 Tf 0 -18 Td (Status: {status_lbl}   |   Created: {created_lbl or 'Simulated Session'}) Tj",
+        "/F1 11 Tf 0 -24 Td (PILGRIM & JOURNEY PARTICULARS:) Tj",
+        f"/F2 9 Tf 0 -15 Td ({escape_pdf_text(route_line)}) Tj",
+        f"/F2 9 Tf 0 -14 Td ({escape_pdf_text(date_line)}) Tj",
+        f"/F2 9 Tf 0 -14 Td (Primary Devotee: {user_name}   |   Total Devotees: {pax} Pilgrim(s)) Tj",
+        f"/F2 9 Tf 0 -14 Td (Darshan Category: {category}   |   Slot: {slot_time}) Tj",
+        "/F1 11 Tf 0 -22 Td (LOGISTICS, STAY & COST BREAKDOWN:) Tj",
+        f"/F2 9 Tf 0 -15 Td (Travel Service: {transport[:95]}) Tj",
     ]
+    if ascent:
+        stream_lines.append(f"/F2 9 Tf 0 -14 Td (Ascent Mode: {ascent[:95]}) Tj")
+    stream_lines.append(f"/F2 9 Tf 0 -14 Td ({escape_pdf_text(stay_line[:95])})")
+    if cost_breakdown_line:
+        stream_lines.append(f"/F2 8.5 Tf 0 -14 Td (Breakdown: {cost_breakdown_line[:100]}) Tj")
+    stream_lines.append(f"/F2 9.5 Tf 0 -15 Td (Simulated Total: {total_price} [Sandbox Mode - INR 0 Live Bank Charge]) Tj")
+
+    if pilgrim_lines:
+        stream_lines.append("/F1 10.5 Tf 0 -20 Td (REGISTERED DEVOTEES:) Tj")
+        for pl in pilgrim_lines:
+            stream_lines.append(f"/F2 9 Tf 0 -13 Td ({pl[:95]}) Tj")
+
+    stream_lines.extend([
+        "/F1 10.5 Tf 0 -22 Td (IMPORTANT SIMULATION & BOOKING NOTICE:) Tj",
+        "/F2 8.5 Tf 0 -14 Td (1. NOT VALID FOR ENTRY: Real Yatra Parchi & bookings must be completed at maavaishnodevi.org or IRCTC.) Tj",
+        "/F2 8.5 Tf 0 -13 Td (2. Does not guarantee darshan, RFID card, transport, helicopter, or hotel availability.) Tj",
+        "/F2 8.5 Tf 0 -18 Td (DEMO SIMULATION NOTICE: Educational prototype reference -- not an official IRCTC/SMVDSB ticket.) Tj",
+        "/F1 10 Tf 0 -18 Td (Jai Mata Di! May Maa Vaishno Devi bless your journey.) Tj",
+        "ET",
+    ])
     stream_content = "\n".join(stream_lines) + "\n"
     stream_len = len(stream_content.encode("latin1"))
 

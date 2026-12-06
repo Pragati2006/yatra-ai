@@ -20,6 +20,11 @@ import {
   saveBooking,
   setAuthToken,
 } from '../services/api';
+import {
+  saveWebBookingDraft,
+  getWebBookingDraft,
+  clearWebBookingDraft,
+} from '../utils/bookingDraftStorage.js';
 import { useLanguage } from '../i18n/LanguageContext';
 
 const STEPS = [
@@ -180,6 +185,10 @@ export default function YatraBooking({
   const [confirmationData, setConfirmationData] = useState(null);
   const [confirming, setConfirming] = useState(false);
   const [planRevisionNotice, setPlanRevisionNotice] = useState('');
+  const [resumableDraftNotice, setResumableDraftNotice] = useState(null);
+  const bookingCompletedRef = React.useRef(false);
+  const skipNextWebDraftSaveRef = React.useRef(false);
+  const lastOwnerScopeRef = React.useRef(activeUser?.user_id || activeUser?.email || 'guest');
 
   const loadSightseeing = async () => {
     try {
@@ -293,8 +302,52 @@ export default function YatraBooking({
     }
   };
 
+  const resetBookingFlowState = ({ clearDraft = true } = {}) => {
+    bookingCompletedRef.current = false;
+    skipNextWebDraftSaveRef.current = true;
+    if (clearDraft) {
+      clearWebBookingDraft(activeUser?.user_id || activeUser?.email || null);
+    }
+    setConfirmationData(null);
+    setConfirming(false);
+    setErrorMsg('');
+    setPlanRevisionNotice('');
+    setResumableDraftNotice(null);
+    setCurrentStep(1);
+    setSessionId(null);
+    setPlanVersion(1);
+    sessionStorage.removeItem('yatra_session_id');
+    sessionStorage.removeItem('yatra_plan_version');
+    setAvailableOptions([]);
+    setSelectedOption(null);
+    setSelectedHotel(null);
+    setSelectedPlaces([]);
+    setSightseeingChoice(null);
+    setItineraryDays([]);
+    setFeasiblePlaces([]);
+    setInfeasiblePlaces([]);
+    setBudgetEvaluation(null);
+    setIncludeHotel(true);
+    setIncludeTransport(true);
+    setOwnVehicle(false);
+    setTripRequest(null);
+    setPilgrims([
+      { full_name: activeUser?.name || '', age: '', gender: 'Male' },
+      { full_name: '', age: '', gender: 'Male' },
+    ]);
+    setPrimaryContact({
+      name: activeUser?.name || '',
+      email: activeUser?.email || '',
+      phone: activeUser?.phone || '',
+    });
+    setPrefilledFields(new Set());
+  };
+
   const applyNavPayload = (payload) => {
     if (!payload) return;
+    bookingCompletedRef.current = false;
+    setConfirmationData(null);
+    setResumableDraftNotice(null);
     if (payload.planningMode) {
       setPlanningMode(payload.planningMode);
     } else if (payload.sessionId || payload.request || payload.itinerary || payload.options || payload.queryText) {
@@ -390,12 +443,107 @@ export default function YatraBooking({
 
   const [prevSearchParams, setPrevSearchParams] = useState(initialSearchParams);
 
-  if (initialSearchParams !== prevSearchParams) {
-    setPrevSearchParams(initialSearchParams);
-    if (initialSearchParams) {
-      applyNavPayload(initialSearchParams);
+  useEffect(() => {
+    if (initialSearchParams !== prevSearchParams) {
+      setPrevSearchParams(initialSearchParams);
+      if (initialSearchParams) {
+        applyNavPayload(initialSearchParams);
+      }
     }
-  }
+  }, [initialSearchParams]);
+
+  // Restore scoped incomplete draft on mount / account swap when no explicit handoff params exist
+  useEffect(() => {
+    const scopeKey = activeUser?.user_id || activeUser?.email || null;
+    const ownerChanged = lastOwnerScopeRef.current !== (scopeKey || 'guest');
+    if (ownerChanged) {
+      lastOwnerScopeRef.current = scopeKey || 'guest';
+      skipNextWebDraftSaveRef.current = true;
+      setConfirmationData(null);
+      bookingCompletedRef.current = false;
+    }
+
+    const hasExplicitHandoff = Boolean(
+      initialSearchParams?.queryText ||
+      initialSearchParams?.sessionId ||
+      initialSearchParams?.itinerary ||
+      initialSearchParams?.options ||
+      initialSearchParams?.handoffId
+    );
+    if (hasExplicitHandoff) return;
+
+    const draft = getWebBookingDraft(scopeKey);
+    if (draft) {
+      skipNextWebDraftSaveRef.current = true;
+      if (draft.planningMode) setPlanningMode(draft.planningMode);
+      if (draft.tripRequest) setTripRequest(draft.tripRequest);
+      if (draft.selectedOption) setSelectedOption(draft.selectedOption);
+      if (Array.isArray(draft.availableOptions)) setAvailableOptions(draft.availableOptions);
+      if (draft.selectedHotel) setSelectedHotel(draft.selectedHotel);
+      if (Array.isArray(draft.pilgrims) && draft.pilgrims.length > 0) setPilgrims(draft.pilgrims);
+      if (draft.primaryContact) setPrimaryContact(draft.primaryContact);
+      if (draft.includeHotel !== undefined) setIncludeHotel(Boolean(draft.includeHotel));
+      if (draft.includeTransport !== undefined) setIncludeTransport(Boolean(draft.includeTransport));
+      if (draft.ownVehicle !== undefined) setOwnVehicle(Boolean(draft.ownVehicle));
+      if (Array.isArray(draft.itineraryDays)) setItineraryDays(draft.itineraryDays);
+      if (draft.currentStep && Number(draft.currentStep) > 1 && Number(draft.currentStep) < 4) {
+        setCurrentStep(draft.currentStep);
+      }
+      setResumableDraftNotice({
+        origin: draft.tripRequest?.origin || 'Not set',
+        pax: draft.tripRequest?.pax || draft.pilgrims?.length || 1,
+        step: draft.currentStep || 1,
+      });
+    } else if (ownerChanged) {
+      setResumableDraftNotice(null);
+    }
+  }, [activeUser?.user_id, activeUser?.email]);
+
+  // Auto-save incomplete Web booking draft scoped strictly to current identity
+  useEffect(() => {
+    if (skipNextWebDraftSaveRef.current) {
+      skipNextWebDraftSaveRef.current = false;
+      return;
+    }
+    if (bookingCompletedRef.current || confirmationData || currentStep === 4 || currentStep === 7 || currentStep === 'confirmation') {
+      return;
+    }
+    if (!planningMode) return;
+    const scopeKey = activeUser?.user_id || activeUser?.email || null;
+    saveWebBookingDraft(
+      {
+        planningMode,
+        currentStep,
+        tripRequest,
+        selectedOption,
+        availableOptions,
+        selectedHotel,
+        pilgrims,
+        primaryContact,
+        includeHotel,
+        includeTransport,
+        ownVehicle,
+        itineraryDays,
+      },
+      scopeKey
+    );
+  }, [
+    planningMode,
+    currentStep,
+    tripRequest,
+    selectedOption,
+    availableOptions,
+    selectedHotel,
+    pilgrims,
+    primaryContact,
+    includeHotel,
+    includeTransport,
+    ownVehicle,
+    itineraryDays,
+    confirmationData,
+    activeUser?.user_id,
+    activeUser?.email,
+  ]);
 
   // Auto-search or initialize if parameters provided
   useEffect(() => {
@@ -631,6 +779,14 @@ export default function YatraBooking({
         gender: p.gender || 'Male',
       })) : [{ full_name: userName, age: 35, gender: 'Male' }];
 
+      const hasMinorPilgrim = formattedPilgrims.some((p) => Number(p.age) < 18);
+      const hasAdultPilgrim = formattedPilgrims.some((p) => Number(p.age) >= 18);
+      if (hasMinorPilgrim && !hasAdultPilgrim) {
+        setErrorMsg('Under-18 unaccompanied bookings are restricted. Please include at least one adult pilgrim (18+).');
+        setConfirming(false);
+        return;
+      }
+
       const data = await confirmBooking({
         option: selectedOption,
         pax: tripRequest?.pax || formattedPilgrims.length || 1,
@@ -642,6 +798,7 @@ export default function YatraBooking({
         session_id: sessionId,
         plan_version: planVersion || 1,
         pilgrims: formattedPilgrims,
+        minor_guardian_acknowledged: hasMinorPilgrim ? hasAdultPilgrim : undefined,
         primary_contact: primaryContact,
         hotel_selected: includeHotel,
         transport_selected: includeTransport,
@@ -653,6 +810,10 @@ export default function YatraBooking({
       });
 
       if (data && data.status === 'success') {
+        bookingCompletedRef.current = true;
+        skipNextWebDraftSaveRef.current = true;
+        clearWebBookingDraft(activeUser?.user_id || activeUser?.email || null);
+        setResumableDraftNotice(null);
         setConfirmationData(data);
         setCurrentStep(7);
         // Persist booking to authenticated user account (Requirement 7)
@@ -671,6 +832,7 @@ export default function YatraBooking({
               session_id: sessionId,
               plan_version: planVersion || 1,
               pilgrims: formattedPilgrims,
+              minor_guardian_acknowledged: hasMinorPilgrim ? hasAdultPilgrim : undefined,
               primary_contact: primaryContact,
               hotel_selected: includeHotel,
               transport_selected: includeTransport,
@@ -678,7 +840,12 @@ export default function YatraBooking({
               start_date: selectedOption?.slot?.slot_date || tripRequest?.start_date,
               return_date: tripRequest?.return_date,
               duration: tripRequest?.duration_days,
-              receipt: data.receipt || {},
+              receipt: {
+                ...(data.receipt || {}),
+                origin: tripRequest?.origin || '',
+                destination: tripRequest?.destination || 'Katra (Shri Mata Vaishno Devi)',
+                itinerary: itineraryDays && itineraryDays.length > 0 ? { days: itineraryDays } : undefined,
+              },
             });
           } catch (e) {
             console.warn('Booking persistence warning:', e);
@@ -1272,6 +1439,43 @@ export default function YatraBooking({
             );
           })()}
 
+          {/* Resumable Incomplete Draft Notice */}
+          {resumableDraftNotice && currentStep !== 4 && currentStep !== 7 && (
+            <div style={{
+              background: '#FEF3C7',
+              border: '1.5px solid #F59E0B',
+              color: '#92400E',
+              borderRadius: '10px',
+              padding: '10px 14px',
+              marginBottom: '1rem',
+              fontSize: '0.84rem',
+              display: 'flex',
+              justifyContent: 'space-between',
+              alignItems: 'center',
+              gap: '10px',
+            }}>
+              <div>
+                <b>Incomplete Booking Draft Restored</b> ({resumableDraftNotice.origin} &bull; {resumableDraftNotice.pax} pax)
+              </div>
+              <button
+                type="button"
+                onClick={() => resetBookingFlowState({ clearDraft: true })}
+                style={{
+                  background: '#FFFFFF',
+                  border: '1px solid #D97706',
+                  color: '#92400E',
+                  borderRadius: '6px',
+                  padding: '4px 10px',
+                  fontSize: '0.78rem',
+                  fontWeight: 700,
+                  cursor: 'pointer',
+                }}
+              >
+                Start Fresh
+              </button>
+            </div>
+          )}
+
           {/* Plan Revision & Invalidation Notice */}
           {planRevisionNotice && (
             <div style={{
@@ -1639,6 +1843,10 @@ export default function YatraBooking({
                 }
               }}
               onNavigateToConfirmation={(confirmedResult) => {
+                bookingCompletedRef.current = true;
+                skipNextWebDraftSaveRef.current = true;
+                clearWebBookingDraft(activeUser?.user_id || activeUser?.email || null);
+                setResumableDraftNotice(null);
                 setConfirmationData(confirmedResult);
                 setCurrentStep(4);
                 window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -1675,8 +1883,10 @@ export default function YatraBooking({
                       email: activeUser?.email,
                       pax_count: tripRequest?.pax || formattedPilgrims.length || 1,
                       origin: tripRequest?.origin || '',
-                      destination: 'Katra (Shri Mata Vaishno Devi)',
+                      destination: tripRequest?.destination || 'Katra (Shri Mata Vaishno Devi)',
                       slot_date: selectedOption?.slot?.slot_date || tripRequest?.start_date || '2026-10-20',
+                      return_date: tripRequest?.return_date,
+                      duration: tripRequest?.duration_days,
                       category: selectedOption?.slot?.category || 'Normal Darshan',
                       slot_time: selectedOption?.slot?.slot_time || 'Morning (06:00)',
                       transport_info: ownVehicle ? 'Personal Vehicle / Car' : (!includeTransport ? 'Self-arranged Transport' : (selectedOption?.transport?.name || (tripRequest?.origin ? `${selectedOption?.transport?.mode || 'Train'} from ${tripRequest.origin}` : `${selectedOption?.transport?.mode || 'Train'} to Katra`))),
@@ -1690,6 +1900,7 @@ export default function YatraBooking({
                       hotel_selected: includeHotel,
                       transport_selected: includeTransport,
                       own_vehicle: ownVehicle,
+                      itinerary: itineraryDays && itineraryDays.length > 0 ? { days: itineraryDays } : undefined,
                     },
                   }).catch((err) => console.warn('Account sync notice:', err));
                 }
@@ -1735,8 +1946,7 @@ export default function YatraBooking({
               }}
               onReturnHome={onReturnHome}
               onStartNewBooking={() => {
-                setConfirmationData(null);
-                setCurrentStep(1);
+                resetBookingFlowState({ clearDraft: true });
                 window.scrollTo({ top: 0, behavior: 'smooth' });
               }}
             />

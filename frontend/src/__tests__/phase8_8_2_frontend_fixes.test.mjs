@@ -28,16 +28,24 @@ describe('Phase 8.8.2: Base URL & Chat Streaming URL Resolution', () => {
     assert.equal(config.baseUrl, 'https://yatra-ai-smap.onrender.com');
   });
 
-  it('2. Production mode with explicit approved onrender.com URL succeeds', () => {
-    const config = resolveApiConfig('https://my-backend-instance.onrender.com/', { isDev: false, isProd: true });
-    assert.equal(config.isMisconfigured, false);
-    assert.equal(config.baseUrl, 'https://my-backend-instance.onrender.com');
+  it('2. Production mode accepts pinned official Render backend and rejects sibling *.onrender.com', () => {
+    const pinned = resolveApiConfig('https://yatra-ai-smap.onrender.com/', { isDev: false, isProd: true });
+    assert.equal(pinned.isMisconfigured, false);
+    assert.equal(pinned.baseUrl, 'https://yatra-ai-smap.onrender.com');
+
+    const sibling = resolveApiConfig('https://my-backend-instance.onrender.com/', { isDev: false, isProd: true });
+    assert.equal(sibling.isMisconfigured, true);
+    assert.match(sibling.errorMessage, /Untrusted backend origin rejected/);
   });
 
-  it('3. Production mode with explicit trycloudflare.com tunnel succeeds', () => {
-    const config = resolveApiConfig('https://secure-gate-77.trycloudflare.com', { isDev: false, isProd: true });
-    assert.equal(config.isMisconfigured, false);
-    assert.equal(config.baseUrl, 'https://secure-gate-77.trycloudflare.com');
+  it('3. Development mode permits trycloudflare.com tunnel while production rejects wildcard tunnels', () => {
+    const devTunnel = resolveApiConfig('https://secure-gate-77.trycloudflare.com', { isDev: true, isProd: false });
+    assert.equal(devTunnel.isMisconfigured, false);
+    assert.equal(devTunnel.baseUrl, 'https://secure-gate-77.trycloudflare.com');
+
+    const prodTunnel = resolveApiConfig('https://secure-gate-77.trycloudflare.com', { isDev: false, isProd: true });
+    assert.equal(prodTunnel.isMisconfigured, true);
+    assert.match(prodTunnel.errorMessage, /Untrusted backend origin rejected/);
   });
 
   it('4. Development mode defaults to http://127.0.0.1:8000 when unset', () => {

@@ -111,11 +111,12 @@ def run_availability_agent(
                 if ctx_cat:
                     system_content += f"\nPrevious context category: {ctx_cat}."
 
+            from utils.masking import sanitize_messages_for_external_ai
             messages = [
                 SystemMessage(content=system_content),
                 HumanMessage(content=user_query),
             ]
-            response = llm_with_tools.invoke(messages)
+            response = llm_with_tools.invoke(sanitize_messages_for_external_ai(messages))
 
             # Check if LLM produced tool calls
             tool_calls = getattr(response, "tool_calls", [])
@@ -232,9 +233,10 @@ def run_availability_agent(
                 tool_msg = ToolMessage(content=json.dumps(tool_result), tool_call_id=call_id)
                 followup_messages = list(messages) + [response, tool_msg]
 
+                from utils.masking import sanitize_messages_for_external_ai
                 final_reply = None
                 try:
-                    final_llm_response = active_llm.invoke(followup_messages)
+                    final_llm_response = active_llm.invoke(sanitize_messages_for_external_ai(followup_messages))
                     content = getattr(final_llm_response, "content", None)
                     if isinstance(content, str) and content.strip():
                         final_reply = content.strip()

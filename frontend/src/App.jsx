@@ -6,6 +6,7 @@ import AIChat from './components/AIChat';
 import LandingScreen from './components/LandingScreen';
 import { useLanguage } from './i18n/LanguageContext';
 import { stopWebSpeech, syncWebTtsOnTabChange } from './utils/tts';
+import { buildAppHomeUrl, parseSharedTokenFromLocation } from './utils/shareLink';
 
 // Route-level and screen-level code-splitting for high-performance initial loading
 const YatraBooking = lazy(() => import('./pages/YatraBooking'));
@@ -16,6 +17,8 @@ const TransportView = lazy(() => import('./components/TransportView'));
 const SettingsView = lazy(() => import('./components/SettingsView'));
 const ApplicationSettingsView = lazy(() => import('./components/ApplicationSettingsView'));
 const ItinerariesView = lazy(() => import('./components/ItinerariesView'));
+const SharedItineraryView = lazy(() => import('./components/SharedItineraryView'));
+const PrivacyPolicyView = lazy(() => import('./components/PrivacyPolicyView'));
 const AuthModal = lazy(() => import('./components/AuthModal'));
 const SavedTripsModal = lazy(() => import('./components/SavedTripsModal'));
 
@@ -102,8 +105,10 @@ export function normalizeBookingHandoffPayload(itinData) {
       pax,
       ...(startDate ? { start_date: startDate } : {}),
     },
+    planningMode: 'form',
     step: itinData.step || 2,
     overrideDraft: true,
+    handoffId: Date.now(),
   };
 }
 
@@ -161,6 +166,26 @@ export default function App() {
   const [pendingSaveItinerary, setPendingSaveItinerary] = useState(null);
   const [pendingItineraryAction, setPendingItineraryAction] = useState(null);
   const [postAuthItineraryHandoff, setPostAuthItineraryHandoff] = useState(null);
+  const [publicShareToken, setPublicShareToken] = useState(() => {
+    try {
+      if (typeof window !== 'undefined') {
+        return parseSharedTokenFromLocation(window.location);
+      }
+    } catch {
+      // ignore
+    }
+    return null;
+  });
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return undefined;
+    const onPopState = () => {
+      setPublicShareToken(parseSharedTokenFromLocation(window.location));
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
+
   const [pendingInviteToken, setPendingInviteToken] = useState(() => {
     try {
       if (typeof window !== 'undefined') {
@@ -174,9 +199,14 @@ export default function App() {
     return null;
   });
 
-  // Check existing session silently on load without blocking guest access
+  // Check existing session silently on load without blocking guest access or public share links
   useEffect(() => {
     let isMounted = true;
+    if (publicShareToken) {
+      return () => {
+        isMounted = false;
+      };
+    }
     if (pendingInviteToken) {
       try {
         sessionStorage.setItem('yatra_pending_invite', pendingInviteToken);
@@ -267,6 +297,33 @@ export default function App() {
       // ignore
     }
   };
+
+  if (publicShareToken) {
+    return (
+      <div
+        dir={dir}
+        style={{
+          minHeight: '100dvh',
+          background: 'var(--bg-main, #F7F1EB)',
+        }}
+      >
+        <Suspense fallback={<ViewLoadingFallback label="Loading shared itinerary..." />}>
+          <SharedItineraryView
+            token={publicShareToken}
+            onExitToApp={() => {
+              try {
+                const nextUrl = buildAppHomeUrl(window.location);
+                window.history.pushState({}, '', nextUrl);
+              } catch {
+                // ignore history push errors
+              }
+              setPublicShareToken(null);
+            }}
+          />
+        </Suspense>
+      </div>
+    );
+  }
 
   return (
     <div
@@ -710,6 +767,15 @@ export default function App() {
                 onLogout={handleLogout}
                 onReturnToAssistant={() => setActiveTab('assistant')}
               />
+            </Suspense>
+          </div>
+        )}
+
+        {/* 4c. Privacy Policy, Terms & AI Disclosure View */}
+        {activeTab === 'privacy' && (
+          <div style={{ flex: 1, overflowY: 'auto', padding: '0 1rem 2rem' }}>
+            <Suspense fallback={<ViewLoadingFallback label="Loading Privacy Policy..." />}>
+              <PrivacyPolicyView onClose={() => setActiveTab('assistant')} />
             </Suspense>
           </div>
         )}

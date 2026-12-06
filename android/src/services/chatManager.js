@@ -19,6 +19,7 @@ import {
   saveLocalChatMessages,
   saveLocalGuestConversation,
   getAuthToken,
+  getGuestSessionToken,
   getLocalChatMessages,
 } from '../utils/storage.js';
 import { resolveDestinationImages } from '../utils/destinationImages.js';
@@ -93,6 +94,13 @@ class ChatManager {
     this.notify();
   }
 
+  setActiveSessionId(sessionId) {
+    if (typeof sessionId === 'string' && sessionId.trim()) {
+      this.activeSessionId = sessionId.trim();
+      this.notify();
+    }
+  }
+
   /**
    * Loads an existing conversation session
    */
@@ -110,6 +118,14 @@ class ChatManager {
     }
 
     try {
+      const [authTok, guestTok] = await Promise.all([
+        typeof getAuthToken === 'function' ? getAuthToken() : null,
+        typeof getGuestSessionToken === 'function' ? getGuestSessionToken(sessionId) : null,
+      ]);
+      if (!authTok && !guestTok) {
+        this.notify();
+        return;
+      }
       const data = await getChatHistory(sessionId);
       if (data && data.messages && data.messages.length > 0) {
         this.messages = this.formatIncomingMessages(data.messages);

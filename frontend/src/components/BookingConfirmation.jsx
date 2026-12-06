@@ -139,10 +139,10 @@ export default function BookingConfirmation({ confirmationData, bookingSummary, 
             letterSpacing: '0.04em',
           }}
         >
-          JAI MATA DI! BOOKING CONFIRMED
+          JAI MATA DI! SIMULATED BOOKING COMPLETE
         </div>
         <div className="pilgrim-pass-subtitle" style={{ color: '#E5D2AD', fontSize: '0.92rem', marginTop: '6px' }}>
-          Your pilgrimage registration has been officially confirmed via automated mock RPA execution
+          Simulated mock registration pass generated for planning preview only (not valid for entry)
         </div>
 
         {/* Unique Booking Reference Box */}
@@ -159,7 +159,7 @@ export default function BookingConfirmation({ confirmationData, bookingSummary, 
           }}
         >
           <div className="pilgrim-pass-ref-label" style={{ fontSize: '0.74rem', color: '#E5D2AD', textTransform: 'uppercase', letterSpacing: '0.08em', fontWeight: 700 }}>
-            Official Booking Reference ID
+            Simulated Reference ID (Demo Only)
           </div>
           <div
             data-testid="confirmed-booking-reference-id"
@@ -376,7 +376,7 @@ export default function BookingConfirmation({ confirmationData, bookingSummary, 
         >
           <Ticket size={20} color="#166534" />
           <div>
-            <b>RFID Access Card Instruction:</b> Please present this official booking reference (<b>{booking_id}</b>) at the Katra Yatra Registration Counter / Banganga Checkpost to obtain physical Shrine Board RFID Yatra Access Cards before starting the Holy Bhawan trek.
+            <b>Important Non-Entry Notice:</b> Reference <b>{booking_id}</b> is a simulated demonstration ID only and does NOT grant Shrine Board darshan entry, RFID Access Cards, hotel check-in, or rail/helicopter travel. Complete real bookings directly on <b>maavaishnodevi.org</b> or <b>irctc.co.in</b>.
           </div>
         </div>
       </div>

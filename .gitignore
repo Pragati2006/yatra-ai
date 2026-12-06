@@ -28,6 +28,7 @@ data/bookings.csv
 .env*
 !.env.example
 !.env.production.example
+!.env.staging.example
 *.pem
 *.key
 *.cert

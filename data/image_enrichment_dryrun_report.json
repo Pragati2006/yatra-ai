@@ -1,0 +1,396 @@
+[
+  {
+    "destination_id": "6ac9e42cd1723aa73d3bad2a",
+    "name": "Bhairavnath Temple",
+    "action": "PRESERVE_FALLBACK",
+    "photo_count": 0,
+    "proposed_fields": {
+      "image_gallery": [],
+      "image_url": null
+    }
+  },
+  {
+    "destination_id": "6ac9e42cd1723aa73d3bad2b",
+    "name": "Ardhkuwari Cave",
+    "action": "ENRICH_IMAGES",
+    "photo_count": 1,
+    "primary_url": "https://thumb.wikimedia.org/wikipedia/commons/thumb/b/b9/Ardh_kuwari_temple.jpg/960px-Ardh_kuwari_temple.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=thumbnail",
+    "photographer": "Santosh178",
+    "license": "CC BY-SA 4.0"
+  },
+  {
+    "destination_id": "6ac9e42cd1723aa73d3bad2c",
+    "name": "Charan Paduka",
+    "action": "ENRICH_IMAGES",
+    "photo_count": 3,
+    "primary_url": "https://thumb.wikimedia.org/wikipedia/commons/thumb/f/f7/Charan_Paduka_Mandir_Vaishno_Devi.jpg/960px-Charan_Paduka_Mandir_Vaishno_Devi.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=thumbnail",
+    "photographer": "Ramb70",
+    "license": "CC BY 3.0"
+  },
+  {
+    "destination_id": "6ac9e42cd1723aa73d3bad2d",
+    "name": "Nau Devi Cave Temple",
+    "action": "PRESERVE_FALLBACK",
+    "photo_count": 0,
+    "proposed_fields": {
+      "image_gallery": [],
+      "image_url": null
+    }
+  },
+  {
+    "destination_id": "6ac9e42cd1723aa73d3bad2e",
+    "name": "Baba Dhansar",
+    "action": "ENRICH_IMAGES",
+    "photo_count": 1,
+    "primary_url": "https://thumb.wikimedia.org/wikipedia/commons/thumb/8/82/The_temple_of_Baba_Dhansar%2C_Reasi%2C_Jammu_%26_Kashmir%2C_India.jpg/960px-The_temple_of_Baba_Dhansar%2C_Reasi%2C_Jammu_%26_Kashmir%2C_India.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=thumbnail",
+    "photographer": "Mr. Debapriya Hore",
+    "license": "CC BY 4.0"
+  },
+  {
+    "destination_id": "6ac9e42cd1723aa73d3bad2f",
+    "name": "Jhajjar Kotli",
+    "action": "PRESERVE_FALLBACK",
+    "photo_count": 0,
+    "proposed_fields": {
+      "image_gallery": [],
+      "image_url": null
+    }
+  },
+  {
+    "destination_id": "6ac9e42cd1723aa73d3bad30",
+    "name": "Patnitop",
+    "action": "ENRICH_IMAGES",
+    "photo_count": 3,
+    "primary_url": "https://thumb.wikimedia.org/wikipedia/commons/thumb/3/3b/Patni_top_%2838%29.JPG/960px-Patni_top_%2838%29.JPG?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=thumbnail",
+    "photographer": "Guptaele",
+    "license": "CC BY-SA 4.0"
+  },
+  {
+    "destination_id": "6ac9e42dd1723aa73d3bad31",
+    "name": "Sanasar",
+    "action": "ENRICH_IMAGES",
+    "photo_count": 3,
+    "primary_url": "https://thumb.wikimedia.org/wikipedia/commons/thumb/b/b3/Paragliding_at_Sanasar.jpg/960px-Paragliding_at_Sanasar.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=thumbnail",
+    "photographer": "Extremehimalayan at English Wikipedia",
+    "license": "Public domain"
+  },
+  {
+    "destination_id": "6ac9e42dd1723aa73d3bad32",
+    "name": "Mansar Lake",
+    "action": "ENRICH_IMAGES",
+    "photo_count": 3,
+    "primary_url": "https://thumb.wikimedia.org/wikipedia/commons/thumb/1/11/Beautiful_Mansar_Lake_%28ramsar_Wetland%29_Dr._Harleen_Kaur.jpg/960px-Beautiful_Mansar_Lake_%28ramsar_Wetland%29_Dr._Harleen_Kaur.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=thumbnail",
+    "photographer": "Drharleen",
+    "license": "CC BY-SA 4.0"
+  },
+  {
+    "destination_id": "6ac9e42dd1723aa73d3bad33",
+    "name": "Raghunath Temple, Jammu",
+    "action": "PRESERVE_FALLBACK",
+    "photo_count": 0,
+    "proposed_fields": {
+      "image_gallery": [],
+      "image_url": null
+    }
+  },
+  {
+    "destination_id": "6ac9e42dd1723aa73d3bad34",
+    "name": "Bahu Fort & Bagh-e-Bahu",
+    "action": "ENRICH_IMAGES",
+    "photo_count": 3,
+    "primary_url": "https://thumb.wikimedia.org/wikipedia/commons/thumb/a/a4/BAHU_FORT_JAMMU_%26_KASHMIR.jpg/960px-BAHU_FORT_JAMMU_%26_KASHMIR.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=thumbnail",
+    "photographer": "Tejan gupta",
+    "license": "CC BY-SA 4.0"
+  },
+  {
+    "destination_id": "6ac9e42dd1723aa73d3bad35",
+    "name": "Amar Mahal Palace",
+    "action": "ENRICH_IMAGES",
+    "photo_count": 3,
+    "primary_url": "https://thumb.wikimedia.org/wikipedia/commons/thumb/3/39/Amar_Mahal_Jammu.jpg/960px-Amar_Mahal_Jammu.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=thumbnail",
+    "photographer": "Jammu Tales",
+    "license": "CC BY-SA 4.0"
+  },
+  {
+    "destination_id": "6ac9e42dd1723aa73d3bad36",
+    "name": "Ban Ganga",
+    "action": "ENRICH_IMAGES",
+    "photo_count": 2,
+    "primary_url": "https://thumb.wikimedia.org/wikipedia/commons/thumb/c/c7/Banganga_%28Shri_Mata_Vaishno_Devi%29.jpg/960px-Banganga_%28Shri_Mata_Vaishno_Devi%29.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=thumbnail",
+    "photographer": "Thenipunanand",
+    "license": "CC BY-SA 4.0"
+  },
+  {
+    "destination_id": "6ac9e42dd1723aa73d3bad37",
+    "name": "Himkoti",
+    "action": "PRESERVE_FALLBACK",
+    "photo_count": 0,
+    "proposed_fields": {
+      "image_gallery": [],
+      "image_url": null
+    }
+  },
+  {
+    "destination_id": "6ac9e42dd1723aa73d3bad38",
+    "name": "Dera Baba Banda Bahadur",
+    "action": "ENRICH_IMAGES",
+    "photo_count": 1,
+    "primary_url": "https://thumb.wikimedia.org/wikipedia/commons/thumb/b/bd/Dera_Baba_Banda_Singh_Bahadur_Gate.jpg/960px-Dera_Baba_Banda_Singh_Bahadur_Gate.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=thumbnail",
+    "photographer": "Naresh Gopal Sharma",
+    "license": "CC BY-SA 4.0"
+  },
+  {
+    "destination_id": "6ac9e42dd1723aa73d3bad39",
+    "name": "Shiv Khori",
+    "action": "ENRICH_IMAGES",
+    "photo_count": 3,
+    "primary_url": "https://thumb.wikimedia.org/wikipedia/commons/thumb/5/59/Landscape_shiv_khori.jpg/960px-Landscape_shiv_khori.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=thumbnail",
+    "photographer": "Shail112",
+    "license": "CC BY-SA 4.0"
+  },
+  {
+    "destination_id": "6ac9e42dd1723aa73d3bad3a",
+    "name": "Peer Kho Cave Temple",
+    "action": "PRESERVE_FALLBACK",
+    "photo_count": 0,
+    "proposed_fields": {
+      "image_gallery": [],
+      "image_url": null
+    }
+  },
+  {
+    "destination_id": "6ac9e42dd1723aa73d3bad3b",
+    "name": "Srinagar (Dal Lake & Gardens)",
+    "action": "ENRICH_IMAGES",
+    "photo_count": 3,
+    "primary_url": "https://thumb.wikimedia.org/wikipedia/commons/thumb/1/17/Dal_Lake%2C_Srinagar%2C_Jammu_and_Kashmir.jpg/960px-Dal_Lake%2C_Srinagar%2C_Jammu_and_Kashmir.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=thumbnail",
+    "photographer": "Dashrathgoyal85",
+    "license": "CC BY-SA 4.0"
+  },
+  {
+    "destination_id": "6ac9e42ed1723aa73d3bad3c",
+    "name": "Gulmarg (Snow Meadow)",
+    "action": "ENRICH_IMAGES",
+    "photo_count": 3,
+    "primary_url": "https://thumb.wikimedia.org/wikipedia/commons/thumb/8/8e/Gulmarg_-_Jannat_on_Earth.jpg/960px-Gulmarg_-_Jannat_on_Earth.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=thumbnail",
+    "photographer": "Vikas Panwar",
+    "license": "CC BY-SA 4.0"
+  },
+  {
+    "destination_id": "6ac9e42ed1723aa73d3bad3d",
+    "name": "Pahalgam (Valley of Shepherds)",
+    "action": "ENRICH_IMAGES",
+    "photo_count": 3,
+    "primary_url": "https://upload.wikimedia.org/wikipedia/commons/5/5d/Pahalgam_Golf_Course.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=thumbnail_unscaled",
+    "photographer": "Mutahir Showkat",
+    "license": "CC BY-SA 4.0"
+  },
+  {
+    "destination_id": "6ac9e42ed1723aa73d3bad3e",
+    "name": "Sonamarg (Meadow of Gold)",
+    "action": "ENRICH_IMAGES",
+    "photo_count": 3,
+    "primary_url": "https://thumb.wikimedia.org/wikipedia/commons/thumb/7/71/Sonamarg-1.jpg/960px-Sonamarg-1.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=thumbnail",
+    "photographer": "Fred Bremner Bremner Lahore c. 1903 Collotype",
+    "license": "CC BY 4.0"
+  },
+  {
+    "destination_id": "6ac9e42ed1723aa73d3bad3f",
+    "name": "Shankaracharya Temple, Srinagar",
+    "action": "ENRICH_IMAGES",
+    "photo_count": 3,
+    "primary_url": "https://thumb.wikimedia.org/wikipedia/commons/thumb/2/23/Shankaracharya_Temple%2C_Srinagar_and_views_around_-_vrvvkbjk2k23iph_%2828%29.jpg/960px-Shankaracharya_Temple%2C_Srinagar_and_views_around_-_vrvvkbjk2k23iph_%2828%29.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=thumbnail",
+    "photographer": "Vinayaraj",
+    "license": "CC BY-SA 4.0"
+  },
+  {
+    "destination_id": "6ac9e42ed1723aa73d3bad40",
+    "name": "Kheer Bhawani Temple, Tulmulla",
+    "action": "ENRICH_IMAGES",
+    "photo_count": 3,
+    "primary_url": "https://thumb.wikimedia.org/wikipedia/commons/thumb/1/1f/Kheer_Bhawani%2C_Ksheer_Bhawani_or_the_Ragnya_Devi_Temple_Tulmulla_Ganderbal_District_Jammu_%26_Kashmir_India.jpg/960px-Kheer_Bhawani%2C_Ksheer_Bhawani_or_the_Ragnya_Devi_Temple_Tulmulla_Ganderbal_District_Jammu_%26_Kashmir_India.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=thumbnail",
+    "photographer": "GharWapsi",
+    "license": "CC0"
+  },
+  {
+    "destination_id": "6ac9e42ed1723aa73d3bad41",
+    "name": "Verinag Spring and Mughal Garden",
+    "action": "ENRICH_IMAGES",
+    "photo_count": 3,
+    "primary_url": "https://thumb.wikimedia.org/wikipedia/commons/thumb/2/2c/A_view_of_Verinag_%28derivative%29.jpg/960px-A_view_of_Verinag_%28derivative%29.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=thumbnail",
+    "photographer": "Shaurya",
+    "license": "CC BY-SA 3.0"
+  },
+  {
+    "destination_id": "6ac9e42ed1723aa73d3bad42",
+    "name": "Achabal Mughal Garden",
+    "action": "ENRICH_IMAGES",
+    "photo_count": 3,
+    "primary_url": "https://thumb.wikimedia.org/wikipedia/commons/thumb/8/88/A_view_of_Mughal_architecture_of_Mughal_garden_Achabal%2C_Jammu_and_Kashmir.jpg/960px-A_view_of_Mughal_architecture_of_Mughal_garden_Achabal%2C_Jammu_and_Kashmir.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=thumbnail",
+    "photographer": "KahkashaaN",
+    "license": "CC BY-SA 4.0"
+  },
+  {
+    "destination_id": "6ac9e42ed1723aa73d3bad43",
+    "name": "Martand Sun Temple, Mattan",
+    "action": "ENRICH_IMAGES",
+    "photo_count": 3,
+    "primary_url": "https://thumb.wikimedia.org/wikipedia/commons/thumb/2/20/Martand_Sun_Temple_Central_shrine_%286133772365%29.jpg/960px-Martand_Sun_Temple_Central_shrine_%286133772365%29.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=thumbnail",
+    "photographer": "Varun Shiv Kapur from New Delhi, India",
+    "license": "CC BY 2.0"
+  },
+  {
+    "destination_id": "6ac9e42ed1723aa73d3bad44",
+    "name": "Sinthan Top",
+    "action": "ENRICH_IMAGES",
+    "photo_count": 3,
+    "primary_url": "https://thumb.wikimedia.org/wikipedia/commons/thumb/a/a8/Sinthan_Top%2C_Kashmir.jpg/960px-Sinthan_Top%2C_Kashmir.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=thumbnail",
+    "photographer": "Madhumita Das",
+    "license": "CC BY-SA 4.0"
+  },
+  {
+    "destination_id": "6ac9e42ed1723aa73d3bad45",
+    "name": "Katra",
+    "action": "ENRICH_IMAGES",
+    "photo_count": 3,
+    "primary_url": "https://thumb.wikimedia.org/wikipedia/commons/thumb/3/33/A_view_from_a_top_of_a_building_from_Katra%2C_Jammu_and_Kashmir.jpg/960px-A_view_from_a_top_of_a_building_from_Katra%2C_Jammu_and_Kashmir.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=thumbnail",
+    "photographer": "Anubhav Sinha",
+    "license": "CC BY-SA 2.0"
+  },
+  {
+    "destination_id": "6ac9e42ed1723aa73d3bad46",
+    "name": "Kashmir Valley",
+    "action": "ENRICH_IMAGES",
+    "photo_count": 3,
+    "primary_url": "https://thumb.wikimedia.org/wikipedia/commons/thumb/6/6f/Aru_Valley_Kashmir_in_Autumn.jpg/960px-Aru_Valley_Kashmir_in_Autumn.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=thumbnail",
+    "photographer": "AdilAru",
+    "license": "CC BY-SA 3.0"
+  },
+  {
+    "destination_id": "dest-akhnoor-fort",
+    "name": "Akhnoor Fort",
+    "action": "ENRICH_IMAGES",
+    "photo_count": 3,
+    "primary_url": "https://thumb.wikimedia.org/wikipedia/commons/thumb/f/fe/Akhnoor_Fort.JPG/960px-Akhnoor_Fort.JPG?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=thumbnail",
+    "photographer": "Vinayak.razdan",
+    "license": "CC BY-SA 3.0"
+  },
+  {
+    "destination_id": "dest-mubarak-mandi-palace",
+    "name": "Mubarak Mandi Palace",
+    "action": "ENRICH_IMAGES",
+    "photo_count": 3,
+    "primary_url": "https://thumb.wikimedia.org/wikipedia/commons/thumb/a/a6/Mubarak_Mandi_Palace_1905.jpg/960px-Mubarak_Mandi_Palace_1905.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=thumbnail",
+    "photographer": "Dewan Alam Chand",
+    "license": "Public domain"
+  },
+  {
+    "destination_id": "dest-badamwari",
+    "name": "Badamwari",
+    "action": "ENRICH_IMAGES",
+    "photo_count": 3,
+    "primary_url": "https://thumb.wikimedia.org/wikipedia/commons/thumb/9/98/Badamwari_Flower_Series_1.png/960px-Badamwari_Flower_Series_1.png?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=thumbnail",
+    "photographer": "Abdars",
+    "license": "CC BY-SA 3.0"
+  },
+  {
+    "destination_id": "dest-botanical-garden",
+    "name": "Botanical Garden",
+    "action": "ENRICH_IMAGES",
+    "photo_count": 3,
+    "primary_url": "https://thumb.wikimedia.org/wikipedia/commons/thumb/a/a2/Jawaharlal_Nehru_Memorial_Botanical_Garden_Srinagar%2C_Kashmir_01.jpg/960px-Jawaharlal_Nehru_Memorial_Botanical_Garden_Srinagar%2C_Kashmir_01.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=thumbnail",
+    "photographer": "Akankshasharma584",
+    "license": "CC BY-SA 4.0"
+  },
+  {
+    "destination_id": "dest-chashma-shahi",
+    "name": "Chashma Shahi",
+    "action": "ENRICH_IMAGES",
+    "photo_count": 3,
+    "primary_url": "https://thumb.wikimedia.org/wikipedia/commons/thumb/b/b4/Cheshma_Shahi_%2C_Srinagar%2C_Jammu_and_Kashmir_India_image_3.jpg/960px-Cheshma_Shahi_%2C_Srinagar%2C_Jammu_and_Kashmir_India_image_3.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=thumbnail",
+    "photographer": "GharWapsi",
+    "license": "CC0"
+  },
+  {
+    "destination_id": "dest-dachigam-national-park",
+    "name": "Dachigam National Park",
+    "action": "ENRICH_IMAGES",
+    "photo_count": 3,
+    "primary_url": "https://thumb.wikimedia.org/wikipedia/commons/thumb/b/b6/A_view_of_Lower_Dachigam_where_most_of_the_hangul_get_confined_in_winter%2C_AJT_Johnsingh.jpg/960px-A_view_of_Lower_Dachigam_where_most_of_the_hangul_get_confined_in_winter%2C_AJT_Johnsingh.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=thumbnail",
+    "photographer": "A. J. T. Johnsingh, WWF-India and NCF",
+    "license": "CC BY-SA 4.0"
+  },
+  {
+    "destination_id": "dest-hari-parbat-fort",
+    "name": "Hari Parbat Fort",
+    "action": "ENRICH_IMAGES",
+    "photo_count": 3,
+    "primary_url": "https://thumb.wikimedia.org/wikipedia/commons/thumb/3/3e/Hari_Parbat%2C_Srinagar%2C_J%26K.jpg/960px-Hari_Parbat%2C_Srinagar%2C_J%26K.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=thumbnail",
+    "photographer": "Mohamad Talib Bhat",
+    "license": "CC BY-SA 3.0"
+  },
+  {
+    "destination_id": "dest-harwan-garden",
+    "name": "Harwan Garden",
+    "action": "ENRICH_IMAGES",
+    "photo_count": 3,
+    "primary_url": "https://upload.wikimedia.org/wikipedia/commons/0/07/Harwan_Garden.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=thumbnail_unscaled",
+    "photographer": "Japleenpasricha",
+    "license": "CC BY-SA 4.0"
+  },
+  {
+    "destination_id": "dest-nigeen-lake",
+    "name": "Nigeen Lake",
+    "action": "ENRICH_IMAGES",
+    "photo_count": 3,
+    "primary_url": "https://upload.wikimedia.org/wikipedia/commons/e/ec/Nagin_Lake_%28Srinagar%29.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=thumbnail_unscaled",
+    "photographer": "Fjdelisle",
+    "license": "CC BY 3.0"
+  },
+  {
+    "destination_id": "dest-pari-mahal",
+    "name": "Pari Mahal",
+    "action": "ENRICH_IMAGES",
+    "photo_count": 3,
+    "primary_url": "https://thumb.wikimedia.org/wikipedia/commons/thumb/6/6e/Gallery_in_Pari_Mahal%2C_Srinagar%2C_Jammu_and_Kashmir.jpg/960px-Gallery_in_Pari_Mahal%2C_Srinagar%2C_Jammu_and_Kashmir.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=thumbnail",
+    "photographer": "Tariq JamalZ",
+    "license": "CC BY-SA 4.0"
+  },
+  {
+    "destination_id": "dest-tulip-garden",
+    "name": "Tulip Garden",
+    "action": "ENRICH_IMAGES",
+    "photo_count": 3,
+    "primary_url": "https://thumb.wikimedia.org/wikipedia/commons/thumb/b/b8/Indira_Gandhi_Memorial_Tulip_Garden%2C_Srinagar.jpg/960px-Indira_Gandhi_Memorial_Tulip_Garden%2C_Srinagar.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=thumbnail",
+    "photographer": "JyotiPN",
+    "license": "CC BY-SA 4.0"
+  },
+  {
+    "destination_id": "dest-chowgan",
+    "name": "Chowgan",
+    "action": "ENRICH_IMAGES",
+    "photo_count": 3,
+    "primary_url": "https://thumb.wikimedia.org/wikipedia/commons/thumb/8/83/Chowgan.jpg/960px-Chowgan.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=thumbnail",
+    "photographer": "AlKashmiri",
+    "license": "CC BY-SA 4.0"
+  },
+  {
+    "destination_id": "dest-kishtwar-national-park",
+    "name": "Kishtwar National Park",
+    "action": "PRESERVE_FALLBACK",
+    "photo_count": 0,
+    "proposed_fields": {
+      "image_gallery": [],
+      "image_url": null
+    }
+  },
+  {
+    "destination_id": "dest-machail-mata",
+    "name": "Machail Mata",
+    "action": "ENRICH_IMAGES",
+    "photo_count": 3,
+    "primary_url": "https://thumb.wikimedia.org/wikipedia/commons/thumb/9/9a/Machail-Mata-temple.jpg/960px-Machail-Mata-temple.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=thumbnail",
+    "photographer": "Lalit Singh Chauhan",
+    "license": "CC BY-SA 4.0"
+  }
+]

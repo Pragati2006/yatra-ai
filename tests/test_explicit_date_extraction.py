@@ -21,6 +21,16 @@ from agents import orchestrator
 from services.live_data.contracts import LiveDataResult
 
 
+def _rel_date(days: int) -> date:
+    """Returns a deterministic future date anchored to India-local today."""
+    return orchestrator.get_india_today() + timedelta(days=days)
+
+
+def _rel_iso(days: int) -> str:
+    """Returns an ISO-8601 date string anchored to India-local today."""
+    return _rel_date(days).isoformat()
+
+
 class TestHotelDateExtractionRegression(unittest.TestCase):
     """Verifies handle_hotel_search_intent date extraction, validation, and ProviderRequest parameters."""
 
@@ -29,13 +39,15 @@ class TestHotelDateExtractionRegression(unittest.TestCase):
 
     @patch("services.live_data.manager.UnifiedLiveDataManager.execute_request")
     def test_hotel_explicit_single_date_reaches_provider(self, mock_exec):
+        ci_iso = _rel_iso(7)
+        co_iso = _rel_iso(8)
         mock_exec.return_value = LiveDataResult(
             status="SUCCESS",
             domain="ACCOMMODATION",
             data={
                 "city": "Katra",
-                "check_in": "2026-11-28",
-                "check_out": "2026-11-29",
+                "check_in": ci_iso,
+                "check_out": co_iso,
                 "properties": [{"name": "Hotel Katra Test", "rate_per_night": "₹1,500"}],
                 "live_status_available": True,
                 "provider": "SerpApi Google Hotels Provider",
@@ -44,30 +56,32 @@ class TestHotelDateExtractionRegression(unittest.TestCase):
         )
 
         res = orchestrator.handle_hotel_search_intent(
-            user_text="Find hotels in Katra for check-in 2026-11-28.",
+            user_text=f"Find hotels in Katra for check-in {ci_iso}.",
             session=self.session,
         )
 
         self.assertEqual(res["status"], "SUCCESS")
-        self.assertIn("Check-in: 2026-11-28", res["reply"])
-        self.assertIn("Check-out: 2026-11-29", res["reply"])
+        self.assertIn(f"Check-in: {ci_iso}", res["reply"])
+        self.assertIn(f"Check-out: {co_iso}", res["reply"])
 
         # Handler-level verification of actual ProviderRequest
         self.assertEqual(mock_exec.call_count, 1)
         req_arg = mock_exec.call_args[0][0]
-        self.assertEqual(req_arg.params.get("check_in_date"), "2026-11-28")
-        self.assertEqual(req_arg.params.get("check_out_date"), "2026-11-29")
+        self.assertEqual(req_arg.params.get("check_in_date"), ci_iso)
+        self.assertEqual(req_arg.params.get("check_out_date"), co_iso)
         self.assertEqual(req_arg.location, "Katra")
 
     @patch("services.live_data.manager.UnifiedLiveDataManager.execute_request")
     def test_hotel_explicit_date_range_reaches_provider(self, mock_exec):
+        ci_iso = _rel_iso(7)
+        co_iso = _rel_iso(9)
         mock_exec.return_value = LiveDataResult(
             status="SUCCESS",
             domain="ACCOMMODATION",
             data={
                 "city": "Katra",
-                "check_in": "2026-11-28",
-                "check_out": "2026-11-30",
+                "check_in": ci_iso,
+                "check_out": co_iso,
                 "properties": [{"name": "Hotel Katra Test", "rate_per_night": "₹1,500"}],
                 "live_status_available": True,
                 "provider": "SerpApi Google Hotels Provider",
@@ -76,14 +90,14 @@ class TestHotelDateExtractionRegression(unittest.TestCase):
         )
 
         res = orchestrator.handle_hotel_search_intent(
-            user_text="Find hotels in Katra from 2026-11-28 to 2026-11-30",
+            user_text=f"Find hotels in Katra from {ci_iso} to {co_iso}",
             session=self.session,
         )
 
         self.assertEqual(res["status"], "SUCCESS")
         req_arg = mock_exec.call_args[0][0]
-        self.assertEqual(req_arg.params.get("check_in_date"), "2026-11-28")
-        self.assertEqual(req_arg.params.get("check_out_date"), "2026-11-30")
+        self.assertEqual(req_arg.params.get("check_in_date"), ci_iso)
+        self.assertEqual(req_arg.params.get("check_out_date"), co_iso)
 
     @patch("services.live_data.manager.UnifiedLiveDataManager.execute_request")
     def test_hotel_four_digit_year_beyond_2029(self, mock_exec):
@@ -112,13 +126,17 @@ class TestHotelDateExtractionRegression(unittest.TestCase):
 
     @patch("services.live_data.manager.UnifiedLiveDataManager.execute_request")
     def test_hotel_explicit_date_overrides_session_dates(self, mock_exec):
+        ci_iso = _rel_iso(7)
+        co_iso = _rel_iso(8)
+        sess_ci = _rel_iso(20)
+        sess_co = _rel_iso(25)
         mock_exec.return_value = LiveDataResult(
             status="SUCCESS",
             domain="ACCOMMODATION",
             data={
                 "city": "Katra",
-                "check_in": "2026-11-28",
-                "check_out": "2026-11-29",
+                "check_in": ci_iso,
+                "check_out": co_iso,
                 "properties": [{"name": "Hotel Katra Test", "rate_per_night": "₹1,500"}],
                 "live_status_available": True,
             },
@@ -127,27 +145,29 @@ class TestHotelDateExtractionRegression(unittest.TestCase):
 
         session_with_dates = {
             "session_id": "test_hotel_session_conflict",
-            "state": {"requirements": {"start_date": "2026-12-20", "end_date": "2026-12-25"}},
+            "state": {"requirements": {"start_date": sess_ci, "end_date": sess_co}},
         }
         res = orchestrator.handle_hotel_search_intent(
-            user_text="Find hotels in Katra for check-in 2026-11-28.",
+            user_text=f"Find hotels in Katra for check-in {ci_iso}.",
             session=session_with_dates,
         )
 
         self.assertEqual(res["status"], "SUCCESS")
         req_arg = mock_exec.call_args[0][0]
-        self.assertEqual(req_arg.params.get("check_in_date"), "2026-11-28")
-        self.assertEqual(req_arg.params.get("check_out_date"), "2026-11-29")
+        self.assertEqual(req_arg.params.get("check_in_date"), ci_iso)
+        self.assertEqual(req_arg.params.get("check_out_date"), co_iso)
 
     @patch("services.live_data.manager.UnifiedLiveDataManager.execute_request")
     def test_hotel_no_explicit_date_preserves_session_requirements(self, mock_exec):
+        ci_iso = _rel_iso(10)
+        co_iso = _rel_iso(12)
         mock_exec.return_value = LiveDataResult(
             status="SUCCESS",
             domain="ACCOMMODATION",
             data={
                 "city": "Katra",
-                "check_in": "2026-12-05",
-                "check_out": "2026-12-07",
+                "check_in": ci_iso,
+                "check_out": co_iso,
                 "properties": [{"name": "Hotel Katra Test", "rate_per_night": "₹1,500"}],
                 "live_status_available": True,
             },
@@ -156,7 +176,7 @@ class TestHotelDateExtractionRegression(unittest.TestCase):
 
         session_with_dates = {
             "session_id": "test_hotel_session_2",
-            "state": {"requirements": {"start_date": "2026-12-05", "end_date": "2026-12-07"}},
+            "state": {"requirements": {"start_date": ci_iso, "end_date": co_iso}},
         }
         res = orchestrator.handle_hotel_search_intent(
             user_text="Find hotels in Katra",
@@ -165,8 +185,8 @@ class TestHotelDateExtractionRegression(unittest.TestCase):
 
         self.assertEqual(res["status"], "SUCCESS")
         req_arg = mock_exec.call_args[0][0]
-        self.assertEqual(req_arg.params.get("check_in_date"), "2026-12-05")
-        self.assertEqual(req_arg.params.get("check_out_date"), "2026-12-07")
+        self.assertEqual(req_arg.params.get("check_in_date"), ci_iso)
+        self.assertEqual(req_arg.params.get("check_out_date"), co_iso)
 
     @patch("services.live_data.manager.UnifiedLiveDataManager.execute_request")
     def test_hotel_no_explicit_date_no_session_passes_none_for_adapter_fallback(self, mock_exec):
@@ -208,8 +228,10 @@ class TestHotelDateExtractionRegression(unittest.TestCase):
 
     @patch("services.live_data.manager.UnifiedLiveDataManager.execute_request")
     def test_hotel_checkout_before_checkin_rejected_without_invoking_provider(self, mock_exec):
+        ci_iso = _rel_iso(9)
+        co_iso = _rel_iso(7)
         res = orchestrator.handle_hotel_search_intent(
-            user_text="Find hotels in Katra check-in 2026-11-30 check-out 2026-11-28",
+            user_text=f"Find hotels in Katra check-in {ci_iso} check-out {co_iso}",
             session=self.session,
         )
         self.assertEqual(res["status"], "INVALID_DATE_RANGE")
@@ -218,9 +240,11 @@ class TestHotelDateExtractionRegression(unittest.TestCase):
 
     @patch("services.live_data.manager.UnifiedLiveDataManager.execute_request")
     def test_hotel_session_invalid_checkout_rejected_without_invoking_provider(self, mock_exec):
+        ci_iso = _rel_iso(10)
+        co_iso = _rel_iso(7)
         session_invalid = {
             "session_id": "test_hotel_invalid_co",
-            "state": {"requirements": {"start_date": "2026-12-05", "end_date": "2026-12-02"}},
+            "state": {"requirements": {"start_date": ci_iso, "end_date": co_iso}},
         }
         res = orchestrator.handle_hotel_search_intent(
             user_text="Find hotels in Katra",
@@ -623,13 +647,14 @@ class TestFlightDateExtractionRegression(unittest.TestCase):
 
     @patch("services.live_data.manager.UnifiedLiveDataManager.execute_request")
     def test_flight_explicit_travel_date_reaches_provider(self, mock_exec):
+        travel_iso = _rel_iso(9)
         mock_exec.return_value = LiveDataResult(
             status="SUCCESS",
             domain="TRANSPORT",
             data={
                 "origin": "Delhi",
                 "destination": "Jammu",
-                "travel_date": "2026-12-15",
+                "travel_date": travel_iso,
                 "flights": [
                     {"airline": "IndiGo", "flight_no": "6E 6448", "price": 7897, "departure_time": "09:10", "arrival_time": "10:35"}
                 ],
@@ -639,15 +664,15 @@ class TestFlightDateExtractionRegression(unittest.TestCase):
         )
 
         res = orchestrator.handle_flight_search_intent(
-            user_text="Find flights from Delhi to Jammu for 2026-12-15",
+            user_text=f"Find flights from Delhi to Jammu for {travel_iso}",
             session=self.session,
         )
 
         self.assertEqual(res["status"], "SUCCESS")
-        self.assertIn("2026-12-15", res["reply"])
+        self.assertIn(travel_iso, res["reply"])
         self.assertEqual(mock_exec.call_count, 1)
         req_arg = mock_exec.call_args[0][0]
-        self.assertEqual(req_arg.params.get("travel_date"), "2026-12-15")
+        self.assertEqual(req_arg.params.get("travel_date"), travel_iso)
         self.assertEqual(req_arg.params.get("origin"), "Delhi")
         self.assertEqual(req_arg.params.get("destination"), "Jammu")
 
@@ -676,13 +701,15 @@ class TestFlightDateExtractionRegression(unittest.TestCase):
 
     @patch("services.live_data.manager.UnifiedLiveDataManager.execute_request")
     def test_flight_explicit_date_overrides_session_date(self, mock_exec):
+        travel_iso = _rel_iso(12)
+        sess_iso = _rel_iso(20)
         mock_exec.return_value = LiveDataResult(
             status="SUCCESS",
             domain="TRANSPORT",
             data={
                 "origin": "Delhi",
                 "destination": "Jammu",
-                "travel_date": "2026-12-15",
+                "travel_date": travel_iso,
                 "flights": [{"airline": "IndiGo", "flight_no": "6E 6448", "price": 7897}],
             },
             provider_id="live_flight_telemetry_adapter",
@@ -690,26 +717,27 @@ class TestFlightDateExtractionRegression(unittest.TestCase):
 
         session_with_different_date = {
             "session_id": "test_flight_session_2",
-            "state": {"requirements": {"origin": "Delhi", "start_date": "2026-11-20"}},
+            "state": {"requirements": {"origin": "Delhi", "start_date": sess_iso}},
         }
         res = orchestrator.handle_flight_search_intent(
-            user_text="Find flights from Delhi to Jammu for 2026-12-15",
+            user_text=f"Find flights from Delhi to Jammu for {travel_iso}",
             session=session_with_different_date,
         )
 
         self.assertEqual(res["status"], "SUCCESS")
         req_arg = mock_exec.call_args[0][0]
-        self.assertEqual(req_arg.params.get("travel_date"), "2026-12-15")
+        self.assertEqual(req_arg.params.get("travel_date"), travel_iso)
 
     @patch("services.live_data.manager.UnifiedLiveDataManager.execute_request")
     def test_flight_no_explicit_date_preserves_session_date(self, mock_exec):
+        travel_iso = _rel_iso(10)
         mock_exec.return_value = LiveDataResult(
             status="SUCCESS",
             domain="TRANSPORT",
             data={
                 "origin": "Delhi",
                 "destination": "Jammu",
-                "travel_date": "2026-12-01",
+                "travel_date": travel_iso,
                 "flights": [{"airline": "IndiGo", "flight_no": "6E 6448", "price": 7897}],
             },
             provider_id="live_flight_telemetry_adapter",
@@ -717,7 +745,7 @@ class TestFlightDateExtractionRegression(unittest.TestCase):
 
         session_with_date = {
             "session_id": "test_flight_session_3",
-            "state": {"requirements": {"origin": "Delhi", "start_date": "2026-12-01"}},
+            "state": {"requirements": {"origin": "Delhi", "start_date": travel_iso}},
         }
         res = orchestrator.handle_flight_search_intent(
             user_text="Find flights from Delhi to Jammu",
@@ -726,7 +754,7 @@ class TestFlightDateExtractionRegression(unittest.TestCase):
 
         self.assertEqual(res["status"], "SUCCESS")
         req_arg = mock_exec.call_args[0][0]
-        self.assertEqual(req_arg.params.get("travel_date"), "2026-12-01")
+        self.assertEqual(req_arg.params.get("travel_date"), travel_iso)
 
     @patch("services.live_data.manager.UnifiedLiveDataManager.execute_request")
     def test_flight_no_explicit_date_no_session_passes_none(self, mock_exec):
@@ -1232,7 +1260,7 @@ class TestIndiaTimezoneIntegrity(unittest.TestCase):
     def test_calendar_comparison_never_raises_naive_aware_type_error(self):
         """Verifies comparing explicit calendar date with India-local today is pure date comparison."""
         today = orchestrator.get_india_today()
-        ci_dt = datetime.strptime("2026-11-28", "%Y-%m-%d").date()
+        ci_dt = today + timedelta(days=7)
         # Must compare cleanly without TypeError
         self.assertIsInstance(today, date)
         self.assertIsInstance(ci_dt, date)
@@ -1793,18 +1821,23 @@ class TestPhase8824StandaloneLabelsAndEdgeCases(unittest.TestCase):
     # --- 2. Standalone Check-in Label ---
 
     def test_standalone_checkin_natural_language_default_next_day(self):
-        """Check-in 15 December 2026 receives next-day checkout."""
-        ci, co, err = orchestrator._extract_hotel_search_dates("Check-in 15 December 2026", {})
+        """Check-in in future receives next-day checkout."""
+        ci_dt = _rel_date(9)
+        co_dt = _rel_date(10)
+        prompt = f"Check-in {ci_dt.day} {ci_dt.strftime('%B %Y')}"
+        ci, co, err = orchestrator._extract_hotel_search_dates(prompt, {})
         self.assertIsNone(err)
-        self.assertEqual(ci, "2026-12-15")
-        self.assertEqual(co, "2026-12-16")
+        self.assertEqual(ci, ci_dt.isoformat())
+        self.assertEqual(co, co_dt.isoformat())
 
     def test_standalone_checkin_iso_default_next_day(self):
-        """Check-in 2026-12-15 receives next-day checkout."""
-        ci, co, err = orchestrator._extract_hotel_search_dates("Check-in 2026-12-15", {})
+        """ISO future check-in receives next-day checkout."""
+        ci_iso = _rel_iso(9)
+        co_iso = _rel_iso(10)
+        ci, co, err = orchestrator._extract_hotel_search_dates(f"Check-in {ci_iso}", {})
         self.assertIsNone(err)
-        self.assertEqual(ci, "2026-12-15")
-        self.assertEqual(co, "2026-12-16")
+        self.assertEqual(ci, ci_iso)
+        self.assertEqual(co, co_iso)
 
     @patch("services.live_data.manager.UnifiedLiveDataManager.execute_request")
     @patch("agents.orchestrator.get_india_today", return_value=date(2026, 11, 22))

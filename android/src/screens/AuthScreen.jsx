@@ -17,6 +17,7 @@ import { spacing } from '../theme/spacing';
 import Header from '../components/Header';
 import YatraLogo from '../components/YatraLogo';
 import { useLanguage } from '../i18n/LanguageContext';
+import { useAuth, deriveDisplayName } from '../context/AuthContext';
 import {
   requestOtp,
   verifyOtp,
@@ -27,11 +28,17 @@ import {
   saveConversation,
 } from '../services/api';
 import {
+  PRIVACY_POLICY_VERSION,
+  TERMS_VERSION,
+  setMobilePolicyConsentAck,
+} from '../utils/privacyConfig';
+import {
   getStoredUser,
   setStoredUser,
   removeStoredUser,
   getLocalChatMessages,
   clearLocalChatMessages,
+  adoptGuestBookingDraftForUser,
 } from '../utils/storage';
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -39,24 +46,49 @@ const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 export default function AuthScreen({ navigation, route }) {
   const insets = useSafeAreaInsets();
   const { t, textAlign } = useLanguage();
+  const {
+    user: authUser,
+    hasToken: authHasToken,
+    isHydrating: authHydrating,
+    refreshAuth,
+    signInWithUser,
+    signOut,
+  } = useAuth();
   const [email, setEmail] = useState('');
   const [otp, setOtp] = useState('');
-  const [step, setStep] = useState('email'); // 'email' | 'otp' | 'authenticated'
+  const [step, setStep] = useState(() => (authUser || authHasToken ? 'authenticated' : 'email')); // 'email' | 'otp' | 'authenticated'
   const [loading, setLoading] = useState(false);
   const [cooldown, setCooldown] = useState(0);
-  const [currentUser, setCurrentUser] = useState(null);
+  const [currentUser, setCurrentUser] = useState(() => authUser || null);
+  const [adultPolicyAccepted, setAdultPolicyAccepted] = useState(false);
+
+  useEffect(() => {
+    if (authUser) {
+      setCurrentUser(authUser);
+      setStep('authenticated');
+    } else if (!authHydrating && !authHasToken) {
+      setCurrentUser(null);
+      setStep((prev) => (prev === 'otp' ? 'otp' : 'email'));
+    }
+  }, [authUser, authHasToken, authHydrating]);
 
   useEffect(() => {
     checkCurrentAuth();
+    const unsubFocus = navigation?.addListener
+      ? navigation.addListener('focus', () => {
+          refreshAuth({ silent: Boolean(authUser) });
+        })
+      : null;
     const unsubInvalidation = subscribeAuthInvalidation(() => {
       setCurrentUser(null);
       setStep('email');
       setOtp('');
     });
     return () => {
+      if (typeof unsubFocus === 'function') unsubFocus();
       unsubInvalidation();
     };
-  }, []);
+  }, [navigation, refreshAuth]);
 
   useEffect(() => {
     let timer;
@@ -69,6 +101,12 @@ export default function AuthScreen({ navigation, route }) {
   }, [cooldown]);
 
   const checkCurrentAuth = async () => {
+    const restored = await refreshAuth({ silent: Boolean(authUser) });
+    if (restored) {
+      setCurrentUser(restored);
+      setStep('authenticated');
+      return;
+    }
     const token = await getStoredAuthToken();
     const user = await getStoredUser();
     if (!token) {
@@ -76,7 +114,7 @@ export default function AuthScreen({ navigation, route }) {
         await removeStoredUser();
       }
       setCurrentUser(null);
-      setStep('email');
+      setStep((prev) => (prev === 'otp' ? 'otp' : 'email'));
       return;
     }
 
@@ -88,7 +126,7 @@ export default function AuthScreen({ navigation, route }) {
     try {
       const me = await getAuthMe();
       if (me?.authenticated && me?.user) {
-        await setStoredUser(me.user);
+        await signInWithUser(me.user);
         setCurrentUser(me.user);
         setStep('authenticated');
       } else if (me && me.authenticated === false) {
@@ -146,18 +184,41 @@ export default function AuthScreen({ navigation, route }) {
       return;
     }
 
+    if (!adultPolicyAccepted) {
+      Alert.alert(
+        'Age & Policy Confirmation Required',
+        'Independent Yatra AI accounts require confirming age 18+ and accepting the Privacy Policy & Terms of Service.'
+      );
+      return;
+    }
+
     setLoading(true);
     try {
-      const res = await verifyOtp(cleanEmail, cleanOtp);
+      const res = await verifyOtp(cleanEmail, cleanOtp, {
+        isAdultConfirmed: true,
+        policyAccepted: true,
+        policyVersion: PRIVACY_POLICY_VERSION,
+        termsVersion: TERMS_VERSION,
+      });
+      await setMobilePolicyConsentAck({
+        policyVersion: PRIVACY_POLICY_VERSION,
+        termsVersion: TERMS_VERSION,
+        isAdultConfirmed: true,
+      });
 
       const userProfile = {
         email: res?.user?.email || cleanEmail,
+        name: res?.user?.name || res?.user?.preferences?.name || deriveDisplayName({ email: res?.user?.email || cleanEmail }),
         user_id: res?.user?.user_id,
         role: 'Devotee Pilgrim (Verified)',
         authenticatedAt: new Date().toISOString(),
       };
-      await setStoredUser(userProfile);
+      await signInWithUser(userProfile);
       setCurrentUser(userProfile);
+
+      if (route?.params?.returnScreen === 'Booking' && userProfile.user_id) {
+        await adoptGuestBookingDraftForUser(userProfile.user_id);
+      }
 
       // Non-blocking guest conversation migration to MongoDB Atlas / Cloud
       try {
@@ -173,9 +234,13 @@ export default function AuthScreen({ navigation, route }) {
       }
 
       setStep('authenticated');
+      const nonPersistentNotice =
+        res?._tokenStorage && res._tokenStorage.persisted === false
+          ? `\n\nSecurity Notice: ${res._tokenStorage.notice}`
+          : '';
       Alert.alert(
         'Welcome Devotee',
-        'You are now verified and signed in to Yatra AI.',
+        `You are now verified and signed in to Yatra AI.${nonPersistentNotice}`,
         [
           {
             text: 'Continue',
@@ -216,7 +281,7 @@ export default function AuthScreen({ navigation, route }) {
         text: 'Sign Out',
         style: 'destructive',
         onPress: async () => {
-          await logoutUser();
+          await signOut();
           await removeStoredUser();
           setCurrentUser(null);
           setStep('email');
@@ -265,13 +330,26 @@ export default function AuthScreen({ navigation, route }) {
           </Text>
         </View>
 
-        {step === 'authenticated' ? (
-          <View style={styles.profileCard}>
+        {authHydrating && !currentUser && step !== 'otp' ? (
+          <View style={styles.formCard} testID="auth-hydrating-card">
+            <ActivityIndicator size="large" color={colors.primary} style={{ marginBottom: spacing.sm }} />
+            <Text style={[styles.formTitle, { textAlign: 'center' }]}>Restoring Devotee Session...</Text>
+            <Text style={[styles.formSubtitle, { textAlign: 'center', marginBottom: 0 }]}>
+              Verifying your saved Yatra AI credentials securely.
+            </Text>
+          </View>
+        ) : step === 'authenticated' || (authHasToken && currentUser) ? (
+          <View style={styles.profileCard} testID="auth-authenticated-profile-card">
             <Text style={styles.profileBadge}>Verified Devotee</Text>
-            <Text style={styles.profileEmail}>{currentUser?.email || 'devotee@example.com'}</Text>
-            <Text style={styles.profileRole}>{currentUser?.role || 'Pilgrim Devotee'}</Text>
+            <Text style={[styles.formTitle, { marginBottom: 4 }]} testID="profile-user-name">
+              {deriveDisplayName(currentUser)}
+            </Text>
+            <Text style={styles.profileEmail} testID="profile-user-email">
+              {currentUser?.email || 'Authenticated Devotee'}
+            </Text>
+            <Text style={styles.profileRole}>{currentUser?.role || 'Devotee Pilgrim (Verified)'}</Text>
             <Text style={styles.profileDate}>
-              Signed in: {new Date(currentUser?.authenticatedAt || Date.now()).toLocaleDateString()}
+              Signed in: {new Date(currentUser?.authenticatedAt || currentUser?.created_at || Date.now()).toLocaleDateString()}
             </Text>
 
             <View style={styles.profileActions}>
@@ -323,9 +401,68 @@ export default function AuthScreen({ navigation, route }) {
                   />
                 </View>
 
+                <View
+                  style={{
+                    backgroundColor: '#F8F4EC',
+                    borderColor: '#E5D2AD',
+                    borderWidth: 1,
+                    borderRadius: 10,
+                    padding: 10,
+                    marginBottom: 14,
+                  }}
+                >
+                  <TouchableOpacity
+                    testID="android-auth-adult-policy-checkbox"
+                    onPress={() => setAdultPolicyAccepted((v) => !v)}
+                    activeOpacity={0.75}
+                    style={{ flexDirection: 'row', alignItems: 'flex-start', gap: 10 }}
+                  >
+                    <View
+                      style={{
+                        width: 20,
+                        height: 20,
+                        borderRadius: 5,
+                        borderWidth: 1.5,
+                        borderColor: adultPolicyAccepted ? colors.primary : '#9C8A7A',
+                        backgroundColor: adultPolicyAccepted ? colors.primary : '#FFFFFF',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        marginTop: 2,
+                      }}
+                    >
+                      {adultPolicyAccepted && (
+                        <Text style={{ color: '#FFFFFF', fontSize: 12, fontWeight: '800' }}>✓</Text>
+                      )}
+                    </View>
+                    <View style={{ flex: 1 }}>
+                      <Text style={{ fontSize: 12.5, color: '#4A3B32', lineHeight: 18 }}>
+                        I confirm I am <Text style={{ fontWeight: '700' }}>18 years or older</Text> (independent accounts are restricted under 18) and accept the Privacy Policy &amp; Terms of Service.
+                      </Text>
+                    </View>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    testID="android-auth-open-privacy-btn"
+                    onPress={() => navigation.navigate('PrivacyPolicy')}
+                    style={{ marginTop: 6, alignSelf: 'flex-start', paddingLeft: 30 }}
+                  >
+                    <Text style={{ fontSize: 12, fontWeight: '700', color: colors.primary, textDecorationLine: 'underline' }}>
+                      Read Privacy Policy, Terms &amp; AI Disclosure
+                    </Text>
+                  </TouchableOpacity>
+                </View>
+
                 <TouchableOpacity
-                  style={[styles.submitBtn, (loading || !email.trim()) && styles.btnDisabled]}
-                  onPress={() => handleSendOtp(false)}
+                  style={[styles.submitBtn, (loading || !email.trim() || !adultPolicyAccepted) && styles.btnDisabled]}
+                  onPress={() => {
+                    if (!adultPolicyAccepted) {
+                      Alert.alert(
+                        'Age & Policy Confirmation Required',
+                        'Independent accounts require confirming age 18+ and accepting the Privacy Policy & Terms of Service.'
+                      );
+                      return;
+                    }
+                    handleSendOtp(false);
+                  }}
                   disabled={loading || !email.trim()}
                 >
                   {loading ? (

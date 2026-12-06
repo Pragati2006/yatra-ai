@@ -31,6 +31,8 @@ import {
   UndoIcon,
   TrashIcon,
   CopyIcon,
+  PlusIcon,
+  SearchIcon,
 } from '../components/Icons';
 import {
   REALISTIC_TRANSPORTS,
@@ -53,8 +55,28 @@ import {
   getGuestItinerarySession,
   setGuestItinerarySession,
   clearGuestItinerarySession,
+  recordPolicyConsent,
 } from '../services/api';
+import {
+  AI_DISCLOSURE_VERSION,
+  DEFAULT_PRIVACY_BUNDLE,
+  hasAcceptedCurrentAiDisclosure,
+  setMobileAiDisclosureAck,
+} from '../utils/privacyConfig';
 import { useLanguage } from '../i18n/LanguageContext';
+import { useAuth } from '../context/AuthContext';
+import {
+  getAvailableSightseeingCatalogue,
+  searchSightseeingCatalogue,
+  getItinerarySightseeingPlaces,
+  getAssignedDaysForPlace,
+  addSightseeingPlace,
+  removeSightseeingPlace,
+  replaceSightseeingPlace,
+  reorderSightseeingPlaces,
+  buildUpdatedItineraryWithSightseeing,
+} from '../utils/sightseeingEditor';
+import { buildBookingParamsFromItinerary } from '../utils/itineraryBookingHandoff';
 
 /**
  * android/src/screens/ItineraryScreen.jsx
@@ -73,6 +95,7 @@ import { useLanguage } from '../i18n/LanguageContext';
 export default function ItineraryScreen({ route, navigation }) {
   const insets = useSafeAreaInsets();
   const { t } = useLanguage();
+  const { user: authUser } = useAuth();
   const params = route?.params || {};
   const req = params.request || params.recommendation?.profile || {};
 
@@ -165,10 +188,27 @@ export default function ItineraryScreen({ route, navigation }) {
   const [previewState, setPreviewState] = useState(null);
   const [pendingPayload, setPendingPayload] = useState(null);
   const [confirmImpact, setConfirmImpact] = useState(false);
+  const [aiDisclosureVisible, setAiDisclosureVisible] = useState(false);
+  const [aiAckChecked, setAiAckChecked] = useState(false);
+  const [pendingAiPreviewPayload, setPendingAiPreviewPayload] = useState(null);
+
+  // Interactive Sightseeing & Holy Sites Editor state (Phase 8.8.92)
+  const [sightseeingEditActive, setSightseeingEditActive] = useState(false);
+  const [sightseeingDraftPlaces, setSightseeingDraftPlaces] = useState([]);
+  const [sightseeingDraftDays, setSightseeingDraftDays] = useState([]);
+  const [sightseeingPickerMode, setSightseeingPickerMode] = useState(null); // null | 'add' | 'replace'
+  const [sightseeingReplacingPlace, setSightseeingReplacingPlace] = useState(null);
+  const [sightseeingSearchQuery, setSightseeingSearchQuery] = useState('');
+  const [sightseeingTargetDay, setSightseeingTargetDay] = useState(null);
+  const [sightseeingError, setSightseeingError] = useState('');
+  const [sightseeingNotice, setSightseeingNotice] = useState('');
+  const [lastRemovedSnapshot, setLastRemovedSnapshot] = useState(null);
+  const [savingSightseeing, setSavingSightseeing] = useState(false);
 
   // Sharing modal state
   const [shareVisible, setShareVisible] = useState(Boolean(params.initialShareModal));
   const [shareInfo, setShareInfo] = useState({ members: [], invites: [] });
+  const [shareAccessMode, setShareAccessMode] = useState('PUBLIC_READ');
   const [shareRole, setShareRole] = useState('VIEWER');
   const [latestInvite, setLatestInvite] = useState(null);
   const [isSavingToAccount, setIsSavingToAccount] = useState(false);
@@ -208,16 +248,25 @@ export default function ItineraryScreen({ route, navigation }) {
             { day_number: 1, title: 'Arrival at Katra Base Camp', activities: ['Hotel check-in & RFID card collection'] },
             { day_number: 2, title: 'Sacred Trek & Mata Vaishno Devi Darshan', activities: ['Trek via Ardhkuwari to Bhawan & Bhairavnath Temple'] },
           ];
+    const src = activeItinSource || guestDraft || {};
     return {
-      title: guestDraft?.title || `${destination} (${duration} Days)`,
+      title: src.title || guestDraft?.title || `${destination} (${duration} Days)`,
       destination,
+      origin: src.origin || origin,
       start_date: startDate && startDate !== 'Flexible Dates' ? startDate : undefined,
-      duration_days: guestDraft?.duration_days || daysPayload.length || duration,
+      duration_days: src.duration_days || guestDraft?.duration_days || daysPayload.length || duration,
       travellers_count: pax,
-      request: req,
-      preferences: guestDraft?.preferences || {},
-      recommendations: guestDraft?.recommendations || [],
-      budget_evaluation: guestDraft?.budget_evaluation,
+      request: src.request || req,
+      preferences: src.preferences || guestDraft?.preferences || {},
+      recommendations: src.recommendations || guestDraft?.recommendations || [],
+      budget_evaluation: src.budget_evaluation || guestDraft?.budget_evaluation,
+      transport_summary: src.transport_summary || null,
+      accommodation_summary: src.accommodation_summary || null,
+      notes: src.notes || [],
+      ...(Array.isArray(src.sightseeing_places) ? { sightseeing_places: src.sightseeing_places } : {}),
+      ...(Array.isArray(activeItinSource?.destinations) ? { destinations: activeItinSource.destinations } : {}),
+      ...(Array.isArray(activeItinSource?.feasible_places) ? { feasible_places: activeItinSource.feasible_places } : {}),
+      ...(activeItinSource?.destinations_cleared ? { destinations_cleared: true } : {}),
       days: daysPayload,
     };
   };
@@ -331,7 +380,7 @@ export default function ItineraryScreen({ route, navigation }) {
     }
   };
 
-  const triggerEditPreview = async (explicitPayload = null) => {
+  const triggerEditPreview = async (explicitPayload = null, { bypassAiAck = false } = {}) => {
     const payload =
       explicitPayload ||
       (editOp === 'regenerate_itinerary'
@@ -354,6 +403,16 @@ export default function ItineraryScreen({ route, navigation }) {
         : editOp === 'update_notes'
         ? { operation: 'update_notes', day_number: selectedDayNum, notes: notesInput.trim() }
         : { operation: 'adjust_duration', duration_days: parseInt(durDaysInput, 10) || duration });
+    const usesGroqAi = payload.operation === 'regenerate_day' && payload.use_ai !== false;
+    if (usesGroqAi && !bypassAiAck) {
+      const acked = await hasAcceptedCurrentAiDisclosure();
+      if (!acked) {
+        setPendingAiPreviewPayload(payload);
+        setAiAckChecked(false);
+        setAiDisclosureVisible(true);
+        return;
+      }
+    }
     try {
       setConfirmImpact(false);
       if (!savedRecord?.itinerary_id) {
@@ -365,7 +424,13 @@ export default function ItineraryScreen({ route, navigation }) {
           }
           setPreviewState(res.preview);
           setPendingPayload(payload);
-        } catch {
+        } catch (guestErr) {
+          if (guestErr?.status === 403 && String(guestErr?.message || '').toLowerCase().includes('disclosure')) {
+            setPendingAiPreviewPayload(payload);
+            setAiAckChecked(false);
+            setAiDisclosureVisible(true);
+            return;
+          }
           const before = JSON.parse(JSON.stringify(currentObj));
           const after = JSON.parse(JSON.stringify(before));
           if (payload.operation === 'regenerate_day') {
@@ -487,24 +552,199 @@ export default function ItineraryScreen({ route, navigation }) {
   const handleCreateInvite = async () => {
     if (!savedRecord?.itinerary_id) return;
     try {
-      const res = await createItineraryInvite(savedRecord.itinerary_id, { role: shareRole, expiresInHours: 72 });
+      const effectiveRole = shareAccessMode === 'PUBLIC_READ' ? 'VIEWER' : shareRole;
+      const res = await createItineraryInvite(savedRecord.itinerary_id, {
+        role: effectiveRole,
+        expiresInHours: 72,
+        accessMode: shareAccessMode,
+      });
       setLatestInvite(res.share);
       const updated = await listItineraryShares(savedRecord.itinerary_id);
       setShareInfo({ members: updated.members || [], invites: updated.invites || [] });
     } catch (err) {
-      Alert.alert('Invite Error', err?.message || 'Could not generate invite.');
+      Alert.alert('Share Error', err?.message || 'Could not generate link.');
     }
   };
 
-  // Sightseeing places
-  const rawFeasible = params.feasible_places || params.recommendation?.suggested_places || [
-    'Banganga Holy Checkpoint',
-    'Charan Paduka Temple',
-    'Ardhkuwari Holy Cave',
-    'Mata Vaishno Devi Bhawan',
-    'Bhairavnath Temple & Ropeway',
+  // Sightseeing places & interactive editor state
+  const defaultSightseeingFallback = params.feasible_places || params.recommendation?.suggested_places || [
+    'Ban Ganga',
+    'Charan Paduka',
+    'Ardhkuwari Cave',
+    'Holy Cave Bhawan (Mata Vaishno Devi)',
+    'Bhairavnath Temple',
   ];
-  const feasiblePlaces = Array.isArray(rawFeasible) ? rawFeasible.filter((p) => p !== null && p !== undefined) : [];
+  const feasiblePlaces = getItinerarySightseeingPlaces(activeItinSource, defaultSightseeingFallback);
+  const displayedSightseeingPlaces = sightseeingEditActive ? sightseeingDraftPlaces : feasiblePlaces;
+  const displayedItinDays = sightseeingEditActive ? sightseeingDraftDays : itinDays;
+  const sightseeingCatalogue = getAvailableSightseeingCatalogue();
+  const filteredSightseeingChoices = searchSightseeingCatalogue(
+    sightseeingCatalogue,
+    sightseeingSearchQuery,
+    sightseeingReplacingPlace
+      ? sightseeingDraftPlaces.filter((p) => p !== sightseeingReplacingPlace)
+      : sightseeingDraftPlaces
+  );
+
+  const openSightseeingEditor = (openAddDirectly = false) => {
+    const basePlaces = [...feasiblePlaces];
+    const baseDays = JSON.parse(JSON.stringify(itinDays || []));
+    const defaultDay = baseDays.length >= 3 ? baseDays[2]?.day_number || 3 : baseDays.length >= 2 ? baseDays[1]?.day_number || 2 : baseDays[0]?.day_number || null;
+    setSightseeingDraftPlaces(basePlaces);
+    setSightseeingDraftDays(baseDays);
+    setSightseeingPickerMode(openAddDirectly ? 'add' : null);
+    setSightseeingReplacingPlace(null);
+    setSightseeingSearchQuery('');
+    setSightseeingTargetDay(defaultDay);
+    setSightseeingError('');
+    setSightseeingNotice('');
+    setLastRemovedSnapshot(null);
+    setSightseeingEditActive(true);
+  };
+
+  const cancelSightseeingEditor = () => {
+    setSightseeingEditActive(false);
+    setSightseeingPickerMode(null);
+    setSightseeingReplacingPlace(null);
+    setSightseeingSearchQuery('');
+    setSightseeingError('');
+    setSightseeingNotice('');
+    setLastRemovedSnapshot(null);
+  };
+
+  const handleSightseeingAdd = (placeName) => {
+    setSightseeingError('');
+    setSightseeingNotice('');
+    const res = addSightseeingPlace({
+      places: sightseeingDraftPlaces,
+      days: sightseeingDraftDays,
+      placeName,
+      targetDayNumber: sightseeingTargetDay,
+    });
+    if (!res.ok) {
+      setSightseeingError(res.error);
+      return;
+    }
+    setSightseeingDraftPlaces(res.places);
+    setSightseeingDraftDays(res.days);
+    setLastRemovedSnapshot(null);
+    setSightseeingPickerMode(null);
+    setSightseeingSearchQuery('');
+    if (res.notice) setSightseeingNotice(res.notice);
+  };
+
+  const handleSightseeingRemove = (placeName) => {
+    setSightseeingError('');
+    setSightseeingNotice('');
+    const snapshot = {
+      placeName,
+      places: [...sightseeingDraftPlaces],
+      days: JSON.parse(JSON.stringify(sightseeingDraftDays)),
+    };
+    const res = removeSightseeingPlace({
+      places: sightseeingDraftPlaces,
+      days: sightseeingDraftDays,
+      placeName,
+    });
+    setLastRemovedSnapshot(snapshot);
+    setSightseeingDraftPlaces(res.places);
+    setSightseeingDraftDays(res.days);
+    if (sightseeingReplacingPlace === placeName) {
+      setSightseeingReplacingPlace(null);
+      setSightseeingPickerMode(null);
+    }
+  };
+
+  const handleSightseeingUndoRemove = () => {
+    if (!lastRemovedSnapshot) return;
+    setSightseeingDraftPlaces(lastRemovedSnapshot.places);
+    setSightseeingDraftDays(lastRemovedSnapshot.days);
+    setLastRemovedSnapshot(null);
+    setSightseeingError('');
+    setSightseeingNotice('');
+  };
+
+  const handleSightseeingReplace = (newPlaceName) => {
+    if (!sightseeingReplacingPlace) return;
+    setSightseeingError('');
+    setSightseeingNotice('');
+    const res = replaceSightseeingPlace({
+      places: sightseeingDraftPlaces,
+      days: sightseeingDraftDays,
+      oldPlace: sightseeingReplacingPlace,
+      newPlace: newPlaceName,
+      targetDayNumber: sightseeingTargetDay,
+    });
+    if (!res.ok) {
+      setSightseeingError(res.error);
+      return;
+    }
+    setSightseeingDraftPlaces(res.places);
+    setSightseeingDraftDays(res.days);
+    setLastRemovedSnapshot(null);
+    setSightseeingPickerMode(null);
+    setSightseeingReplacingPlace(null);
+    setSightseeingSearchQuery('');
+    if (res.notice) setSightseeingNotice(res.notice);
+  };
+
+  const handleSightseeingReorder = (fromIdx, toIdx) => {
+    setSightseeingError('');
+    const res = reorderSightseeingPlaces({
+      places: sightseeingDraftPlaces,
+      days: sightseeingDraftDays,
+      fromIndex: fromIdx,
+      toIndex: toIdx,
+    });
+    if (res.ok) {
+      setSightseeingDraftPlaces(res.places);
+      setSightseeingDraftDays(res.days);
+    }
+  };
+
+  const handleSaveSightseeingChanges = async () => {
+    if (savingSightseeing) return;
+    setSightseeingError('');
+    const baseObj = buildCurrentDraftPayload();
+    const updatedItinerary = buildUpdatedItineraryWithSightseeing(baseObj, {
+      places: sightseeingDraftPlaces,
+      days: sightseeingDraftDays,
+    });
+
+    if (!savedRecord?.itinerary_id) {
+      const nextStack = [...guestUndoStack, baseObj];
+      setGuestUndoStack(nextStack);
+      setGuestDraft(updatedItinerary);
+      setGuestItinerarySession(updatedItinerary, nextStack);
+      setSightseeingEditActive(false);
+      setSightseeingPickerMode(null);
+      setSightseeingReplacingPlace(null);
+      setLastRemovedSnapshot(null);
+      return;
+    }
+
+    setSavingSightseeing(true);
+    try {
+      const res = await upsertItinerary({
+        title: updatedItinerary.title || savedRecord.title,
+        itineraryId: savedRecord.itinerary_id,
+        expectedRevision: savedRecord.revision,
+        itinerary: updatedItinerary,
+      });
+      if (!res?.itinerary) {
+        throw new Error('Server did not confirm the saved itinerary update.');
+      }
+      setSavedRecord(res.itinerary);
+      setSightseeingEditActive(false);
+      setSightseeingPickerMode(null);
+      setSightseeingReplacingPlace(null);
+      setLastRemovedSnapshot(null);
+    } catch (err) {
+      setSightseeingError(err?.message || 'Unable to save sightseeing changes. Your edits remain active — please retry.');
+    } finally {
+      setSavingSightseeing(false);
+    }
+  };
 
   const infeasiblePlaces = Array.isArray(params.infeasible_places)
     ? params.infeasible_places.filter((p) => p !== null && p !== undefined)
@@ -519,9 +759,17 @@ export default function ItineraryScreen({ route, navigation }) {
   const grandTotal = transportCost + ascentCost + hotelCost + mealsCost;
   const perPersonCost = Math.round(grandTotal / pax);
 
-  // Direct Handoff to Booking Screen (Step 2: Review Itinerary / Step 3)
+  // Direct Handoff to Booking Screen (preserving destination, dates, travellers, transport, stay, sightseeing edits, and itinerary)
   const handleProceedBooking = () => {
-    navigation.navigate('Booking', {
+    const baseItinerary = rawItin || buildCurrentDraftPayload();
+    const effectiveItinerary = sightseeingEditActive
+      ? buildUpdatedItineraryWithSightseeing(baseItinerary, {
+          places: sightseeingDraftPlaces,
+          days: sightseeingDraftDays,
+        })
+      : baseItinerary;
+
+    const bookingParams = buildBookingParamsFromItinerary({
       origin,
       destination,
       startDate,
@@ -531,9 +779,14 @@ export default function ItineraryScreen({ route, navigation }) {
       selectedTransport,
       selectedHotel,
       selectedAscent,
-      step: 2, // Lands on Step 2 with full selections pre-populated
-      overrideDraft: true,
-      itinerary: rawItin,
+      itinerary: effectiveItinerary,
+      savedRecord,
+      primaryName: authUser?.name || '',
+      currentUser: authUser || null,
+    });
+    navigation.navigate('MainTabs', {
+      screen: 'Booking',
+      params: bookingParams,
     });
   };
 
@@ -732,8 +985,8 @@ export default function ItineraryScreen({ route, navigation }) {
             <Text style={styles.sectionTitle}>Day-by-Day Pilgrimage Schedule</Text>
           </View>
 
-          {itinDays && itinDays.length > 0 ? (
-            itinDays.map((d, idx) => {
+          {displayedItinDays && displayedItinDays.length > 0 ? (
+            displayedItinDays.map((d, idx) => {
               const dayNum = d.day_number || d.day || idx + 1;
               const title = d.title || d.theme || `Day ${dayNum} Schedule`;
               const activities = Array.isArray(d.activities) ? d.activities : [];
@@ -812,24 +1065,322 @@ export default function ItineraryScreen({ route, navigation }) {
           )}
         </View>
 
-        {/* 3. Sightseeing & Activity Highlights */}
+        {/* 3. Interactive Sightseeing & Holy Sites Section */}
         <View style={styles.sectionCard}>
-          <View style={styles.sectionHeader}>
-            <MountainIcon size={17} color={colors.royalPlum} strokeWidth={2.2} />
-            <Text style={styles.sectionTitle}>Sightseeing & Holy Sites</Text>
+          <View style={styles.sectionHeaderBetween}>
+            <View style={styles.sectionHeader}>
+              <MountainIcon size={17} color={colors.royalPlum} strokeWidth={2.2} />
+              <Text style={styles.sectionTitle}>Sightseeing &amp; Holy Sites</Text>
+            </View>
+            {(isGuestMode || canEdit) && (
+              <TouchableOpacity
+                style={styles.editPill}
+                onPress={() => (sightseeingEditActive ? cancelSightseeingEditor() : openSightseeingEditor(false))}
+                accessibilityLabel={sightseeingEditActive ? 'Close Sightseeing Editor' : 'Edit Sightseeing & Holy Sites'}
+                activeOpacity={0.75}
+              >
+                <Text style={styles.editPillText}>{sightseeingEditActive ? 'Cancel' : 'Edit'}</Text>
+              </TouchableOpacity>
+            )}
           </View>
 
-          <Text style={styles.subsectionLabel}>Recommended Highlights</Text>
-          <View style={styles.sightseeingList}>
-            {feasiblePlaces.map((place, idx) => (
-              <View key={`feas-${idx}`} style={styles.feasibleRow}>
-                <CheckIcon size={15} color={colors.royalPlum} strokeWidth={2.5} />
-                <Text style={styles.feasibleText}>
-                  {typeof place === 'string' ? place : place?.name || 'Holy Site'}
-                </Text>
+          {!sightseeingEditActive ? (
+            <>
+              <Text style={styles.subsectionLabel}>
+                {displayedSightseeingPlaces.length > 0
+                  ? `Selected Highlights (${displayedSightseeingPlaces.length})`
+                  : 'No sightseeing highlights selected'}
+              </Text>
+              {displayedSightseeingPlaces.length === 0 ? (
+                <View style={styles.sightseeingEmptyBox}>
+                  <Text style={styles.sightseeingEmptyText}>
+                    No sightseeing places or holy sites are selected in this itinerary yet.
+                  </Text>
+                  {(isGuestMode || canEdit) && (
+                    <TouchableOpacity
+                      style={styles.sightseeingAddSmallBtn}
+                      onPress={() => openSightseeingEditor(true)}
+                      accessibilityLabel="Add First Sightseeing Place"
+                    >
+                      <PlusIcon size={14} color="#FFFFFF" strokeWidth={2.4} />
+                      <Text style={styles.sightseeingAddSmallText}>Add Sightseeing Place</Text>
+                    </TouchableOpacity>
+                  )}
+                </View>
+              ) : (
+                <View style={styles.sightseeingList}>
+                  {displayedSightseeingPlaces.map((place, idx) => {
+                    const pName = typeof place === 'string' ? place : place?.name || 'Holy Site';
+                    const assignedDays = getAssignedDaysForPlace(displayedItinDays, pName);
+                    return (
+                      <View key={`feas-${idx}-${pName}`} style={styles.feasibleRow}>
+                        <CheckIcon size={15} color={colors.royalPlum} strokeWidth={2.5} />
+                        <Text style={[styles.feasibleText, { flex: 1 }]}>{pName}</Text>
+                        <View style={styles.dayTagPill}>
+                          <Text style={styles.dayTagText}>
+                            {assignedDays.length > 0 ? `Day ${assignedDays.join(', ')}` : 'Highlight only'}
+                          </Text>
+                        </View>
+                      </View>
+                    );
+                  })}
+                </View>
+              )}
+            </>
+          ) : (
+            <View>
+              <Text style={styles.subsectionLabel}>
+                Customize Sightseeing &amp; Holy Sites ({sightseeingDraftPlaces.length} selected)
+              </Text>
+
+              {Boolean(lastRemovedSnapshot?.placeName) && (
+                <View style={styles.undoDeleteBanner}>
+                  <Text style={styles.undoDeleteText}>
+                    Removed "{lastRemovedSnapshot.placeName}" from highlights &amp; schedule.
+                  </Text>
+                  <TouchableOpacity
+                    style={styles.undoDeleteBtn}
+                    onPress={handleSightseeingUndoRemove}
+                    accessibilityLabel="Undo Remove Sightseeing Place"
+                  >
+                    <Text style={styles.undoDeleteBtnText}>Undo</Text>
+                  </TouchableOpacity>
+                </View>
+              )}
+
+              {Boolean(sightseeingNotice) && (
+                <View style={styles.sightseeingNoticeBox}>
+                  <Text style={styles.sightseeingNoticeText}>{sightseeingNotice}</Text>
+                </View>
+              )}
+
+              {Boolean(sightseeingError) && (
+                <View style={styles.sightseeingErrorBox}>
+                  <Text style={styles.sightseeingErrorText}>{sightseeingError}</Text>
+                </View>
+              )}
+
+              {sightseeingDraftPlaces.length === 0 ? (
+                <View style={styles.sightseeingEmptyBox}>
+                  <Text style={styles.sightseeingEmptyText}>
+                    No sightseeing places selected. Tap "+ Add Place" below or Cancel to restore.
+                  </Text>
+                </View>
+              ) : (
+                <View style={styles.sightseeingEditList}>
+                  {sightseeingDraftPlaces.map((pName, idx) => {
+                    const assignedDays = getAssignedDaysForPlace(sightseeingDraftDays, pName);
+                    const isFirst = idx === 0;
+                    const isLast = idx === sightseeingDraftPlaces.length - 1;
+                    return (
+                      <View key={`edit-site-${idx}-${pName}`} style={styles.sightseeingEditCard}>
+                        <View style={styles.sightseeingEditTop}>
+                          <View style={styles.orderBadge}>
+                            <Text style={styles.orderBadgeText}>{idx + 1}</Text>
+                          </View>
+                          <View style={{ flex: 1 }}>
+                            <Text style={styles.sightseeingEditName}>{pName}</Text>
+                            <Text style={styles.sightseeingEditMeta}>
+                              {assignedDays.length > 0
+                                ? `Scheduled on Day ${assignedDays.join(', ')}`
+                                : 'Not scheduled on a specific day yet'}
+                            </Text>
+                          </View>
+                        </View>
+                        <View style={styles.sightseeingControlsRow}>
+                          <TouchableOpacity
+                            style={[styles.reorderBtn, isFirst && styles.controlDisabled]}
+                            disabled={isFirst}
+                            onPress={() => handleSightseeingReorder(idx, idx - 1)}
+                            accessibilityLabel={`Move ${pName} up`}
+                          >
+                            <Text style={styles.reorderBtnText}>↑ Up</Text>
+                          </TouchableOpacity>
+                          <TouchableOpacity
+                            style={[styles.reorderBtn, isLast && styles.controlDisabled]}
+                            disabled={isLast}
+                            onPress={() => handleSightseeingReorder(idx, idx + 1)}
+                            accessibilityLabel={`Move ${pName} down`}
+                          >
+                            <Text style={styles.reorderBtnText}>↓ Down</Text>
+                          </TouchableOpacity>
+                          <TouchableOpacity
+                            style={styles.replaceBtn}
+                            onPress={() => {
+                              setSightseeingReplacingPlace(pName);
+                              setSightseeingPickerMode('replace');
+                              setSightseeingSearchQuery('');
+                              setSightseeingError('');
+                            }}
+                            accessibilityLabel={`Replace ${pName}`}
+                          >
+                            <Text style={styles.replaceBtnText}>Replace</Text>
+                          </TouchableOpacity>
+                          <TouchableOpacity
+                            style={styles.removeSiteBtn}
+                            onPress={() => handleSightseeingRemove(pName)}
+                            accessibilityLabel={`Remove ${pName}`}
+                          >
+                            <TrashIcon size={13} color="#991B1B" />
+                            <Text style={styles.removeSiteBtnText}>Remove</Text>
+                          </TouchableOpacity>
+                        </View>
+                      </View>
+                    );
+                  })}
+                </View>
+              )}
+
+              {!sightseeingPickerMode ? (
+                <TouchableOpacity
+                  style={styles.openAddPlaceBtn}
+                  onPress={() => {
+                    setSightseeingReplacingPlace(null);
+                    setSightseeingPickerMode('add');
+                    setSightseeingSearchQuery('');
+                    setSightseeingError('');
+                  }}
+                  accessibilityLabel="Add Place"
+                >
+                  <PlusIcon size={15} color={colors.royalPlum} strokeWidth={2.4} />
+                  <Text style={styles.openAddPlaceText}>Add Place</Text>
+                </TouchableOpacity>
+              ) : (
+                <View style={styles.sightseeingPickerBox}>
+                  <View style={styles.pickerHeaderRow}>
+                    <Text style={styles.sightseeingPickerTitle}>
+                      {sightseeingPickerMode === 'replace'
+                        ? `Replace "${sightseeingReplacingPlace}" with:`
+                        : 'Add Sightseeing Place or Holy Site'}
+                    </Text>
+                    <TouchableOpacity
+                      onPress={() => {
+                        setSightseeingPickerMode(null);
+                        setSightseeingReplacingPlace(null);
+                        setSightseeingSearchQuery('');
+                      }}
+                      accessibilityLabel="Close Place Picker"
+                    >
+                      <Text style={styles.pickerCloseText}>Close</Text>
+                    </TouchableOpacity>
+                  </View>
+
+                  {sightseeingDraftDays.length > 0 && (
+                    <View style={{ marginBottom: 8 }}>
+                      <Text style={styles.pickerSubLabel}>
+                        {sightseeingPickerMode === 'replace'
+                          ? 'If unscheduled, optionally assign to day:'
+                          : 'Schedule on day:'}
+                      </Text>
+                      <ScrollView horizontal showsHorizontalScrollIndicator={false}>
+                        <View style={{ flexDirection: 'row', gap: 6 }}>
+                          {sightseeingDraftDays.map((d, dIdx) => {
+                            const dNum = Number(d.day_number || dIdx + 1);
+                            const active = sightseeingTargetDay === dNum;
+                            return (
+                              <TouchableOpacity
+                                key={`target-day-${dNum}`}
+                                style={[styles.daySelectPill, active && styles.daySelectPillActive]}
+                                onPress={() => setSightseeingTargetDay(dNum)}
+                                accessibilityLabel={`Select Day ${dNum} for place`}
+                              >
+                                <Text style={[styles.daySelectText, active && { color: '#FFFFFF' }]}>Day {dNum}</Text>
+                              </TouchableOpacity>
+                            );
+                          })}
+                          <TouchableOpacity
+                            style={[styles.daySelectPill, sightseeingTargetDay === null && styles.daySelectPillActive]}
+                            onPress={() => setSightseeingTargetDay(null)}
+                            accessibilityLabel="Highlights only without day assignment"
+                          >
+                            <Text style={[styles.daySelectText, sightseeingTargetDay === null && { color: '#FFFFFF' }]}>
+                              Highlight Only
+                            </Text>
+                          </TouchableOpacity>
+                        </View>
+                      </ScrollView>
+                    </View>
+                  )}
+
+                  <View style={styles.sightseeingSearchRow}>
+                    <SearchIcon size={14} color={colors.textSecondary} />
+                    <TextInput
+                      style={styles.sightseeingSearchInput}
+                      value={sightseeingSearchQuery}
+                      onChangeText={(txt) => {
+                        setSightseeingSearchQuery(txt);
+                        if (sightseeingError) setSightseeingError('');
+                      }}
+                      placeholder="Search places or enter a custom name..."
+                      placeholderTextColor={colors.textPlaceholder || '#A39994'}
+                      accessibilityLabel="Search or enter sightseeing place"
+                    />
+                  </View>
+
+                  <ScrollView style={styles.sightseeingCatalogueScroll} nestedScrollEnabled={true}>
+                    {filteredSightseeingChoices.slice(0, 20).map((item) => (
+                      <TouchableOpacity
+                        key={item.id || item.name}
+                        style={styles.catalogueItemRow}
+                        onPress={() =>
+                          sightseeingPickerMode === 'replace'
+                            ? handleSightseeingReplace(item.name)
+                            : handleSightseeingAdd(item.name)
+                        }
+                        accessibilityLabel={`Select ${item.name}`}
+                      >
+                        <Text style={styles.catalogueItemName}>{item.name}</Text>
+                        <View style={styles.catalogueCatPill}>
+                          <Text style={styles.catalogueCatText}>{item.category}</Text>
+                        </View>
+                      </TouchableOpacity>
+                    ))}
+                    {filteredSightseeingChoices.length === 0 && !sightseeingSearchQuery.trim() && (
+                      <Text style={styles.sightseeingEmptyText}>All verified catalogue destinations are already selected.</Text>
+                    )}
+                  </ScrollView>
+
+                  {Boolean(sightseeingSearchQuery.trim()) && (
+                    <TouchableOpacity
+                      style={styles.customPlaceBtn}
+                      onPress={() =>
+                        sightseeingPickerMode === 'replace'
+                          ? handleSightseeingReplace(sightseeingSearchQuery)
+                          : handleSightseeingAdd(sightseeingSearchQuery)
+                      }
+                      accessibilityLabel="Use Custom Place Name"
+                    >
+                      <Text style={styles.customPlaceBtnText}>
+                        {sightseeingPickerMode === 'replace'
+                          ? `Replace with custom "${sightseeingSearchQuery.trim()}"`
+                          : `+ Add custom place "${sightseeingSearchQuery.trim()}"`}
+                      </Text>
+                    </TouchableOpacity>
+                  )}
+                </View>
+              )}
+
+              <View style={styles.sightseeingSaveBar}>
+                <TouchableOpacity
+                  style={styles.cancelBtn}
+                  onPress={cancelSightseeingEditor}
+                  accessibilityLabel="Cancel Sightseeing Changes"
+                >
+                  <Text style={styles.cancelBtnText}>Cancel</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={[styles.applyBtn, savingSightseeing && { opacity: 0.65 }]}
+                  disabled={savingSightseeing}
+                  onPress={handleSaveSightseeingChanges}
+                  accessibilityLabel="Save Sightseeing Changes"
+                >
+                  <Text style={styles.applyBtnText}>
+                    {savingSightseeing ? 'Saving...' : 'Save Changes'}
+                  </Text>
+                </TouchableOpacity>
               </View>
-            ))}
-          </View>
+            </View>
+          )}
 
           {infeasiblePlaces.length > 0 && (
             <View style={styles.infeasibleBox}>
@@ -1073,48 +1624,88 @@ export default function ItineraryScreen({ route, navigation }) {
           style={[styles.modalBackdrop, { paddingBottom: Math.max(16, insets.bottom + 12) }]}
         >
           <View style={[styles.modalCard, { maxHeight: '88%' }]}>
-            <Text style={styles.modalTitle}>Group Sharing &amp; Access</Text>
-            <View style={{ flexDirection: 'row', gap: 8, marginBottom: 10 }}>
-              {['VIEWER', 'EDITOR'].map((r) => (
-                <TouchableOpacity
-                  key={r}
-                  style={[styles.opPill, shareRole === r && styles.opPillActive]}
-                  onPress={() => setShareRole(r)}
-                >
-                  <Text style={[styles.opPillText, shareRole === r && { color: '#FFFFFF' }]}>{r}</Text>
-                </TouchableOpacity>
-              ))}
+            <Text style={styles.modalTitle}>Share &amp; Group Access</Text>
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 8 }}>
+              <TouchableOpacity
+                style={[styles.opPill, shareAccessMode === 'PUBLIC_READ' && styles.opPillActive]}
+                onPress={() => setShareAccessMode('PUBLIC_READ')}
+              >
+                <Text style={[styles.opPillText, shareAccessMode === 'PUBLIC_READ' && { color: '#FFFFFF' }]}>
+                  Public Web Link (No App Needed)
+                </Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={[styles.opPill, shareAccessMode === 'COLLAB_INVITE' && styles.opPillActive]}
+                onPress={() => setShareAccessMode('COLLAB_INVITE')}
+              >
+                <Text style={[styles.opPillText, shareAccessMode === 'COLLAB_INVITE' && { color: '#FFFFFF' }]}>
+                  Collaborator Invite
+                </Text>
+              </TouchableOpacity>
+            </View>
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 10 }}>
+              {shareAccessMode === 'COLLAB_INVITE' &&
+                ['VIEWER', 'EDITOR'].map((r) => (
+                  <TouchableOpacity
+                    key={r}
+                    style={[styles.opPill, shareRole === r && styles.opPillActive]}
+                    onPress={() => setShareRole(r)}
+                  >
+                    <Text style={[styles.opPillText, shareRole === r && { color: '#FFFFFF' }]}>{r}</Text>
+                  </TouchableOpacity>
+                ))}
               <TouchableOpacity style={styles.applyBtn} onPress={handleCreateInvite}>
-                <Text style={styles.applyBtnText}>Create Invite</Text>
+                <Text style={styles.applyBtnText}>
+                  {shareAccessMode === 'PUBLIC_READ' ? 'Create Public Link' : 'Create Invite'}
+                </Text>
               </TouchableOpacity>
             </View>
 
-            {latestInvite && (
-              <View style={styles.inviteTokenBox}>
-                <Text style={{ fontWeight: '700', color: '#065F46', fontSize: 12 }}>
-                  Token ({latestInvite.role}): {latestInvite.invite_token}
-                </Text>
-                <View style={{ flexDirection: 'row', gap: 8, marginTop: 6 }}>
-                  <TouchableOpacity
-                    style={styles.opPill}
-                    onPress={async () => {
-                      await Clipboard.setStringAsync(latestInvite.invite_url || latestInvite.invite_token);
-                      Alert.alert('Copied', 'Invite link copied to clipboard.');
-                    }}
-                  >
-                    <CopyIcon size={12} color={colors.royalPlum} />
-                    <Text style={styles.opPillText}>Copy</Text>
-                  </TouchableOpacity>
-                  <TouchableOpacity
-                    style={styles.opPill}
-                    onPress={() => Share.share({ message: `Join my Vaishno Devi Yatra itinerary: ${latestInvite.invite_url || latestInvite.invite_token}` })}
-                  >
-                    <ShareIcon size={12} color={colors.royalPlum} />
-                    <Text style={styles.opPillText}>Share</Text>
-                  </TouchableOpacity>
+            {latestInvite && (() => {
+              const resolvedUrl = latestInvite.share_url || latestInvite.invite_url || '';
+              const isPublic = latestInvite.access_mode === 'PUBLIC_READ';
+              return (
+                <View style={styles.inviteTokenBox}>
+                  <Text style={{ fontWeight: '700', color: '#065F46', fontSize: 12 }}>
+                    {isPublic
+                      ? 'Public Read-Only Web Link Ready (Opens in Any Browser)'
+                      : `Collaborator Invite Ready (${latestInvite.role})`}
+                  </Text>
+                  {resolvedUrl ? (
+                    <Text selectable style={{ fontSize: 11, color: '#30272A', marginTop: 4 }}>
+                      {resolvedUrl}
+                    </Text>
+                  ) : null}
+                  <View style={{ flexDirection: 'row', gap: 8, marginTop: 6 }}>
+                    <TouchableOpacity
+                      style={styles.opPill}
+                      onPress={async () => {
+                        await Clipboard.setStringAsync(resolvedUrl || latestInvite.invite_token);
+                        Alert.alert('Copied', isPublic ? 'Public web link copied to clipboard.' : 'Invite link copied to clipboard.');
+                      }}
+                    >
+                      <CopyIcon size={12} color={colors.royalPlum} />
+                      <Text style={styles.opPillText}>Copy</Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity
+                      style={styles.opPill}
+                      onPress={() => {
+                        const tripName = savedRecord?.title || destination || 'Yatra AI';
+                        const linkTarget = resolvedUrl || latestInvite.invite_token;
+                        Share.share({
+                          message: isPublic
+                            ? `View my ${tripName} itinerary in any browser: ${linkTarget}`
+                            : `Join my ${tripName} itinerary on Yatra AI: ${linkTarget}`,
+                        });
+                      }}
+                    >
+                      <ShareIcon size={12} color={colors.royalPlum} />
+                      <Text style={styles.opPillText}>Share</Text>
+                    </TouchableOpacity>
+                  </View>
                 </View>
-              </View>
-            )}
+              );
+            })()}
 
             <ScrollView style={{ maxHeight: 210 }}>
               <Text style={styles.sectionSubLabel}>Members ({shareInfo.members.length})</Text>
@@ -1146,10 +1737,12 @@ export default function ItineraryScreen({ route, navigation }) {
                 </View>
               ))}
 
-              <Text style={[styles.sectionSubLabel, { marginTop: 8 }]}>Invites ({shareInfo.invites.length})</Text>
+              <Text style={[styles.sectionSubLabel, { marginTop: 8 }]}>Links &amp; Invites ({shareInfo.invites.length})</Text>
               {shareInfo.invites.map((inv) => (
                 <View key={inv.invite_id} style={styles.memberRow}>
-                  <Text style={{ fontSize: 12, flex: 1 }}>{inv.role} · {inv.status}</Text>
+                  <Text style={{ fontSize: 12, flex: 1 }}>
+                    {inv.access_mode === 'PUBLIC_READ' ? 'Public Web Link' : `Invite (${inv.role})`} · {inv.status}
+                  </Text>
                   {inv.status === 'ACTIVE' && (
                     <TouchableOpacity
                       style={[styles.opPill, { backgroundColor: '#FEE2E2' }]}
@@ -1172,6 +1765,88 @@ export default function ItineraryScreen({ route, navigation }) {
             </View>
           </View>
         </KeyboardAvoidingView>
+      </Modal>
+
+      {/* External AI (Groq) Disclosure Modal (AUD-015) */}
+      <Modal
+        visible={aiDisclosureVisible}
+        transparent
+        animationType="fade"
+        onRequestClose={() => {
+          setAiDisclosureVisible(false);
+          setPendingAiPreviewPayload(null);
+          setAiAckChecked(false);
+        }}
+      >
+        <View style={{ flex: 1, backgroundColor: 'rgba(20, 6, 10, 0.65)', justifyContent: 'center', padding: 18 }}>
+          <View style={{ backgroundColor: '#FFFFFF', borderRadius: 16, padding: 18, borderWidth: 1.5, borderColor: '#E5D2AD' }}>
+            <Text style={{ fontSize: 16, fontWeight: '800', color: colors.royalPlum || '#54152D', marginBottom: 6 }}>
+              {DEFAULT_PRIVACY_BUNDLE.ai_disclosure.title}
+            </Text>
+            <Text style={{ fontSize: 12.5, color: '#2A2020', lineHeight: 18, marginBottom: 8 }}>
+              {DEFAULT_PRIVACY_BUNDLE.ai_disclosure.summary}
+            </Text>
+            {DEFAULT_PRIVACY_BUNDLE.ai_disclosure.what_is_sent.map((line, i) => (
+              <Text key={i} style={{ fontSize: 11.5, color: '#4A3B32', lineHeight: 17, marginBottom: 4 }}>
+                • {line}
+              </Text>
+            ))}
+            <TouchableOpacity
+              testID="android-itin-ai-disclosure-checkbox"
+              onPress={() => setAiAckChecked((v) => !v)}
+              activeOpacity={0.75}
+              style={{ flexDirection: 'row', alignItems: 'flex-start', gap: 10, backgroundColor: '#F8F4EC', borderRadius: 10, borderWidth: 1, borderColor: '#E5D2AD', padding: 10, marginTop: 8, marginBottom: 12 }}
+            >
+              <View style={{ width: 20, height: 20, borderRadius: 5, borderWidth: 1.5, borderColor: aiAckChecked ? (colors.royalPlum || '#54152D') : '#9C8A7A', backgroundColor: aiAckChecked ? (colors.royalPlum || '#54152D') : '#FFFFFF', alignItems: 'center', justifyContent: 'center', marginTop: 2 }}>
+                {aiAckChecked && <Text style={{ color: '#FFFFFF', fontSize: 12, fontWeight: '800' }}>✓</Text>}
+              </View>
+              <Text style={{ flex: 1, fontSize: 11.5, color: '#4A3B32', lineHeight: 17 }}>
+                {DEFAULT_PRIVACY_BUNDLE.ai_disclosure.acknowledgment_label}
+              </Text>
+            </TouchableOpacity>
+            <View style={{ flexDirection: 'row', justifyContent: 'flex-end', gap: 10 }}>
+              <TouchableOpacity
+                onPress={() => {
+                  setAiDisclosureVisible(false);
+                  setPendingAiPreviewPayload(null);
+                  setAiAckChecked(false);
+                }}
+                style={{ paddingVertical: 8, paddingHorizontal: 12, borderRadius: 8, borderWidth: 1, borderColor: '#D1D5DB' }}
+              >
+                <Text style={{ fontWeight: '700', color: '#374151', fontSize: 12.5 }}>Cancel</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                testID="android-itin-ai-disclosure-accept-btn"
+                disabled={!aiAckChecked}
+                onPress={async () => {
+                  let consentToken = null;
+                  try {
+                    const cRes = await recordPolicyConsent({
+                      ai_disclosure_accepted: true,
+                      ai_disclosure_version: AI_DISCLOSURE_VERSION,
+                      session_id: params.sessionId || undefined,
+                      scope: 'external_ai_groq',
+                    });
+                    consentToken = cRes?.consent?.ai_consent_token || null;
+                  } catch {
+                    // server validates consent token when live
+                  }
+                  await setMobileAiDisclosureAck(AI_DISCLOSURE_VERSION, consentToken);
+                  const payloadToRun = pendingAiPreviewPayload;
+                  setAiDisclosureVisible(false);
+                  setPendingAiPreviewPayload(null);
+                  setAiAckChecked(false);
+                  if (payloadToRun) {
+                    await triggerEditPreview(payloadToRun, { bypassAiAck: true });
+                  }
+                }}
+                style={{ paddingVertical: 8, paddingHorizontal: 14, borderRadius: 8, backgroundColor: aiAckChecked ? (colors.royalPlum || '#54152D') : '#D1D5DB' }}
+              >
+                <Text style={{ fontWeight: '800', color: '#FFFFFF', fontSize: 12.5 }}>Accept &amp; Continue</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
       </Modal>
     </View>
   );
@@ -1569,4 +2244,50 @@ const styles = StyleSheet.create({
   inviteTokenBox: { backgroundColor: '#D1FAE5', padding: 10, borderRadius: 10, marginBottom: 10 },
   sectionSubLabel: { fontSize: 11.5, fontWeight: '800', color: '#54152D', marginBottom: 4 },
   memberRow: { flexDirection: 'row', alignItems: 'center', paddingVertical: 6, borderBottomWidth: 1, borderBottomColor: '#EFE5DD' },
+  dayTagPill: { backgroundColor: '#F2EAE4', paddingHorizontal: 8, paddingVertical: 2, borderRadius: 999 },
+  dayTagText: { fontSize: 10.5, fontWeight: '700', color: '#54152D' },
+  sightseeingEmptyBox: { backgroundColor: '#FAF7F5', borderWidth: 1, borderColor: '#E9DED6', borderRadius: 10, padding: 12, alignItems: 'center', gap: 8 },
+  sightseeingEmptyText: { fontSize: 12.5, color: '#796D69', textAlign: 'center' },
+  sightseeingAddSmallBtn: { flexDirection: 'row', alignItems: 'center', gap: 6, backgroundColor: '#54152D', paddingHorizontal: 12, paddingVertical: 7, borderRadius: 8 },
+  sightseeingAddSmallText: { color: '#FFFFFF', fontWeight: '800', fontSize: 12 },
+  undoDeleteBanner: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', backgroundColor: '#FAF2E6', borderWidth: 1, borderColor: '#D7C2B2', borderRadius: 10, padding: 10, marginBottom: 8, gap: 8 },
+  undoDeleteText: { flex: 1, fontSize: 12, color: '#54152D', fontWeight: '600' },
+  undoDeleteBtn: { backgroundColor: '#54152D', paddingHorizontal: 10, paddingVertical: 5, borderRadius: 8 },
+  undoDeleteBtnText: { color: '#FFFFFF', fontSize: 11.5, fontWeight: '800' },
+  sightseeingNoticeBox: { backgroundColor: '#F4EFF6', borderWidth: 1, borderColor: '#D9C3B4', borderRadius: 8, padding: 9, marginBottom: 8 },
+  sightseeingNoticeText: { fontSize: 12, color: '#54152D', fontWeight: '600' },
+  sightseeingErrorBox: { backgroundColor: '#FEE2E2', borderRadius: 8, padding: 9, marginBottom: 8 },
+  sightseeingErrorText: { fontSize: 12, color: '#991B1B', fontWeight: '700' },
+  sightseeingEditList: { gap: 8, marginBottom: 10 },
+  sightseeingEditCard: { backgroundColor: '#FAF7F5', borderWidth: 1, borderColor: '#E9DED6', borderRadius: 10, padding: 10 },
+  sightseeingEditTop: { flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 8 },
+  orderBadge: { width: 24, height: 24, borderRadius: 12, backgroundColor: '#54152D', alignItems: 'center', justifyContent: 'center' },
+  orderBadgeText: { color: '#FFFFFF', fontSize: 11.5, fontWeight: '800' },
+  sightseeingEditName: { fontSize: 13.5, fontWeight: '800', color: '#30272A' },
+  sightseeingEditMeta: { fontSize: 11, color: '#A3826C', fontWeight: '600', marginTop: 1 },
+  sightseeingControlsRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
+  reorderBtn: { backgroundColor: '#FFFFFF', borderWidth: 1, borderColor: '#E9DED6', paddingHorizontal: 9, paddingVertical: 5, borderRadius: 8 },
+  reorderBtnText: { fontSize: 11.5, fontWeight: '700', color: '#54152D' },
+  controlDisabled: { opacity: 0.4 },
+  replaceBtn: { backgroundColor: '#F0E3E7', borderWidth: 1, borderColor: '#D7C2B2', paddingHorizontal: 10, paddingVertical: 5, borderRadius: 8 },
+  replaceBtnText: { fontSize: 11.5, fontWeight: '700', color: '#54152D' },
+  removeSiteBtn: { flexDirection: 'row', alignItems: 'center', gap: 4, backgroundColor: '#FEE2E2', paddingHorizontal: 10, paddingVertical: 5, borderRadius: 8 },
+  removeSiteBtnText: { fontSize: 11.5, fontWeight: '700', color: '#991B1B' },
+  openAddPlaceBtn: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, backgroundColor: '#F0E3E7', borderWidth: 1, borderColor: '#D7C2B2', borderRadius: 10, paddingVertical: 9, marginBottom: 10 },
+  openAddPlaceText: { fontSize: 13, fontWeight: '800', color: '#54152D' },
+  sightseeingPickerBox: { backgroundColor: '#FAF5F0', borderWidth: 1.2, borderColor: '#D7C2B2', borderRadius: 12, padding: 10, marginBottom: 10 },
+  pickerHeaderRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 },
+  sightseeingPickerTitle: { fontSize: 13, fontWeight: '800', color: '#54152D', flex: 1 },
+  pickerCloseText: { fontSize: 12, fontWeight: '800', color: '#A3826C', marginLeft: 8 },
+  pickerSubLabel: { fontSize: 11, fontWeight: '700', color: '#796D69', marginBottom: 5 },
+  sightseeingSearchRow: { flexDirection: 'row', alignItems: 'center', gap: 6, backgroundColor: '#FFFFFF', borderWidth: 1, borderColor: '#E9DED6', borderRadius: 8, paddingHorizontal: 10, height: 38, marginBottom: 8 },
+  sightseeingSearchInput: { flex: 1, fontSize: 13, color: '#30272A' },
+  sightseeingCatalogueScroll: { maxHeight: 190 },
+  catalogueItemRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', backgroundColor: '#FFFFFF', borderWidth: 1, borderColor: '#E9DED6', borderRadius: 8, paddingHorizontal: 10, paddingVertical: 8, marginBottom: 5 },
+  catalogueItemName: { fontSize: 12.5, fontWeight: '700', color: '#30272A', flex: 1, marginRight: 6 },
+  catalogueCatPill: { backgroundColor: '#F0E3E7', paddingHorizontal: 7, paddingVertical: 2, borderRadius: 999 },
+  catalogueCatText: { fontSize: 10, fontWeight: '700', color: '#54152D' },
+  customPlaceBtn: { backgroundColor: '#54152D', borderRadius: 8, paddingVertical: 8, paddingHorizontal: 12, alignItems: 'center', marginTop: 6 },
+  customPlaceBtnText: { color: '#FFFFFF', fontSize: 12, fontWeight: '800' },
+  sightseeingSaveBar: { flexDirection: 'row', justifyContent: 'flex-end', gap: 8, marginTop: 4 },
 });

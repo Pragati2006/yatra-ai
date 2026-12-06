@@ -37,6 +37,9 @@ registerHooks({
     if (specifier === '../utils/storage' && context.parentURL?.includes('/services/api.js')) {
       return { shortCircuit: true, url: 'mock://android-storage' };
     }
+    if (specifier === '@react-native-async-storage/async-storage') {
+      return { shortCircuit: true, url: 'mock://async-storage' };
+    }
     return nextResolve(specifier, context);
   },
   load(url, context, nextLoad) {
@@ -45,6 +48,13 @@ registerHooks({
         shortCircuit: true,
         format: 'module',
         source: 'export default { expoConfig: { extra: {} } };',
+      };
+    }
+    if (url === 'mock://async-storage') {
+      return {
+        shortCircuit: true,
+        format: 'module',
+        source: 'export default { getItem: async () => null, setItem: async () => {}, removeItem: async () => {}, multiRemove: async () => {} };',
       };
     }
     if (url === 'mock://android-storage') {
@@ -56,6 +66,9 @@ registerHooks({
           export const getAuthToken = async () => st().authToken;
           export const saveAuthToken = async (t) => { st().authToken = t; };
           export const clearAuthToken = async () => { st().clearTokenCalls += 1; st().authToken = null; };
+          export const getGuestSessionToken = async () => null;
+          export const saveGuestSessionToken = async () => {};
+          export const clearGuestSessionTokens = async () => {};
           export const getStoredUser = async () => st().storedUser;
           export const setStoredUser = async (u) => { st().storedUser = u; };
           export const removeStoredUser = async () => { st().removeUserCalls += 1; st().storedUser = null; };

@@ -19,7 +19,7 @@ export async function resolve(specifier, context, nextResolve) {
   }
   if (specifier === '../utils/storage' || specifier.endsWith('/storage') || specifier.endsWith('/storage.js') || specifier === '@react-native-async-storage/async-storage' || specifier === 'expo-secure-store') {
     return {
-      url: 'data:text/javascript,export const getAuthToken = async () => null; export const saveAuthToken = async () => {}; export const clearAuthToken = async () => {}; export const getStoredBackendUrl = async () => null; export const setStoredBackendUrl = async () => {}; export default {};',
+      url: 'data:text/javascript,export const getAuthToken = async () => null; export const saveAuthToken = async () => {}; export const clearAuthToken = async () => {}; export const getGuestSessionToken = async () => null; export const saveGuestSessionToken = async () => {}; export const clearGuestSessionTokens = async () => {}; export const getStoredBackendUrl = async () => null; export const setStoredBackendUrl = async () => {}; export const getItem = async () => null; export const setItem = async () => {}; export const removeItem = async () => {}; export const multiRemove = async () => {}; export default { getItem: async () => null, setItem: async () => {}, removeItem: async () => {}, multiRemove: async () => {} };',
       shortCircuit: true,
     };
   }

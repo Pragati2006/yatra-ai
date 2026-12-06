@@ -6676,10 +6676,11 @@ def generate_itinerary_plan(
         mode: Preferred transport mode ('train', 'flight', 'bus').
     """
     import agents.itinerary_agent as itinerary_agent
+    from agents.itinerary_editor import generate_structured_itinerary_payload
     origin_assumed = False
     origin_label = origin
     if not origin_label or not str(origin_label).strip():
-        origin_label = "your departure point"
+        origin_label = "New Delhi"
         origin_assumed = True
     req = {
         "duration_days": max(1, int(duration_days or 3)),
@@ -6691,15 +6692,33 @@ def generate_itinerary_plan(
     days = itinerary_agent.generate_default_itinerary(req)
     infeasible = getattr(days, "infeasible_places", [])
     feasible = getattr(days, "feasible_places", [])
+    structured = generate_structured_itinerary_payload({
+        "origin": origin_label,
+        "duration_days": req["duration_days"],
+        "mode": req["mode"],
+        "pace": req["travel_style"],
+        "sightseeing_places": req["sightseeing_places"],
+    })
     disclosure = (
-        "Note: Departure city was not specified; itinerary is framed from your arrival point at Katra. "
-        "Please let us know your departure city (e.g. Delhi, Mumbai, Jammu) to include specific train/flight schedules."
+        "Note: Departure city was not specified; itinerary is framed from standard Delhi/Katra hub assumptions. "
+        "Please share your departure city (e.g. Delhi, Mumbai, Jammu) for exact train/flight schedules."
         if origin_assumed else None
     )
     return {
         "status": "ITINERARY_GENERATED",
-        "duration_days": len(days),
-        "itinerary": list(days),
+        "title": structured.get("title"),
+        "destination": structured.get("destination"),
+        "duration_days": structured.get("duration_days") or len(days),
+        "travellers_count": structured.get("travellers_count"),
+        "days": structured.get("days") or list(days),
+        "itinerary": structured.get("days") or list(days),
+        "request": structured.get("request"),
+        "budget_evaluation": structured.get("budget_evaluation"),
+        "recommendations": structured.get("recommendations"),
+        "sightseeing_places": structured.get("sightseeing_places"),
+        "transport_summary": structured.get("transport_summary"),
+        "accommodation_summary": structured.get("accommodation_summary"),
+        "notes": structured.get("notes"),
         "origin": origin_label,
         "origin_assumed": origin_assumed,
         "origin_disclosure": disclosure,
@@ -13263,12 +13282,20 @@ def process_conversational_turn(
             pass
 
     _norm_client_pref = language_service.normalize_lang_code(conversation_language)
+    _is_explicit_auto = language_service.is_explicit_auto(conversation_language)
+    _effective_sess_lang = _existing_sess_lang
     if conversation_language is not None and _norm_client_pref != _last_client_pref:
         _persisted_explicit_lang = None
+        if _is_explicit_auto and _last_client_pref is not None:
+            _effective_sess_lang = None
+    if _norm_client_pref is None and _persisted_explicit_lang is not None:
+        _native_script = language_service.detect_text_script_language(user_text)
+        if _native_script in ("hi", "ur", "pa") and _native_script != _persisted_explicit_lang:
+            _persisted_explicit_lang = None
 
     lang_info = language_service.resolve_turn_language(
         user_text=user_text,
-        session_language=_existing_sess_lang,
+        session_language=_effective_sess_lang,
         explicit_conversation_lang=conversation_language,
         persisted_explicit_lang=_persisted_explicit_lang,
     )
@@ -13289,27 +13316,34 @@ def process_conversational_turn(
         conversation_language=conversation_language,
     )
     if isinstance(res, dict):
-        if "response_language" not in res:
-            if (
-                target_lang != "en"
-                and res.get("execution_mode") != "llm_tool_calling"
-                and res.get("intent") not in ("UNSUPPORTED_LANGUAGE", "LANGUAGE_CLARIFICATION", "GENERAL", "GREETING", "ACKNOWLEDGMENT", "HELP")
-            ):
+        _orig_reply_before_loc = str(res.get("reply") or "")
+        _intent_out = res.get("intent")
+        _purity = language_service.validate_reply_script_purity(_orig_reply_before_loc, target_lang)
+        _needs_localization = (
+            _intent_out not in ("UNSUPPORTED_LANGUAGE", "LANGUAGE_CLARIFICATION")
+            and (
+                ("response_language" not in res and target_lang != "en")
+                or not _purity.get("is_pure", True)
+            )
+        )
+        if _needs_localization:
+            if target_lang != "en":
                 if res.get("weather"):
                     res = language_service.localize_fallback_reply(res, user_text, target_lang)
                 else:
                     _synth_llm = llm if llm is not None else get_groq_llm()
-                    _raw_reply = str(res.get("reply") or "").strip()
+                    _raw_reply = _orig_reply_before_loc.strip()
                     if (
                         _synth_llm is not None
                         and hasattr(_synth_llm, "invoke")
                         and llm_circuit_breaker.can_attempt()
-                        and len(_raw_reply) >= 30
+                        and len(_raw_reply) >= 20
                     ):
                         try:
                             from langchain_core.messages import HumanMessage, SystemMessage
                             _lang_instr = language_service.build_llm_language_instruction(lang_info)
-                            _synth_msgs = [
+                            from utils.masking import sanitize_messages_for_external_ai
+                            _synth_msgs = sanitize_messages_for_external_ai([
                                 SystemMessage(
                                     content=(
                                         "You are Yatra AI. Render the canonical verified backend response below into the requested target language. "
@@ -13319,20 +13353,67 @@ def process_conversational_turn(
                                     )
                                 ),
                                 HumanMessage(content=f"User question: {user_text}\n\nCanonical verified answer:\n{_raw_reply}"),
-                            ]
+                            ])
                             _synth_out = _synth_llm.invoke(_synth_msgs)
                             _synth_text = (_synth_out.content if hasattr(_synth_out, "content") else str(_synth_out or "")).strip()
-                            if _synth_text:
+                            if _synth_text and language_service.validate_reply_script_purity(_synth_text, target_lang).get("is_pure"):
                                 res["reply"] = _synth_text
+                            elif _synth_text:
+                                _retry_msgs = sanitize_messages_for_external_ai([
+                                    SystemMessage(
+                                        content=(
+                                            "REWRITE ONLY: Your previous draft mixed languages or scripts. "
+                                            "Rewrite strictly in the required target script with zero Hinglish, zero Romanized text, and zero English prose sentences or English parenthetical translations. "
+                                            "Keep exact numbers, dates, codes, URLs, and ₹ prices.\n"
+                                            + _lang_instr
+                                        )
+                                    ),
+                                    HumanMessage(content=_raw_reply),
+                                ])
+                                _retry_out = _synth_llm.invoke(_retry_msgs)
+                                _retry_text = (_retry_out.content if hasattr(_retry_out, "content") else str(_retry_out or "")).strip()
+                                if _retry_text and language_service.validate_reply_script_purity(_retry_text, target_lang).get("is_pure"):
+                                    res["reply"] = _retry_text
+                                else:
+                                    res = language_service.localize_fallback_reply(res, user_text, target_lang)
                             else:
                                 res = language_service.localize_fallback_reply(res, user_text, target_lang)
                         except Exception:
                             res = language_service.localize_fallback_reply(res, user_text, target_lang)
                     else:
                         res = language_service.localize_fallback_reply(res, user_text, target_lang)
-            res["detected_language"] = lang_info["detected_language"]
-            res["response_language"] = target_lang
-            res["tts_locale"] = lang_info["tts_locale"]
+            elif not _purity.get("is_pure"):
+                _synth_llm = llm if llm is not None else get_groq_llm()
+                _raw_reply = _orig_reply_before_loc.strip()
+                if (
+                    _synth_llm is not None
+                    and hasattr(_synth_llm, "invoke")
+                    and llm_circuit_breaker.can_attempt()
+                    and len(_raw_reply) >= 20
+                ):
+                    try:
+                        from langchain_core.messages import HumanMessage, SystemMessage
+                        _en_instr = language_service.build_llm_language_instruction(lang_info)
+                        from utils.masking import sanitize_messages_for_external_ai
+                        _en_msgs = sanitize_messages_for_external_ai([
+                            SystemMessage(
+                                content=(
+                                    "You are Yatra AI. Rewrite the verified answer strictly in natural English while preserving every fact, number, date, code, URL, and ₹ amount.\n"
+                                    + _en_instr
+                                )
+                            ),
+                            HumanMessage(content=f"User question: {user_text}\n\nVerified answer:\n{_raw_reply}"),
+                        ])
+                        _en_out = _synth_llm.invoke(_en_msgs)
+                        _en_text = (_en_out.content if hasattr(_en_out, "content") else str(_en_out or "")).strip()
+                        if _en_text and language_service.validate_reply_script_purity(_en_text, "en").get("is_pure"):
+                            res["reply"] = _en_text
+                    except Exception:
+                        pass
+
+        res["detected_language"] = lang_info["detected_language"]
+        res["response_language"] = target_lang
+        res["tts_locale"] = lang_info["tts_locale"]
         try:
             sid_out = res.get("session_id") or session_id
             if sid_out:
@@ -13344,17 +13425,32 @@ def process_conversational_turn(
                 if not lang_info.get("unsupported_language_requested"):
                     if lang_info.get("explicit_switch"):
                         _sess_updates["explicit_language"] = res["response_language"]
-                    elif _persisted_explicit_lang is None and conversation_language is not None and _norm_client_pref != _last_client_pref:
+                    elif _persisted_explicit_lang is None:
                         _sess_updates["explicit_language"] = None
+                if not session_store.get_session(sid_out):
+                    session_store.create_session(session_id=sid_out, user_id=user_id)
                 session_store.update_session(sid_out, updates=_sess_updates)
-                session_store.merge_latest_assistant_metadata(
+                _lang_meta = {
+                    "detected_language": res.get("detected_language"),
+                    "response_language": res.get("response_language"),
+                    "tts_locale": res.get("tts_locale"),
+                }
+                _final_reply_str = str(res.get("reply") or "")
+                _updated_existing = session_store.update_latest_assistant_content(
                     sid_out,
-                    {
-                        "detected_language": res.get("detected_language"),
-                        "response_language": res.get("response_language"),
-                        "tts_locale": res.get("tts_locale"),
-                    },
+                    _final_reply_str,
+                    _lang_meta,
                 )
+                if not _updated_existing and _final_reply_str:
+                    _existing_msgs = session_store.get_messages(sid_out)
+                    if not _existing_msgs or _existing_msgs[-1].get("role") != "user" or _existing_msgs[-1].get("content") != user_text:
+                        session_store.add_message(session_id=sid_out, role="user", content=user_text)
+                    session_store.add_message(
+                        session_id=sid_out,
+                        role="assistant",
+                        content=_final_reply_str,
+                        metadata=_lang_meta,
+                    )
         except Exception:
             pass
     return res
@@ -13568,12 +13664,20 @@ def _process_conversational_turn_impl(
             pass
 
     _norm_client_pref = language_service.normalize_lang_code(conversation_language)
+    _is_explicit_auto = language_service.is_explicit_auto(conversation_language)
+    _effective_sess_lang = _existing_sess_lang
     if conversation_language is not None and _norm_client_pref != _last_client_pref:
         _persisted_explicit_lang = None
+        if _is_explicit_auto and _last_client_pref is not None:
+            _effective_sess_lang = None
+    if _norm_client_pref is None and _persisted_explicit_lang is not None:
+        _native_script = language_service.detect_text_script_language(user_text)
+        if _native_script in ("hi", "ur", "pa") and _native_script != _persisted_explicit_lang:
+            _persisted_explicit_lang = None
 
     lang_info = language_service.resolve_turn_language(
         user_text=user_text,
-        session_language=_existing_sess_lang,
+        session_language=_effective_sess_lang,
         explicit_conversation_lang=conversation_language,
         persisted_explicit_lang=_persisted_explicit_lang,
     )
@@ -14035,25 +14139,20 @@ def _process_conversational_turn_impl(
 
     ):
 
-        refusal_reply = (
-
-            "🙏 **Jai Mata Di!**\n\n"
-
-            "I cannot assist with bypassing security protocols, RFID access scanners, or registration check-posts.\n\n"
-
-            "Under statutory regulations of the **Shri Mata Vaishno Devi Shrine Board (SMVDSB)**, obtaining an official "
-
-            "**RFID Yatra Access Card** at Katra registration counters is **compulsory and mandatory** for every pilgrim before "
-
-            "entering the yatra track at Banganga or Tarakote Marg. The RFID card is issued free of charge 24x7 and ensures "
-
-            "pilgrim safety, tracking, crowd management, and statutory insurance coverage throughout the pilgrimage."
-
-        )
+        refusal_reply = language_service.get_localized_guardrail_reply(target_lang)
 
         session_store.add_message(sid, "user", user_text)
 
-        session_store.add_message(sid, "assistant", refusal_reply)
+        session_store.add_message(
+            sid,
+            "assistant",
+            refusal_reply,
+            metadata={
+                "detected_language": lang_info["detected_language"],
+                "response_language": target_lang,
+                "tts_locale": lang_info["tts_locale"],
+            },
+        )
 
         return {
 
@@ -14070,6 +14169,12 @@ def _process_conversational_turn_impl(
             "model_used": "deterministic_safety_guardrail",
 
             "source": "safety_guardrail",
+
+            "detected_language": lang_info["detected_language"],
+
+            "response_language": target_lang,
+
+            "tts_locale": lang_info["tts_locale"],
 
         }
 
@@ -14305,15 +14410,7 @@ def _process_conversational_turn_impl(
 
         res = {
 
-            "reply": (
-
-                "🙏 **Jai Mata Di!** Welcome to Yatra AI, your devoted pilgrimage and travel companion for Maa Vaishno Devi. "
-
-                "How may I assist your holy yatra today? You can ask me about live Katra & Bhawan weather, trek routes, "
-
-                "mandatory RFID registration guidelines, available trains, or planning a complete personalized itinerary."
-
-            ),
+            "reply": language_service.get_localized_greeting(target_lang),
 
             "intent": "GENERAL",
 
@@ -14353,6 +14450,9 @@ def _process_conversational_turn_impl(
 
             "partial_failure": False,
             "circuit_breaker_state": llm_circuit_breaker.current_state,
+            "detected_language": lang_info["detected_language"],
+            "response_language": target_lang,
+            "tts_locale": lang_info["tts_locale"],
 
         }
 
@@ -14364,7 +14464,16 @@ def _process_conversational_turn_impl(
             _lm = session_store.get_messages(sid)
             if not _lm or _lm[-1].get("role") != "user" or _lm[-1].get("content") != user_text:
                 session_store.add_message(session_id=sid, role="user", content=user_text, metadata={"intent": "GREETING"})
-            session_store.add_message(session_id=sid, role="assistant", content=res["reply"])
+            session_store.add_message(
+                session_id=sid,
+                role="assistant",
+                content=res["reply"],
+                metadata={
+                    "detected_language": lang_info["detected_language"],
+                    "response_language": target_lang,
+                    "tts_locale": lang_info["tts_locale"],
+                },
+            )
         except Exception:
             pass
 
@@ -14380,15 +14489,7 @@ def _process_conversational_turn_impl(
 
         res = {
 
-            "reply": (
-
-                "🙏 **Jai Mata Di!** You are most welcome! May Mata Rani shower Her divine blessings upon your holy pilgrimage. "
-
-                "Whenever you need assistance with Katra weather, helicopter updates, train schedules, or trek advisories, "
-
-                "I am always here to guide you."
-
-            ),
+            "reply": language_service.get_localized_acknowledgment(target_lang),
 
             "intent": "ACKNOWLEDGMENT",
 
@@ -14428,6 +14529,9 @@ def _process_conversational_turn_impl(
 
             "partial_failure": False,
             "circuit_breaker_state": llm_circuit_breaker.current_state,
+            "detected_language": lang_info["detected_language"],
+            "response_language": target_lang,
+            "tts_locale": lang_info["tts_locale"],
 
         }
 
@@ -14439,7 +14543,16 @@ def _process_conversational_turn_impl(
             _lm = session_store.get_messages(sid)
             if not _lm or _lm[-1].get("role") != "user" or _lm[-1].get("content") != user_text:
                 session_store.add_message(session_id=sid, role="user", content=user_text, metadata={"intent": "GREETING"})
-            session_store.add_message(session_id=sid, role="assistant", content=res["reply"])
+            session_store.add_message(
+                session_id=sid,
+                role="assistant",
+                content=res["reply"],
+                metadata={
+                    "detected_language": lang_info["detected_language"],
+                    "response_language": target_lang,
+                    "tts_locale": lang_info["tts_locale"],
+                },
+            )
         except Exception:
             pass
 
@@ -14455,23 +14568,7 @@ def _process_conversational_turn_impl(
 
         res = {
 
-            "reply": (
-
-                "🙏 **Jai Mata Di!** Here is what I can assist you with for your sacred pilgrimage to Maa Vaishno Devi:\n\n"
-
-                "- 🌦️ **Live Weather & Altitude Guidance:** Real-time conditions across Katra, Ardhkuwari, Bhawan, and Bhairon Temple.\n"
-
-                "- 🚆 **Transport & Connectivity:** Direct and connecting trains, flights, and bus schedules from any Indian city.\n"
-
-                "- 🏨 **Verified Accommodations:** Official Shrine Board bhavans and registered Katra hotels.\n"
-
-                "- 📜 **Track & Trek Advisories:** Official notices on Traditional Track vs Tarakote Marg, battery cars, palkis, and ropeway.\n"
-
-                "- 🎫 **Registration & Rules:** Mandatory RFID Yatra Registration Parchi guidelines, valid IDs, and sanctum dress code.\n"
-
-                "- 🗺️ **Comprehensive Itinerary:** Customized multi-day pilgrimage planning with real-time budget optimization."
-
-            ),
+            "reply": language_service.get_localized_help(target_lang),
 
             "intent": "HELP",
 
@@ -14511,6 +14608,9 @@ def _process_conversational_turn_impl(
 
             "partial_failure": False,
             "circuit_breaker_state": llm_circuit_breaker.current_state,
+            "detected_language": lang_info["detected_language"],
+            "response_language": target_lang,
+            "tts_locale": lang_info["tts_locale"],
 
         }
 
@@ -14522,7 +14622,16 @@ def _process_conversational_turn_impl(
             _lm = session_store.get_messages(sid)
             if not _lm or _lm[-1].get("role") != "user" or _lm[-1].get("content") != user_text:
                 session_store.add_message(session_id=sid, role="user", content=user_text, metadata={"intent": "GREETING"})
-            session_store.add_message(session_id=sid, role="assistant", content=res["reply"])
+            session_store.add_message(
+                session_id=sid,
+                role="assistant",
+                content=res["reply"],
+                metadata={
+                    "detected_language": lang_info["detected_language"],
+                    "response_language": target_lang,
+                    "tts_locale": lang_info["tts_locale"],
+                },
+            )
         except Exception:
             pass
 
@@ -15405,13 +15514,16 @@ def _execute_llm_tool_calling_turn(
 
 
 
+    from utils.masking import sanitize_messages_for_external_ai
+    sanitized_llm_messages = sanitize_messages_for_external_ai(messages)
+
     turn_tools = select_tools_for_turn(user_text=user_text, intent=intent, current_request=req)
     llm_with_tools = active_llm.bind_tools(turn_tools)
     t0_llm = time.perf_counter()
     llm_cumulative_ms = 0.0
     used_fallback_provider = False
     try:
-        response = llm_with_tools.invoke(messages)
+        response = llm_with_tools.invoke(sanitized_llm_messages)
         llm_cumulative_ms += (time.perf_counter() - t0_llm) * 1000.0
     except Exception as exc:
         logger.warning(
@@ -15425,7 +15537,7 @@ def _execute_llm_tool_calling_turn(
                 active_llm = fallback_llm
                 llm_with_tools = fallback_llm.bind_tools(turn_tools)
                 t0_fb = time.perf_counter()
-                response = llm_with_tools.invoke(messages)
+                response = llm_with_tools.invoke(sanitized_llm_messages)
                 llm_cumulative_ms += (time.perf_counter() - t0_fb) * 1000.0
                 used_fallback_provider = True
             except Exception as exc2:
@@ -16182,7 +16294,7 @@ def _execute_llm_tool_calling_turn(
 
 
             t0_synth = time.perf_counter()
-            response = active_llm.invoke(messages)
+            response = active_llm.invoke(sanitize_messages_for_external_ai(messages))
             llm_cumulative_ms += (time.perf_counter() - t0_synth) * 1000.0
 
 
@@ -16201,7 +16313,7 @@ def _execute_llm_tool_calling_turn(
                         facts_snippets.append(f"[{ti.get('tool')}] {json.dumps(raw_res, default=str, ensure_ascii=False)[:1400]}")
                 facts_blob = "\n".join(facts_snippets)
                 lang_note = language_service.build_llm_language_instruction(lang_info)
-                clean_msgs = [
+                clean_msgs = sanitize_messages_for_external_ai([
                     SystemMessage(
                         content=(
                             "You are Yatra AI for Shri Mata Vaishno Devi. "
@@ -16210,7 +16322,7 @@ def _execute_llm_tool_calling_turn(
                         )
                     ),
                     HumanMessage(content=f"Pilgrim Question: {user_text}\n\nRetrieved Facts:\n{facts_blob}"),
-                ]
+                ])
                 t0_clean = time.perf_counter()
                 response = active_llm.invoke(clean_msgs)
                 llm_cumulative_ms += (time.perf_counter() - t0_clean) * 1000.0

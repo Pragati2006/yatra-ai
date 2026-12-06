@@ -38,8 +38,16 @@ import {
   revokeItineraryInvite,
   acceptItineraryInvite,
   generateGuestItinerary,
+  generateAuthenticatedItinerary,
   previewGuestItineraryEdit,
+  recordPolicyConsent,
 } from '../services/api';
+import {
+  AI_DISCLOSURE_VERSION,
+  DEFAULT_PRIVACY_BUNDLE,
+  hasAcceptedCurrentAiDisclosure,
+  setLocalAiDisclosureAck,
+} from '../utils/privacyConfig';
 import { useLanguage } from '../i18n/LanguageContext';
 
 const GUEST_ITINERARY_SESSION_KEY = 'yatra_guest_itinerary_session';
@@ -268,10 +276,14 @@ export default function ItinerariesView({
   const [confirmImpactChecked, setConfirmImpactChecked] = useState(false);
   const [editBusy, setEditBusy] = useState(false);
   const [editError, setEditError] = useState(null);
+  const [showAiDisclosureModal, setShowAiDisclosureModal] = useState(false);
+  const [aiDisclosureChecked, setAiDisclosureChecked] = useState(false);
+  const [pendingAiAction, setPendingAiAction] = useState(null);
 
   // Collaboration / Sharing panel state
   const [showShareModal, setShowShareModal] = useState(false);
   const [shareData, setShareData] = useState({ members: [], invites: [] });
+  const [shareAccessMode, setShareAccessMode] = useState('PUBLIC_READ');
   const [shareRole, setShareRole] = useState('VIEWER');
   const [shareExpiryHours, setShareExpiryHours] = useState(72);
   const [latestInvite, setLatestInvite] = useState(null);
@@ -483,61 +495,43 @@ export default function ItinerariesView({
       }
       return;
     }
-    const dur = Math.max(1, Math.min(90, Number(createDays) || 4));
-    const days = Array.from({ length: dur }, (_, idx) => {
-      const dNum = idx + 1;
-      if (dNum === 1) {
-        return {
-          day_number: 1,
-          title: 'Arrival at Katra & Yatra Parchi Registration',
-          activities: [
-            { time: '10:00 AM', duration: '2 hrs', activity: 'Check-in at Katra hotel & RFID registration', place: 'Banganga Temple', notes: '' },
-            { time: '04:00 PM', duration: '1.5 hrs', activity: 'Darshani Deodi viewpoint walk & local bazaar', place: 'Darshani Deodi', notes: '' },
-          ],
-        };
-      }
-      if (dNum === 2) {
-        return {
-          day_number: 2,
-          title: 'Holy Mata Vaishno Devi Trek & Bhawan Darshan',
-          activities: [
-            { time: '06:00 AM', duration: '5 hrs', activity: 'Begin sacred trek via Ardhkuwari Cave to Bhawan', place: 'Ardhkuwari Cave', notes: '' },
-            { time: '02:00 PM', duration: '2 hrs', activity: 'Mata Vaishno Devi Bhawan Darshan & Bhairavnath Temple', place: 'Bhairavnath Temple', notes: '' },
-          ],
-        };
-      }
-      if (dNum === dur) {
-        return {
-          day_number: dNum,
-          title: 'Departure with Divine Blessings',
-          activities: [
-            { time: '09:00 AM', duration: '1.5 hrs', activity: 'Morning Prasad shopping & hotel checkout in Katra', notes: '' },
-          ],
-        };
-      }
-      return {
-        day_number: dNum,
-        title: `Day ${dNum} Recovery & Regional Pilgrimage`,
-        activities: [
-          { time: '10:00 AM', duration: '2.5 hrs', activity: 'Excursion to Baba Dhansar sacred waterfall', place: 'Baba Dhansar', notes: '' },
-        ],
-      };
-    });
+    const dur = Math.max(1, Math.min(30, Number(createDays) || 4));
+    const paxVal = Math.max(1, Number(createPax) || 2);
+    const cleanTitle = createTitle.trim() || 'Sacred Vaishno Devi Yatra';
 
     setLoading(true);
     setError(null);
     try {
-      const res = await upsertItinerary({
-        title: createTitle.trim() || 'Sacred Vaishno Devi Yatra',
-        itinerary: {
-          title: createTitle.trim() || 'Sacred Vaishno Devi Yatra',
-          destination: 'Shri Mata Vaishno Devi Shrine',
-          start_date: createStartDate || undefined,
-          duration_days: dur,
-          travellers_count: Math.max(1, Number(createPax) || 2),
-          days,
-        },
-      });
+      const genParams = {
+        title: cleanTitle,
+        destination: 'Shri Mata Vaishno Devi Shrine',
+        origin: guestOrigin || 'New Delhi',
+        start_date: createStartDate || undefined,
+        duration_days: dur,
+        travellers_count: paxVal,
+        pace: guestPace || 'balanced',
+        save: true,
+      };
+      let res = null;
+      try {
+        res = await generateAuthenticatedItinerary(genParams);
+      } catch (genErr) {
+        if (genErr?.response?.status && genErr.response.status !== 404) throw genErr;
+        let fallbackPayload = null;
+        try {
+          const gRes = await generateGuestItinerary(genParams);
+          fallbackPayload = gRes?.itinerary;
+        } catch {
+          fallbackPayload = buildLocalFallbackGuestItinerary(genParams);
+        }
+        res = await upsertItinerary({
+          title: cleanTitle,
+          itinerary: {
+            ...(fallbackPayload || {}),
+            title: cleanTitle,
+          },
+        });
+      }
       setShowCreateModal(false);
       await loadList();
       if (res?.itinerary?.itinerary_id) {
@@ -618,9 +612,16 @@ export default function ItinerariesView({
     return { operation: editOp };
   };
 
-  const triggerPreview = async (explicitPayload = null) => {
+  const triggerPreview = async (explicitPayload = null, { bypassAiAck = false } = {}) => {
     if (!selectedDetail) return;
     const payload = explicitPayload || buildCurrentEditPayload();
+    const usesGroqAi = payload.operation === 'regenerate_day' && payload.use_ai !== false;
+    if (usesGroqAi && !bypassAiAck && !hasAcceptedCurrentAiDisclosure(user ? 'auth' : null)) {
+      setPendingAiAction({ kind: 'preview', payload });
+      setAiDisclosureChecked(false);
+      setShowAiDisclosureModal(true);
+      return;
+    }
     setEditBusy(true);
     setEditError(null);
     setConfirmImpactChecked(false);
@@ -630,7 +631,14 @@ export default function ItinerariesView({
           const res = await previewGuestItineraryEdit(selectedDetail.data, payload);
           setPreviewData(res.preview);
           setPendingPayload(payload);
-        } catch {
+        } catch (guestErr) {
+          const gDetail = guestErr?.response?.data?.detail;
+          if (guestErr?.response?.status === 403 && gDetail?.error_code === 'AI_DISCLOSURE_CONSENT_REQUIRED') {
+            setPendingAiAction({ kind: 'preview', payload });
+            setAiDisclosureChecked(false);
+            setShowAiDisclosureModal(true);
+            return;
+          }
           // Offline stateless fallback preview for guest session edits
           const before = JSON.parse(JSON.stringify(selectedDetail.data || {}));
           const after = JSON.parse(JSON.stringify(before));
@@ -674,6 +682,12 @@ export default function ItinerariesView({
       setPendingPayload(payload);
     } catch (err) {
       const detail = err?.response?.data?.detail;
+      if (err?.response?.status === 403 && detail?.error_code === 'AI_DISCLOSURE_CONSENT_REQUIRED') {
+        setPendingAiAction({ kind: 'preview', payload });
+        setAiDisclosureChecked(false);
+        setShowAiDisclosureModal(true);
+        return;
+      }
       setEditError(typeof detail === 'string' ? detail : detail?.message || 'Unable to compute edit preview.');
     } finally {
       setEditBusy(false);
@@ -771,12 +785,17 @@ export default function ItinerariesView({
     if (!targetId) return;
     setShareBusy(true);
     try {
-      const res = await createItineraryInvite(targetId, { role: shareRole, expiresInHours: Number(shareExpiryHours) || 72 });
+      const effectiveRole = shareAccessMode === 'PUBLIC_READ' ? 'VIEWER' : shareRole;
+      const res = await createItineraryInvite(targetId, {
+        role: effectiveRole,
+        expiresInHours: Number(shareExpiryHours) || 72,
+        accessMode: shareAccessMode,
+      });
       setLatestInvite(res.share);
       const updated = await listItineraryShares(targetId);
       setShareData({ members: updated.members || [], invites: updated.invites || [] });
     } catch (err) {
-      setEditError(err?.response?.data?.detail || 'Failed to generate invitation link.');
+      setEditError(err?.response?.data?.detail || 'Failed to generate share link.');
     } finally {
       setShareBusy(false);
     }
@@ -1541,13 +1560,24 @@ export default function ItinerariesView({
               </div>
 
               <div style={{ background: '#F2EAE4', borderRadius: '12px', padding: '0.85rem', marginBottom: '1rem' }}>
-                <div style={{ fontSize: '0.78rem', fontWeight: 800, color: '#54152D', marginBottom: '8px' }}>CREATE SECURE INVITE LINK</div>
+                <div style={{ fontSize: '0.78rem', fontWeight: 800, color: '#54152D', marginBottom: '8px' }}>CREATE SECURE SHARE OR INVITE LINK</div>
                 <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
-                  <select data-testid="share-role-select" value={shareRole} onChange={(e) => setShareRole(e.target.value)} style={{ padding: '0.45rem', borderRadius: '8px', border: '1px solid #E9DED6', fontWeight: 700 }}>
-                    <option value="VIEWER">Viewer (Read-Only)</option>
-                    <option value="EDITOR">Editor (Can Edit Days)</option>
+                  <select
+                    data-testid="share-mode-select"
+                    value={shareAccessMode}
+                    onChange={(e) => setShareAccessMode(e.target.value)}
+                    style={{ padding: '0.45rem', borderRadius: '8px', border: '1px solid #E9DED6', fontWeight: 700 }}
+                  >
+                    <option value="PUBLIC_READ">Public Web Link (Anyone · No Sign-In · Read-Only)</option>
+                    <option value="COLLAB_INVITE">Collaborator Invite (Sign-In Required)</option>
                   </select>
-                  <select value={shareExpiryHours} onChange={(e) => setShareExpiryHours(e.target.value)} style={{ padding: '0.45rem', borderRadius: '8px', border: '1px solid #E9DED6' }}>
+                  {shareAccessMode === 'COLLAB_INVITE' && (
+                    <select data-testid="share-role-select" value={shareRole} onChange={(e) => setShareRole(e.target.value)} style={{ padding: '0.45rem', borderRadius: '8px', border: '1px solid #E9DED6', fontWeight: 700 }}>
+                      <option value="VIEWER">Viewer (Read-Only)</option>
+                      <option value="EDITOR">Editor (Can Edit Days)</option>
+                    </select>
+                  )}
+                  <select data-testid="share-expiry-select" value={shareExpiryHours} onChange={(e) => setShareExpiryHours(e.target.value)} style={{ padding: '0.45rem', borderRadius: '8px', border: '1px solid #E9DED6' }}>
                     <option value={24}>Expires in 24 hrs</option>
                     <option value={72}>Expires in 3 days</option>
                     <option value={168}>Expires in 7 days</option>
@@ -1559,31 +1589,35 @@ export default function ItinerariesView({
                     onClick={handleGenerateInvite}
                     style={{ background: '#54152D', color: '#FFF', border: 'none', borderRadius: '8px', padding: '0.48rem 0.9rem', fontWeight: 800, cursor: 'pointer' }}
                   >
-                    Generate Invite
+                    {shareAccessMode === 'PUBLIC_READ' ? 'Generate Public Link' : 'Generate Invite'}
                   </button>
                 </div>
 
-                {latestInvite && (
-                  <div data-testid="generated-invite-box" style={{ marginTop: '0.75rem', background: '#FFFCF9', border: '1px solid #E9DED6', borderRadius: '10px', padding: '0.65rem', fontSize: '0.78rem' }}>
-                    <div style={{ fontWeight: 700, color: '#065F46', marginBottom: '4px' }}>
-                      Invite Ready ({latestInvite.role}) — Expires {new Date(latestInvite.expires_at).toLocaleString()}
+                {latestInvite && (() => {
+                  const resolvedLinkUrl = latestInvite.share_url || latestInvite.invite_url;
+                  const isPublicShare = latestInvite.access_mode === 'PUBLIC_READ';
+                  return (
+                    <div data-testid="generated-invite-box" style={{ marginTop: '0.75rem', background: '#FFFCF9', border: '1px solid #E9DED6', borderRadius: '10px', padding: '0.65rem', fontSize: '0.78rem' }}>
+                      <div style={{ fontWeight: 700, color: '#065F46', marginBottom: '4px' }}>
+                        {isPublicShare ? 'Public Web Link Ready (Read-Only · No App Required)' : `Collaborator Invite Ready (${latestInvite.role})`} — Expires {new Date(latestInvite.expires_at).toLocaleString()}
+                      </div>
+                      <div data-testid="generated-share-url" style={{ wordBreak: 'break-all', fontFamily: 'monospace', background: '#FAF7F5', padding: '5px', borderRadius: '6px', marginBottom: '6px' }}>
+                        {resolvedLinkUrl}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          navigator.clipboard?.writeText(resolvedLinkUrl || latestInvite.invite_token);
+                          setCopiedId(latestInvite.invite_id);
+                          setTimeout(() => setCopiedId(null), 2000);
+                        }}
+                        style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', background: '#54152D', color: '#FFF', border: 'none', borderRadius: '6px', padding: '4px 10px', fontSize: '0.75rem', fontWeight: 700, cursor: 'pointer' }}
+                      >
+                        <Copy size={12} /> {copiedId === latestInvite.invite_id ? 'Copied!' : (isPublicShare ? 'Copy Public Link' : 'Copy Invite Link')}
+                      </button>
                     </div>
-                    <div style={{ wordBreak: 'break-all', fontFamily: 'monospace', background: '#FAF7F5', padding: '5px', borderRadius: '6px', marginBottom: '6px' }}>
-                      {latestInvite.invite_url}
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        navigator.clipboard?.writeText(latestInvite.invite_url || latestInvite.invite_token);
-                        setCopiedId(latestInvite.invite_id);
-                        setTimeout(() => setCopiedId(null), 2000);
-                      }}
-                      style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', background: '#54152D', color: '#FFF', border: 'none', borderRadius: '6px', padding: '4px 10px', fontSize: '0.75rem', fontWeight: 700, cursor: 'pointer' }}
-                    >
-                      <Copy size={12} /> {copiedId === latestInvite.invite_id ? 'Copied!' : 'Copy Invite Link'}
-                    </button>
-                  </div>
-                )}
+                  );
+                })()}
               </div>
 
               <div style={{ marginBottom: '1rem' }}>
@@ -1609,12 +1643,14 @@ export default function ItinerariesView({
               </div>
 
               <div>
-                <div style={{ fontSize: '0.78rem', fontWeight: 800, color: '#54152D', marginBottom: '6px' }}>INVITATION LINKS ({shareData.invites.length})</div>
+                <div style={{ fontSize: '0.78rem', fontWeight: 800, color: '#54152D', marginBottom: '6px' }}>SHARE &amp; INVITATION LINKS ({shareData.invites.length})</div>
                 {shareData.invites.map((inv) => (
-                  <div key={inv.invite_id} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '6px 8px', borderBottom: '1px solid #EFE5DD', fontSize: '0.78rem' }}>
-                    <span>{inv.role} · {inv.status} · Used {inv.use_count}x</span>
+                  <div key={inv.invite_id} data-testid={`share-link-row-${inv.invite_id}`} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '6px 8px', borderBottom: '1px solid #EFE5DD', fontSize: '0.78rem', gap: '8px' }}>
+                    <span>
+                      {inv.access_mode === 'PUBLIC_READ' ? 'Public Web Link (Read-Only)' : `Collaborator Invite (${inv.role})`} · {inv.status} · Used {inv.use_count}x
+                    </span>
                     {inv.status === 'ACTIVE' && (
-                      <button type="button" onClick={() => handleRevokeInvite(inv.invite_id)} style={{ fontSize: '0.74rem', background: '#FEE2E2', color: '#991B1B', border: 'none', borderRadius: '6px', padding: '3px 8px', fontWeight: 700, cursor: 'pointer' }}>
+                      <button type="button" data-testid={`revoke-share-${inv.invite_id}`} onClick={() => handleRevokeInvite(inv.invite_id)} style={{ fontSize: '0.74rem', background: '#FEE2E2', color: '#991B1B', border: 'none', borderRadius: '6px', padding: '3px 8px', fontWeight: 700, cursor: 'pointer' }}>
                         Revoke Link
                       </button>
                     )}
@@ -2107,6 +2143,97 @@ export default function ItinerariesView({
               <button type="submit" data-testid="submit-create-itinerary-btn" style={{ padding: '0.45rem 1rem', borderRadius: '8px', border: 'none', background: '#54152D', color: '#FFF', fontWeight: 800, cursor: 'pointer' }}>Save Itinerary</button>
             </div>
           </form>
+        </div>
+      )}
+
+      {/* AUD-015: External AI (Groq) Disclosure Modal for Itinerary AI Flows */}
+      {showAiDisclosureModal && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          data-testid="itinerary-ai-disclosure-modal"
+          style={{ position: 'fixed', inset: 0, zIndex: 1050, background: 'rgba(30, 8, 12, 0.6)', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '1rem' }}
+        >
+          <div style={{ background: '#FFFFFF', borderRadius: '16px', border: '1.5px solid #E5D2AD', maxWidth: '500px', width: '100%', padding: '1.25rem 1.4rem', color: '#2A2020' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '0.6rem' }}>
+              <AlertTriangle size={20} color="#B45309" />
+              <h3 style={{ margin: 0, fontSize: '1.05rem', fontWeight: 800, color: '#58111A' }}>
+                {DEFAULT_PRIVACY_BUNDLE.ai_disclosure.title}
+              </h3>
+            </div>
+            <p style={{ fontSize: '0.84rem', lineHeight: 1.5, marginTop: 0 }}>
+              {DEFAULT_PRIVACY_BUNDLE.ai_disclosure.summary}
+            </p>
+            <ul style={{ fontSize: '0.8rem', paddingLeft: '1.15rem', marginBottom: '0.85rem' }}>
+              {DEFAULT_PRIVACY_BUNDLE.ai_disclosure.what_is_sent.map((item, idx) => (
+                <li key={idx} style={{ marginBottom: '4px' }}>{item}</li>
+              ))}
+              {DEFAULT_PRIVACY_BUNDLE.ai_disclosure.user_guidance.map((item, idx) => (
+                <li key={`g-${idx}`} style={{ marginBottom: '4px' }}>{item}</li>
+              ))}
+            </ul>
+            <label
+              htmlFor="itinAiDisclosureCheck"
+              style={{ display: 'flex', alignItems: 'flex-start', gap: '8px', background: '#F8F4EC', border: '1px solid #E5D2AD', borderRadius: '10px', padding: '0.65rem', fontSize: '0.79rem', marginBottom: '1rem', cursor: 'pointer' }}
+            >
+              <input
+                id="itinAiDisclosureCheck"
+                data-testid="itinerary-ai-disclosure-checkbox"
+                type="checkbox"
+                checked={aiDisclosureChecked}
+                onChange={(e) => setAiDisclosureChecked(e.target.checked)}
+                style={{ marginTop: '2px', width: '16px', height: '16px', flexShrink: 0 }}
+              />
+              <span>{DEFAULT_PRIVACY_BUNDLE.ai_disclosure.acknowledgment_label}</span>
+            </label>
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px' }}>
+              <button
+                type="button"
+                data-testid="itinerary-ai-disclosure-cancel-btn"
+                onClick={() => {
+                  setShowAiDisclosureModal(false);
+                  setPendingAiAction(null);
+                  setAiDisclosureChecked(false);
+                }}
+                style={{ background: '#FFFFFF', border: '1px solid #D1D5DB', borderRadius: '8px', padding: '6px 14px', fontWeight: 700, cursor: 'pointer' }}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                data-testid="itinerary-ai-disclosure-accept-btn"
+                disabled={!aiDisclosureChecked}
+                onClick={async () => {
+                  let consentToken = null;
+                  try {
+                    const cRes = await recordPolicyConsent({
+                      ai_disclosure_accepted: true,
+                      ai_disclosure_version: AI_DISCLOSURE_VERSION,
+                      session_id: !user ? (selectedDetail?.session_id || undefined) : undefined,
+                      scope: 'external_ai_groq',
+                    });
+                    consentToken = cRes?.consent?.ai_consent_token || null;
+                    const boundSid = cRes?.consent?.session_id || selectedDetail?.session_id || null;
+                    setLocalAiDisclosureAck(AI_DISCLOSURE_VERSION, consentToken, {
+                      scopeKey: user ? 'auth' : (boundSid ? `guest:${boundSid}` : null),
+                    });
+                  } catch {
+                    setLocalAiDisclosureAck(AI_DISCLOSURE_VERSION, null);
+                  }
+                  const actionToRun = pendingAiAction;
+                  setShowAiDisclosureModal(false);
+                  setPendingAiAction(null);
+                  setAiDisclosureChecked(false);
+                  if (actionToRun?.kind === 'preview' && actionToRun.payload) {
+                    triggerPreview(actionToRun.payload, { bypassAiAck: true });
+                  }
+                }}
+                style={{ background: aiDisclosureChecked ? '#58111A' : '#D1D5DB', color: '#FFFFFF', border: 'none', borderRadius: '8px', padding: '6px 16px', fontWeight: 800, cursor: aiDisclosureChecked ? 'pointer' : 'not-allowed' }}
+              >
+                Accept &amp; Continue
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </div>

@@ -14,7 +14,14 @@ import {
   Volume2,
   Square,
 } from 'lucide-react';
-import { getApiBaseUrl, isApiConfigured } from '../services/api';
+import {
+  getApiBaseUrl,
+  isApiConfigured,
+  deleteUserAccount,
+  clearLocalGuestConversations,
+} from '../services/api';
+import PrivacyPolicyView from './PrivacyPolicyView';
+import { ACCOUNT_DELETION_PHRASE, clearLocalConsentRecords } from '../utils/privacyConfig';
 import { useLanguage } from '../i18n/LanguageContext';
 import { SUPPORTED_UI_LANGUAGES, AI_CHAT_LANGUAGES, getShortLang } from '../i18n/translations';
 import {
@@ -60,6 +67,53 @@ export default function SettingsView({
   const [voiceSupport, setVoiceSupport] = useState(null);
   const [ttsSnapshot, setTtsSnapshot] = useState(() => getWebTtsSnapshot());
   const [previewError, setPreviewError] = useState('');
+  const [showPrivacyModal, setShowPrivacyModal] = useState(false);
+  const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
+  const [deletePhraseInput, setDeletePhraseInput] = useState('');
+  const [deleteBusy, setDeleteBusy] = useState(false);
+  const [deleteError, setDeleteError] = useState('');
+  const [deleteSuccess, setDeleteSuccess] = useState('');
+
+  const handleConfirmAccountDeletion = async (e) => {
+    if (e) e.preventDefault();
+    if (deletePhraseInput.trim().toUpperCase() !== ACCOUNT_DELETION_PHRASE) {
+      setDeleteError(`Please type "${ACCOUNT_DELETION_PHRASE}" to confirm permanent deletion.`);
+      return;
+    }
+    setDeleteBusy(true);
+    setDeleteError('');
+    try {
+      await deleteUserAccount({
+        confirmDeletion: true,
+        confirmationPhrase: deletePhraseInput.trim(),
+      });
+      clearLocalGuestConversations();
+      clearLocalConsentRecords();
+      try {
+        sessionStorage.removeItem('yatra_chat_messages');
+        sessionStorage.removeItem('yatra_chat_messages_session_id');
+        sessionStorage.removeItem('yatra_guest_itinerary_session');
+        Object.keys(localStorage).forEach((k) => {
+          if (k.startsWith('yatra_booking_draft') || k.startsWith('yatra_ai_')) {
+            localStorage.removeItem(k);
+          }
+        });
+      } catch {
+        // ignore storage errors
+      }
+      setShowDeleteConfirm(false);
+      setDeletePhraseInput('');
+      setDeleteSuccess('Your account and personal data have been permanently deleted.');
+      if (onLogout) {
+        await onLogout();
+      }
+    } catch (err) {
+      const msg = err?.response?.data?.detail?.message || err?.response?.data?.detail || 'Failed to delete account. Please try again.';
+      setDeleteError(String(msg));
+    } finally {
+      setDeleteBusy(false);
+    }
+  };
   const previewOwnerId = `settings-preview-${previewLang}`;
   const isPreviewSpeaking = Boolean(ttsSnapshot.isSpeaking && ttsSnapshot.ownerId === previewOwnerId);
 
@@ -299,7 +353,32 @@ export default function SettingsView({
               </div>
             </div>
 
-            <div style={{ borderTop: '1px solid var(--border-subtle, #EBE1D0)', paddingTop: '10px', display: 'flex', justifyContent: 'flex-end' }}>
+            <div style={{ borderTop: '1px solid var(--border-subtle, #EBE1D0)', paddingTop: '10px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px' }}>
+              <button
+                type="button"
+                data-testid="settings-open-delete-account-btn"
+                onClick={() => {
+                  setShowDeleteConfirm((prev) => !prev);
+                  setDeleteError('');
+                }}
+                style={{
+                  background: '#FEF2F2',
+                  border: '1.5px solid #FCA5A5',
+                  color: '#991B1B',
+                  borderRadius: '999px',
+                  padding: '6px 14px',
+                  fontSize: '0.78rem',
+                  fontWeight: 700,
+                  cursor: 'pointer',
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '6px',
+                }}
+              >
+                <Trash2 size={14} />
+                <span>Delete Account &amp; Data</span>
+              </button>
+
               <button
                 type="button"
                 data-testid="settings-logout-btn"
@@ -323,6 +402,90 @@ export default function SettingsView({
                 <span>Sign Out</span>
               </button>
             </div>
+
+            {showDeleteConfirm && (
+              <form
+                onSubmit={handleConfirmAccountDeletion}
+                data-testid="settings-delete-account-form"
+                style={{
+                  marginTop: '6px',
+                  padding: '0.9rem',
+                  borderRadius: '10px',
+                  background: '#FEF2F2',
+                  border: '1.5px solid #FCA5A5',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: '8px',
+                }}
+              >
+                <div style={{ fontSize: '0.82rem', fontWeight: 800, color: '#991B1B' }}>
+                  Permanent Account Deletion
+                </div>
+                <div style={{ fontSize: '0.78rem', color: '#7F1D1D', lineHeight: 1.45 }}>
+                  This permanently deletes your account, active sessions, saved conversations, private saved itineraries, and simulated bookings. Collaborators on shared trips retain their access cleanly with your personal attribution removed.
+                </div>
+                <label style={{ fontSize: '0.76rem', fontWeight: 700, color: '#7F1D1D' }}>
+                  Type <code>{ACCOUNT_DELETION_PHRASE}</code> to confirm:
+                </label>
+                <input
+                  type="text"
+                  data-testid="settings-delete-phrase-input"
+                  value={deletePhraseInput}
+                  onChange={(e) => setDeletePhraseInput(e.target.value)}
+                  placeholder={ACCOUNT_DELETION_PHRASE}
+                  style={{
+                    padding: '0.5rem 0.7rem',
+                    borderRadius: '8px',
+                    border: '1px solid #FCA5A5',
+                    fontSize: '0.84rem',
+                    background: '#FFFFFF',
+                  }}
+                />
+                {deleteError && (
+                  <div style={{ fontSize: '0.76rem', color: '#B91C1C', fontWeight: 700 }}>
+                    {deleteError}
+                  </div>
+                )}
+                <div style={{ display: 'flex', gap: '8px', justifyContent: 'flex-end' }}>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowDeleteConfirm(false);
+                      setDeletePhraseInput('');
+                      setDeleteError('');
+                    }}
+                    style={{
+                      background: '#FFFFFF',
+                      border: '1px solid #D1D5DB',
+                      borderRadius: '8px',
+                      padding: '6px 12px',
+                      fontSize: '0.78rem',
+                      fontWeight: 700,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    data-testid="settings-confirm-delete-account-btn"
+                    disabled={deleteBusy}
+                    style={{
+                      background: '#B91C1C',
+                      color: '#FFFFFF',
+                      border: 'none',
+                      borderRadius: '8px',
+                      padding: '6px 14px',
+                      fontSize: '0.78rem',
+                      fontWeight: 800,
+                      cursor: deleteBusy ? 'wait' : 'pointer',
+                    }}
+                  >
+                    {deleteBusy ? 'Deleting...' : 'Permanently Delete Account'}
+                  </button>
+                </div>
+              </form>
+            )}
           </div>
         ) : (
           <div
@@ -369,6 +532,23 @@ export default function SettingsView({
                 <LogIn size={15} />
                 <span>{t('common.signInRegister', 'Sign In / Devotee Login')}</span>
               </button>
+          </div>
+        )}
+        {deleteSuccess && (
+          <div
+            data-testid="settings-delete-success-banner"
+            style={{
+              marginTop: '10px',
+              padding: '0.75rem 1rem',
+              borderRadius: '10px',
+              background: '#ECFDF5',
+              border: '1px solid #10B981',
+              color: '#065F46',
+              fontSize: '0.82rem',
+              fontWeight: 700,
+            }}
+          >
+            {deleteSuccess}
           </div>
         )}
       </section>
@@ -715,7 +895,29 @@ export default function SettingsView({
             </div>
           </div>
 
-          <div style={{ display: 'flex', justifyContent: 'flex-start', marginTop: '6px' }}>
+          <div style={{ display: 'flex', justifyContent: 'flex-start', gap: '10px', flexWrap: 'wrap', marginTop: '6px' }}>
+            <button
+              type="button"
+              data-testid="settings-privacy-policy-btn"
+              onClick={() => setShowPrivacyModal(true)}
+              style={{
+                background: '#F8F4EC',
+                border: '1.5px solid var(--gold-border, #E5D2AD)',
+                color: '#58111A',
+                borderRadius: '8px',
+                padding: '6px 14px',
+                fontSize: '0.8rem',
+                fontWeight: 700,
+                cursor: 'pointer',
+                display: 'flex',
+                alignItems: 'center',
+                gap: '6px',
+              }}
+            >
+              <Shield size={14} />
+              <span>Privacy Policy, Terms &amp; Grievance Desk</span>
+            </button>
+
             <button
               type="button"
               onClick={handleClearCache}
@@ -739,6 +941,10 @@ export default function SettingsView({
           </div>
         </div>
       </section>
+
+      {showPrivacyModal && (
+        <PrivacyPolicyView asModal onClose={() => setShowPrivacyModal(false)} />
+      )}
 
       {/* SECTION G: ABOUT YATRA AI */}
       <section

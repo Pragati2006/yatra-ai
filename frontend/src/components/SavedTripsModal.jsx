@@ -926,16 +926,35 @@ export default function SavedTripsModal({
               </div>
 
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px', fontSize: '0.82rem', background: '#FFFDF9', border: '1px solid #E5D2AD', borderRadius: '10px', padding: '0.85rem' }}>
-                <div><strong>Pilgrim Devotee:</strong> {selectedPass.user_name}</div>
-                <div><strong>Associated Account:</strong> {user?.email || selectedPass.receipt?.email || selectedPass.user_id}</div>
-                <div><strong>Pilgrim Count:</strong> {selectedPass.pax_count} devotee(s)</div>
-                <div><strong>Darshan Date:</strong> {selectedPass.slot_date}</div>
-                <div><strong>Darshan Category:</strong> {selectedPass.category}</div>
+                <div><strong>Pilgrim Devotee:</strong> {selectedPass.user_name || selectedPass.primary_contact?.name || 'Registered Devotee'}</div>
+                <div><strong>Associated Account:</strong> {user?.email || selectedPass.receipt?.email || selectedPass.primary_contact?.email || selectedPass.user_id}</div>
+                <div><strong>Pilgrim Count:</strong> {selectedPass.pax_count || selectedPass.pilgrims?.length || 1} devotee(s)</div>
+                <div><strong>Journey Dates:</strong> {selectedPass.start_date || selectedPass.slot_date}{(selectedPass.return_date || selectedPass.receipt?.returnDate) ? ` → ${selectedPass.return_date || selectedPass.receipt?.returnDate}` : ''}{(selectedPass.duration || selectedPass.receipt?.durationDays) ? ` (${selectedPass.duration || selectedPass.receipt?.durationDays} Days)` : ''}</div>
+                <div><strong>Darshan Category:</strong> {selectedPass.category || 'Normal Darshan'}</div>
                 <div><strong>Slot Time:</strong> {selectedPass.slot_time || 'Morning Slot (06:00)'}</div>
-                <div><strong>Route / Origin:</strong> {selectedPass.receipt?.origin || 'Not specified'} &rarr; Katra</div>
+                <div><strong>Route:</strong> {selectedPass.origin || selectedPass.receipt?.origin || 'Not specified'} &rarr; {selectedPass.destination || selectedPass.receipt?.destination || 'Katra (Shri Mata Vaishno Devi)'}</div>
                 <div><strong>Transport:</strong> {selectedPass.transport_info || selectedPass.transport_mode || 'Train (Vande Bharat Express)'}</div>
                 <div><strong>Accommodation:</strong> {selectedPass.hotel_name || 'Accommodation not selected'}</div>
                 <div><strong>Simulated Total:</strong> ₹{Number(selectedPass.total_price || 0).toLocaleString('en-IN')}</div>
+                {selectedPass.receipt?.ascentMode?.name && (
+                  <div style={{ gridColumn: 'span 2' }}><strong>Ascent Preference:</strong> {selectedPass.receipt.ascentMode.name}</div>
+                )}
+                {(selectedPass.primary_contact?.phone || selectedPass.receipt?.phone) && (
+                  <div style={{ gridColumn: 'span 2' }}><strong>Contact Phone:</strong> {selectedPass.primary_contact?.phone || selectedPass.receipt?.phone}</div>
+                )}
+                {Array.isArray(selectedPass.pilgrims || selectedPass.receipt?.pilgrims) && (selectedPass.pilgrims || selectedPass.receipt?.pilgrims).length > 0 && (
+                  <div style={{ gridColumn: 'span 2', borderTop: '1px dashed #E5D2AD', paddingTop: '6px' }}>
+                    <strong>Registered Travellers:</strong>{' '}
+                    {(selectedPass.pilgrims || selectedPass.receipt?.pilgrims)
+                      .map((p, idx) => `${idx + 1}. ${p.full_name || p.name || 'Devotee'} (${p.age || '—'} yrs, ${p.gender || 'Devotee'})`)
+                      .join(' • ')}
+                  </div>
+                )}
+                {selectedPass.receipt?.itemized && (
+                  <div style={{ gridColumn: 'span 2' }}>
+                    <strong>Cost Breakdown:</strong> Transport ₹{selectedPass.receipt.itemized.transportTotal || 0} • Stay ₹{selectedPass.receipt.itemized.hotelTotal || 0} • Ascent ₹{selectedPass.receipt.itemized.ascentTotal || 0} • Darshan ₹{selectedPass.receipt.itemized.darshanTotal || 0}
+                  </div>
+                )}
                 <div style={{ gridColumn: 'span 2' }}><strong>Created Timestamp:</strong> {new Date(selectedPass.created_at).toLocaleString()}</div>
               </div>
 

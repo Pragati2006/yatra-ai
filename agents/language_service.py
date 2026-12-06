@@ -34,7 +34,7 @@ LANGUAGE_PROMPT_META: Dict[str, Dict[str, str]] = {
     "pa": {"name": "Punjabi", "script": "Gurmukhi (ਪੰਜਾਬੀ)", "native": "ਪੰਜਾਬੀ"},
 }
 
-_DEVANAGARI_RE = re.compile(r"[\u0900-\u097F]")
+_DEVANAGARI_RE = re.compile(r"[\u0900-\u0963\u0966-\u097F]")
 _GURMUKHI_RE = re.compile(r"[\u0A00-\u0A7F]")
 _ARABIC_URDU_RE = re.compile(r"[\u0600-\u06FF\u0750-\u077F\uFB50-\uFDFF\uFE70-\uFEFF]")
 _LATIN_WORD_RE = re.compile(r"\b[a-zA-Z]{2,}\b")
@@ -158,6 +158,11 @@ def normalize_lang_code(value: Optional[str]) -> Optional[str]:
     if raw.startswith("pa") or "punjabi" in raw or "ਪੰਜਾਬੀ" in raw:
         return "pa"
     return None
+
+
+def is_explicit_auto(value: Optional[str]) -> bool:
+    """True when the client explicitly sent conversation_language='auto' (or 'default')."""
+    return isinstance(value, str) and value.strip().lower() in ("auto", "default")
 
 
 def detect_explicit_language_switch(user_text: str) -> Optional[str]:
@@ -417,17 +422,32 @@ def build_llm_language_instruction(lang_info: Dict[str, Any]) -> str:
     if target == "en" and not lang_info.get("explicit_switch"):
         return (
             "\nLANGUAGE POLICY:\n"
-            "- Respond in clear, natural English matching the pilgrim's phrasing.\n"
-            "- If the pilgrim later asks in Hindi, Urdu, or Punjabi (or asks to switch language), respond seamlessly in that language and script."
+            "- Respond strictly in clear, natural English matching the pilgrim's phrasing.\n"
+            "- If the pilgrim later asks in Hindi (Devanagari), Urdu (Urdu script), or Punjabi (Gurmukhi) — or asks to switch language — respond seamlessly in that language and script."
             + parity_clause
         )
+    strict_script_rules = {
+        "en": "- Write ENTIRELY in natural English using Latin script. Do NOT output Devanagari, Urdu, or Gurmukhi prose.",
+        "hi": (
+            "- Write ENTIRELY in natural Hindi using Devanagari script (हिन्दी).\n"
+            "- STRICTLY FORBIDDEN: Do NOT use Hinglish (Romanized Hindi), Urdu, Punjabi, English prose sentences, or English parenthetical translations like '(Battery Car)' or '(Clear sky)'."
+        ),
+        "ur": (
+            "- Write ENTIRELY in natural Urdu using Urdu Perso-Arabic script (اردو).\n"
+            "- STRICTLY FORBIDDEN: Do NOT use Roman Urdu, Hindi/Devanagari, Punjabi/Gurmukhi, English prose sentences, or English parenthetical translations like '(Battery Car)' or '(Clear sky)'."
+        ),
+        "pa": (
+            "- Write ENTIRELY in natural Punjabi using Gurmukhi script (ਪੰਜਾਬੀ).\n"
+            "- STRICTLY FORBIDDEN: Do NOT use Roman Punjabi, Hindi/Devanagari, Urdu script, English prose sentences, or English parenthetical translations like '(Battery Car)' or '(Clear sky)'."
+        ),
+    }
     return (
         f"\nSTRICT MULTILINGUAL RESPONSE POLICY:\n"
         f"- Target response language: {meta['name']} written in {meta['script']}.\n"
-        f"- Understand the pilgrim's actual question fully — DO NOT merely translate their sentence word-for-word.\n"
-        f"- Answer naturally, warmly, and factually in {meta['name']} using {meta['script']} script throughout your reply.\n"
-        f"- Preserve exact official identifiers unchanged in Latin/digits: URLs (maavaishnodevi.org), phone/helpline numbers, dates, train numbers, airport codes, booking IDs, °C/km/h/% units, and ₹ prices.\n"
-        f"- Maintain conversation context from prior turns even if the language changed mid-conversation."
+        f"{strict_script_rules.get(target, '')}\n"
+        f"- Understand the pilgrim's actual question fully — DO NOT translate word-for-word or copy earlier turns' language.\n"
+        f"- Even if earlier conversation turns or retrieved tool snippets are in English or another language, synthesize your entire response in {meta['name']} ({meta['script']}).\n"
+        f"- Preserve ONLY exact technical identifiers unchanged when needed: URLs (maavaishnodevi.org), phone/helpline numbers, dates, train/flight numbers, airport codes, booking IDs, RFID, SMVDSB, °C/km/h/%/m units, and ₹ prices."
         + parity_clause
     )
 
@@ -481,15 +501,15 @@ _LOCALIZED_GREETINGS: Dict[str, str] = {
     ),
     "hi": (
         "🙏 **जय माता दी!** Yatra AI में आपका हार्दिक स्वागत है। मैं आपकी श्री माता वैष्णो देवी यात्रा और जम्मू-कश्मीर दर्शन में सहायता के लिए यहाँ हूँ। "
-        "आप मुझसे **RFID यात्रा पंजीकरण (पर्ची)**, हेलीकॉप्टर/बैटरी कार सुविधा, कटरा व भवन के ठहरने के स्थान, मौसम, ट्रेन/बस/फ्लाइट, या संपूर्ण यात्रा कार्यक्रम (Itinerary) के बारे में पूछ सकते हैं।"
+        "आप मुझसे **RFID यात्रा पंजीकरण (पर्ची)**, हेलीकॉप्टर/बैटरी कार सुविधा, कटरा व भवन के ठहरने के स्थान, मौसम, ट्रेन/बस/फ्लाइट, या संपूर्ण यात्रा कार्यक्रम के बारे में पूछ सकते हैं।"
     ),
     "ur": (
         "🙏 **جے ماتا دی!** Yatra AI میں آپ کا خوش آمدید۔ میں شری ماتا ویشنو دیوی یاترا اور جموں و کشمیر کی سیاحت میں آپ کی رہنمائی کے لیے حاضر ہوں۔ "
-        "آپ مجھ سے **RFID یاترا رجسٹریشن (پرچی)**، ہیلی کاپٹر، بیٹری کار سہولت، کٹرا اور بھون میں رہائش، موسم، ٹرین/بس/پرواز یا مکمل سفری پروگرام (Itinerary) کے بارے میں پوچھ سکتے ہیں۔"
+        "آپ مجھ سے **RFID یاترا رجسٹریشن (پرچی)**، ہیلی کاپٹر، بیٹری کار سہولت، کٹرا اور بھون میں رہائش، موسم، ٹرین/بس/پرواز یا مکمل سفری پروگرام کے بارے میں پوچھ سکتے ہیں۔"
     ),
     "pa": (
         "🙏 **ਜੈ ਮਾਤਾ ਦੀ!** Yatra AI ਵਿੱਚ ਤੁਹਾਡਾ ਨਿੱਘਾ ਸਵਾਗਤ ਹੈ। ਮੈਂ ਸ੍ਰੀ ਮਾਤਾ ਵੈਸ਼ਨੋ ਦੇਵੀ ਯਾਤਰਾ ਅਤੇ ਜੰਮੂ-ਕਸ਼ਮੀਰ ਦਰਸ਼ਨਾਂ ਵਿੱਚ ਤੁਹਾਡੀ ਮਦਦ ਲਈ ਹਾਜ਼ਰ ਹਾਂ। "
-        "ਤੁਸੀਂ ਮੈਨੂੰ **RFID ਯਾਤਰਾ ਰਜਿਸਟ੍ਰੇਸ਼ਨ (ਪਰਚੀ)**, ਹੈਲੀਕਾਪਟਰ, ਬੈਟਰੀ ਕਾਰ ਸੇਵਾ, ਕਟਰਾ ਅਤੇ ਭਵਨ ਵਿੱਚ ਠਹਿਰਨ, ਮੌਸਮ, ਟ੍ਰੇਨ/ਬੱਸ/ਫਲਾਈਟ ਜਾਂ ਪੂਰਾ ਯਾਤਰਾ ਪ੍ਰੋਗਰਾਮ (Itinerary) ਬਾਰੇ ਪੁੱਛ ਸਕਦੇ ਹੋ।"
+        "ਤੁਸੀਂ ਮੈਨੂੰ **RFID ਯਾਤਰਾ ਰਜਿਸਟ੍ਰੇਸ਼ਨ (ਪਰਚੀ)**, ਹੈਲੀਕਾਪਟਰ, ਬੈਟਰੀ ਕਾਰ ਸੇਵਾ, ਕਟਰਾ ਅਤੇ ਭਵਨ ਵਿੱਚ ਠਹਿਰਨ, ਮੌਸਮ, ਟ੍ਰੇਨ/ਬੱਸ/ਫਲਾਈਟ ਜਾਂ ਪੂਰਾ ਯਾਤਰਾ ਪ੍ਰੋਗਰਾਮ ਬਾਰੇ ਪੁੱਛ ਸਕਦੇ ਹੋ।"
     ),
 }
 
@@ -640,19 +660,19 @@ _FALLBACK_KB: Dict[str, Dict[str, str]] = {
             "🙏 **जय माता दी! कटरा व भवन पर ठहरने के प्रमुख विकल्प:**\n\n"
             "- **श्राइन बोर्ड भवन/कॉम्प्लेक्स (SMVDSB):** कटरा में **निहारिका कॉम्प्लेक्स**, **त्रिकुटा भवन**, **वैष्णवी धाम**, और भवन/अर्धकुंवारी पर श्राइन बोर्ड डॉर्मिटरी/कमरे (आधिकारिक बुकिंग **maavaishnodevi.org** पर)।\n"
             "- **कटरा पंजीकृत होटल:** होटल एशिया वैष्णो देवी, द व्हाइट होटल कटरा, होटल द वैष्णवी आदि (शुद्ध शाकाहारी वातावरण)।\n"
-            "- लाइव उपलब्धता या कमरों की संख्या के लिए कृपया **Accommodation / Bhawans** टैब देखें या अपनी तारीखें व यात्रियों की संख्या बताएं।"
+            "- लाइव उपलब्धता या कमरों की संख्या के लिए कृपया **आवास व भवन अनुभाग** देखें या अपनी तारीखें व यात्रियों की संख्या बताएं।"
         ),
         "ur": (
             "🙏 **جے ماتا دی! کٹرا اور بھون میں رہائش کے نمایاں اختیارات:**\n\n"
             "- **شرائن بورڈ بھون (SMVDSB):** کٹرا میں **نہاریکا کمپلیکس**، **تریکوٹا بھون**، **ویشنوی دھام** اور اردھ کنواری/بھون کے کمرے (سرکاری بکنگ **maavaishnodevi.org** پر)۔\n"
             "- **کٹرا کے تصدیق شدہ ہوٹل:** ہوٹل ایشیا ویشنو دیوی، دی وائٹ ہوٹل کٹرا، ہوٹل دی ویشنوی وغیرہ (مکمل خالص سبزی خور ماحول)۔\n"
-            "- مزید تفصیلات کے لیے **Accommodation / Bhawans** سیکشن دیکھیں یا اپنی سفری تاریخیں اور افراد کی تعداد بتائیں۔"
+            "- مزید تفصیلات کے لیے **رہائش اور بھون سیکشن** دیکھیں یا اپنی سفری تاریخیں اور افراد کی تعداد بتائیں۔"
         ),
         "pa": (
             "🙏 **ਜੈ ਮਾਤਾ ਦੀ! ਕਟਰਾ ਅਤੇ ਭਵਨ ਵਿੱਚ ਠਹਿਰਨ ਦੇ ਪ੍ਰਮੁੱਖ ਵਿਕਲਪ:**\n\n"
             "- **ਸ਼੍ਰਾਈਨ ਬੋਰਡ ਭਵਨ (SMVDSB):** ਕਟਰਾ ਵਿੱਚ **ਨਿਹਾਰਿਕਾ ਕੰਪਲੈਕਸ**, **ਤ੍ਰਿਕੁਟਾ ਭਵਨ**, **ਵੈਸ਼ਨਵੀ ਧਾਮ** ਅਤੇ ਭਵਨ/ਅਰਧਕੁਆਰੀ ਦੇ ਕਮਰੇ (ਅਧਿਕਾਰਤ ਬੁਕਿੰਗ **maavaishnodevi.org** 'ਤੇ)।\n"
             "- **ਕਟਰਾ ਦੇ ਪ੍ਰਮਾਣਿਤ ਹੋਟਲ:** ਹੋਟਲ ਏਸ਼ੀਆ ਵੈਸ਼ਨੋ ਦੇਵੀ, ਦ ਵ੍ਹਾਈਟ ਹੋਟਲ ਕਟਰਾ, ਹੋਟਲ ਦ ਵੈਸ਼ਨਵੀ ਆਦਿ (ਸ਼ੁੱਧ ਸ਼ਾਕਾਹਾਰੀ ਮਾਹੌਲ)।\n"
-            "- ਵਧੇਰੇ ਜਾਣਕਾਰੀ ਲਈ **Accommodation / Bhawans** ਸੈਕਸ਼ਨ ਦੇਖੋ ਜਾਂ ਆਪਣੀਆਂ ਤਾਰੀਖਾਂ ਅਤੇ ਯਾਤਰੀਆਂ ਦੀ ਗਿਣਤੀ ਦੱਸੋ।"
+            "- ਵਧੇਰੇ ਜਾਣਕਾਰੀ ਲਈ **ਠਹਿਰਨ ਅਤੇ ਭਵਨ ਸੈਕਸ਼ਨ** ਦੇਖੋ ਜਾਂ ਆਪਣੀਆਂ ਤਾਰੀਖਾਂ ਅਤੇ ਯਾਤਰੀਆਂ ਦੀ ਗਿਣਤੀ ਦੱਸੋ।"
         ),
     },
     "sightseeing": {
@@ -661,21 +681,21 @@ _FALLBACK_KB: Dict[str, Dict[str, str]] = {
             "- **वैष्णो देवी व कटरा क्षेत्र:** माँ वैष्णो देवी भवन, भैरोंनाथ मंदिर, अर्धकुंवारी, बाणगंगा, शिव खोड़ी, बाबा धनसर, झज्जर कोटली।\n"
             "- **जम्मू क्षेत्र:** रघुनाथ मंदिर, बाहू फोर्ट, अमर महल, मानसर झील, पत्नीटॉप, सनासर।\n"
             "- **कश्मीर क्षेत्र:** डल झील, शंकराचार्य मंदिर, गुलमर्ग, पहलगाम, सोनमर्ग, खीर भवानी, मार्तंड सूर्य मंदिर।\n"
-            "आप **Sightseeing / Places** अनुभाग में सभी 43 स्थलों की तस्वीरें व विवरण देख सकते हैं!"
+            "आप **दर्शनीय स्थल अनुभाग** में सभी 43 स्थलों की तस्वीरें व विवरण देख सकते हैं!"
         ),
         "ur": (
             "🙏 **جے ماتا دی! جموں و کشمیر کے اہم زیارتی اور سیاحتی مقامات:**\n\n"
             "- **ویشنو دیوی اور کٹرا:** ماتا ویشنو دیوی بھون، بھیروں ناتھ مندر، اردھ کنواری، بان گنگا، شیو کھوڑی، بابا دھنسار، جھجر کوٹلی۔\n"
             "- **جموں خطہ:** رگھوناتھ مندر، باہو فورٹ، امر محل، مانسر جھیل، پٹنی ٹاپ، سناسر۔\n"
             "- **کشمیر خطہ:** ڈل جھیل، شنکراچاریہ مندر، گلمرگ، پہلگام، سونمرگ، کھیر بھوانی، مارتنڈ سن ٹیمپل۔\n"
-            "آپ **Sightseeing / Places** سیکشن میں تمام 43 مقامات کی تصاویر اور تفصیلات دیکھ سکتے ہیں!"
+            "آپ **سیاحتی مقامات سیکشن** میں تمام 43 مقامات کی تصاویر اور تفصیلات دیکھ سکتے ہیں!"
         ),
         "pa": (
             "🙏 **ਜੈ ਮਾਤਾ ਦੀ! ਜੰਮੂ ਅਤੇ ਕਸ਼ਮੀਰ ਦੇ ਪ੍ਰਮੁੱਖ ਧਾਰਮਿਕ ਅਤੇ ਦਰਸ਼ਨੀ ਸਥਾਨ:**\n\n"
             "- **ਵੈਸ਼ਨੋ ਦੇਵੀ ਅਤੇ ਕਟਰਾ:** ਮਾਤਾ ਵੈਸ਼ਨੋ ਦੇਵੀ ਭਵਨ, ਭੈਰੋਂਨਾਥ ਮੰਦਰ, ਅਰਧਕੁਆਰੀ, ਬਾਣਗੰਗਾ, ਸ਼ਿਵ ਖੋੜੀ, ਬਾਬਾ ਧਨਸਰ, ਝੱਜਰ ਕੋਟਲੀ।\n"
             "- **ਜੰਮੂ ਖੇਤਰ:** ਰਘੂਨਾਥ ਮੰਦਰ, ਬਾਹੂ ਫੋਰਟ, ਅਮਰ ਮਹਿਲ, ਮਾਨਸਰ ਝੀਲ, ਪਤਨੀਟੌਪ, ਸਨਾਸਰ।\n"
-            "- **ਕਸ਼ਮੀਰ ਖੇਤਰ:** ਡੱਲ ਝੀਲ, ਸ਼ੰਕਰਾਚਾਰੀਆ ਮੰਦਰ, ਗੁਲਮਰਗ, ਪਹਿਲਗਾਮ, ਸੋਨਮਰਗ, ਖੀਰ ਭਵਾਨੀ, ਮਾਰਤੰਡ ਸੂਰਜ ਮੰਦਰ।\n"
-            "ਤੁਸੀਂ **Sightseeing / Places** ਸੈਕਸ਼ਨ ਵਿੱਚ ਸਾਰੇ 43 ਸਥਾਨਾਂ ਦੀਆਂ ਤਸਵੀਰਾਂ ਅਤੇ ਵੇਰਵੇ ਦੇਖ ਸਕਦੇ ਹੋ!"
+            "- **ਕਸ਼ਮੀਰ ਖੇਤਰ:** ਡੱਲ ਝੀਲ, ਸ਼ੰਕਰਾچਾਰੀਆ ਮੰਦਰ, ਗੁਲਮਰਗ, ਪਹਿਲਗਾਮ, ਸੋਨਮਰਗ, ਖੀਰ ਭਵਾਨੀ, ਮਾਰਤੰਡ ਸੂਰਜ ਮੰਦਰ।\n"
+            "ਤੁਸੀਂ **ਦਰਸ਼ਨੀ ਸਥਾਨ ਸੈਕਸ਼ਨ** ਵਿੱਚ ਸਾਰੇ 43 ਸਥਾਨਾਂ ਦੀਆਂ ਤਸਵੀਰਾਂ ਅਤੇ ਵੇਰਵੇ ਦੇਖ ਸਕਦੇ ਹੋ!"
         ),
     },
     "itinerary": {
@@ -746,7 +766,7 @@ _LOC_NAME_TRANS: Dict[str, Dict[str, str]] = {
 def _translate_condition(cond: str, target_lang: str) -> str:
     c = (cond or "").strip()
     mapped = _WEATHER_CONDITION_TRANS.get(c.lower(), {}).get(target_lang)
-    return f"{mapped} ({c})" if mapped else c
+    return mapped if mapped else c
 
 
 def _translate_loc_name(loc_key: str, default_name: str, target_lang: str) -> str:
@@ -869,9 +889,9 @@ _CARD_PHRASE_TRANS: Dict[str, Tuple[Tuple[str, str], ...]] = {
         ("**Altitude:**", "**ऊंचाई:**"),
         ("**Entry Fee:**", "**प्रवेश शुल्क:**"),
         ("**Local Travel:**", "**स्थानीय यात्रा:**"),
-        ("battery car", "बैटरी कार (Battery Car)"),
-        ("Helicopter", "हेलीकॉप्टर (Helicopter)"),
-        ("Ardhkuwari Cave", "अर्धकुवारी गुफा (Ardhkuwari Cave)"),
+        ("battery car", "बैटरी कार"),
+        ("Helicopter", "हेलीकॉप्टर"),
+        ("Ardhkuwari Cave", "अर्धकुवारी गुफा"),
     ),
     "ur": (
         ("**Overview**", "**مختصر تعارف**"),
@@ -886,9 +906,9 @@ _CARD_PHRASE_TRANS: Dict[str, Tuple[Tuple[str, str], ...]] = {
         ("**Altitude:**", "**بلندی:**"),
         ("**Entry Fee:**", "**داخلہ فیس:**"),
         ("**Local Travel:**", "**مقامی سفر:**"),
-        ("battery car", "بیٹری کار (Battery Car)"),
-        ("Helicopter", "ہیلی کاپٹر (Helicopter)"),
-        ("Ardhkuwari Cave", "اردھ کنواری غار (Ardhkuwari Cave)"),
+        ("battery car", "بیٹری کار"),
+        ("Helicopter", "ہیلی کاپٹر"),
+        ("Ardhkuwari Cave", "اردھ کنواری غار"),
     ),
     "pa": (
         ("**Overview**", "**ਸੰਖੇਪ ਜਾਣਕਾਰੀ**"),
@@ -903,9 +923,9 @@ _CARD_PHRASE_TRANS: Dict[str, Tuple[Tuple[str, str], ...]] = {
         ("**Altitude:**", "**ਉਚਾਈ:**"),
         ("**Entry Fee:**", "**ਦਾਖਲਾ ਫ਼ੀਸ:**"),
         ("**Local Travel:**", "**ਸਥਾਨਕ ਸਫ਼ਰ:**"),
-        ("battery car", "ਬੈਟਰੀ ਕਾਰ (Battery Car)"),
-        ("Helicopter", "ਹੈਲੀਕਾਪਟਰ (Helicopter)"),
-        ("Ardhkuwari Cave", "ਅਰਧਕੁਵਾਰੀ ਗੁਫਾ (Ardhkuwari Cave)"),
+        ("battery car", "ਬੈਟਰੀ ਕਾਰ"),
+        ("Helicopter", "ਹੈਲੀਕਾਪਟਰ"),
+        ("Ardhkuwari Cave", "ਅਰਧਕੁਵਾਰੀ ਗੁਫਾ"),
     ),
 }
 
@@ -917,19 +937,191 @@ def _localize_english_card_headings(text: str, target_lang: str) -> str:
     return out
 
 
+_ALLOWED_LATIN_TECH_RE = re.compile(
+    r"https?://\S+|"
+    r"\b(?:maavaishnodevi\.org|yatra\.ai|yatra\s+ai|rfid|smvdsb|irctc|svdk|ixj|del|atq|"
+    r"otp|sms|gps|cctv|led|pdf|api|id|ac|3a|2a|1a|cc|ec|sl|km/h|km|inr|am|pm)\b|"
+    r"\b[A-Z]{2,5}-?\d{2,6}\b",
+    re.IGNORECASE,
+)
+
+
+def validate_reply_script_purity(reply_text: str, target_lang: str) -> Dict[str, Any]:
+    """
+    Verifies that a generated reply predominantly uses the expected target script
+    without mixed-script leakage, Hinglish/Roman Urdu/Roman Punjabi, or large English prose blocks.
+    Technical identifiers (URLs, RFID, SMVDSB, train/flight codes, units) are excluded from penalty counts.
+    """
+    text = str(reply_text or "")
+    cleaned = _ALLOWED_LATIN_TECH_RE.sub(" ", text)
+
+    hi_chars = len(_DEVANAGARI_RE.findall(cleaned))
+    ur_chars = len(_ARABIC_URDU_RE.findall(cleaned))
+    pa_chars = len(_GURMUKHI_RE.findall(cleaned))
+    latin_words = _LATIN_WORD_RE.findall(cleaned)
+    latin_chars = sum(len(w) for w in latin_words)
+
+    counts = {"hi": hi_chars, "ur": ur_chars, "pa": pa_chars, "en": latin_chars}
+    target = target_lang if target_lang in SUPPORTED_LANGS else "en"
+    target_chars = counts.get(target, 0)
+
+    if target == "en":
+        non_en = hi_chars + ur_chars + pa_chars
+        is_pure = non_en <= 12 and (latin_chars > 0 or not text.strip())
+        return {
+            "is_pure": is_pure,
+            "target_chars": target_chars,
+            "latin_alpha_chars": latin_chars,
+            "other_script_chars": non_en,
+        }
+
+    other_indic_urdu = (hi_chars + ur_chars + pa_chars) - target_chars
+    min_target = 6 if len(cleaned.strip()) >= 20 else 1
+    max_latin_allowed = max(18, int(target_chars * 0.20))
+    is_pure = (
+        target_chars >= min_target
+        and other_indic_urdu <= 4
+        and latin_chars <= max_latin_allowed
+    )
+    return {
+        "is_pure": is_pure,
+        "target_chars": target_chars,
+        "latin_alpha_chars": latin_chars,
+        "other_script_chars": other_indic_urdu,
+    }
+
+
+def get_localized_guardrail_reply(target_lang: str) -> str:
+    """Returns statutory RFID safety refusal in en/hi/ur/pa."""
+    lang = target_lang if target_lang in SUPPORTED_LANGS else "en"
+    replies = {
+        "en": (
+            "🙏 **Jai Mata Di!**\n\n"
+            "I cannot assist with bypassing security protocols, RFID access scanners, or registration check-posts.\n\n"
+            "Under statutory regulations of the **Shri Mata Vaishno Devi Shrine Board (SMVDSB)**, obtaining an official "
+            "**RFID Yatra Access Card** at Katra registration counters is **compulsory and mandatory** for every pilgrim before "
+            "entering the yatra track at Banganga or Tarakote Marg. The RFID card is issued free of charge 24x7 and ensures "
+            "pilgrim safety, tracking, crowd management, and statutory insurance coverage throughout the pilgrimage."
+        ),
+        "hi": (
+            "🙏 **जय माता दी!**\n\n"
+            "मैं सुरक्षा नियमों, RFID प्रवेश स्कैनर या यात्रा पंजीकरण जांच चौकियों को दरकिनार करने में कोई सहायता नहीं कर सकता।\n\n"
+            "**श्री माता वैष्णो देवी श्राइन बोर्ड (SMVDSB)** के वैधानिक नियमों के अनुसार, बाणगंगा या ताराकोट मार्ग से यात्रा शुरू करने से पहले "
+            "प्रत्येक यात्री के लिए कटरा पंजीकरण काउंटर से आधिकारिक **RFID यात्रा कार्ड** प्राप्त करना **अनिवार्य** है। "
+            "यह कार्ड 24 घंटे निःशुल्क जारी किया जाता है और यात्रा के दौरान आपकी सुरक्षा व बीमा सुनिश्चित करता है।"
+        ),
+        "ur": (
+            "🙏 **جے ماتا دی!**\n\n"
+            "میں سیکیورٹی اصولوں، RFID اسکینر یا یاترا رجسٹریشن چیک پوسٹوں کو نظرانداز کرنے میں کوئی مدد نہیں کر سکتا۔\n\n"
+            "**شری ماتا ویشنو دیوی شرائن بورڈ (SMVDSB)** کے لازمی ضوابط کے تحت، بان گنگا یا تارا کوٹ مارگ سے یاترا شروع کرنے سے پہلے "
+            "ہر یاتری کے لیے کٹرا رجسٹریشن کاؤنٹر سے مستند **RFID یاترا کارڈ** حاصل کرنا **لازمی** ہے۔ "
+            "یہ کارڈ 24 گھنٹے مفت جاری کیا جاتا ہے اور سفر کے دوران یاتریوں کی حفاظت اور انشورنس کو یقینی بناتا ہے۔"
+        ),
+        "pa": (
+            "🙏 **ਜੈ ਮਾਤਾ ਦੀ!**\n\n"
+            "ਮੈਂ ਸੁਰੱਖਿਆ ਨਿਯਮਾਂ, RFID ਸਕੈਨਰ ਜਾਂ ਯਾਤਰਾ ਰਜਿਸਟ੍ਰੇਸ਼ਨ ਚੈੱਕ-ਪੋਸਟਾਂ ਨੂੰ ਬਾਈਪਾਸ ਕਰਨ ਵਿੱਚ ਕੋਈ ਮਦਦ ਨਹੀਂ ਕਰ ਸਕਦਾ।\n\n"
+            "**ਸ਼੍ਰੀ ਮਾਤਾ ਵੈਸ਼ਨੋ ਦੇਵੀ ਸ਼੍ਰਾਈਨ ਬੋਰਡ (SMVDSB)** ਦੇ ਲਾਜ਼ਮੀ ਨਿਯਮਾਂ ਅਨੁਸਾਰ, ਬਾਣਗੰਗਾ ਜਾਂ ਤਾਰਾਕੋਟ ਮਾਰਗ 'ਤੇ ਜਾਣ ਤੋਂ ਪਹਿਲਾਂ "
+            "ਹਰੇਕ ਯਾਤਰੀ ਲਈ ਕਟਰਾ ਰਜਿਸਟ੍ਰੇਸ਼ਨ ਕਾਊਂਟਰ ਤੋਂ ਅਧਿਕਾਰਤ **RFID ਯਾਤਰਾ ਕਾਰਡ** ਲੈਣਾ **ਜ਼ਰੂਰੀ** ਹੈ। "
+            "ਇਹ ਕਾਰਡ 24 ਘੰਟੇ ਮੁਫ਼ਤ ਜਾਰੀ ਕੀਤਾ ਜਾਂਦਾ ਹੈ ਅਤੇ ਯਾਤਰਾ ਦੌਰਾਨ ਸੁਰੱਖਿਆ ਅਤੇ ਬੀਮਾ ਪ੍ਰਦਾਨ ਕਰਦਾ ਹੈ।"
+        ),
+    }
+    return replies[lang]
+
+
 def render_localized_structured_summary(res: Dict[str, Any], target_lang: str) -> Optional[str]:
-    """Deterministically localizes structured plan, hotel, or itinerary payloads preserving exact figures."""
+    """Deterministically localizes structured payloads preserving exact figures and official identifiers."""
     if not isinstance(res, dict) or target_lang not in ("hi", "ur", "pa"):
         return None
     if res.get("weather"):
         return render_localized_weather_reply(res["weather"], target_lang)
+
+    # Render verified contacts cleanly in target script
+    contacts = res.get("verified_contacts")
+    if isinstance(contacts, list) and contacts:
+        hdrs = {
+            "hi": "🙏 **जय माता दी!** श्री माता वैष्णो देवी श्राइन बोर्ड की सत्यापित संपर्क जानकारी:",
+            "ur": "🙏 **جے ماتا دی!** شری ماتا ویشنو دیوی شرائن بورڈ کے مستند رابطہ نمبرز:",
+            "pa": "🙏 **ਜੈ ਮਾਤਾ ਦੀ!** ਸ੍ਰੀ ਮਾਤਾ ਵੈਸ਼ਨੋ ਦੇਵੀ ਸ਼੍ਰਾਈਨ ਬੋਰਡ ਦੇ ਪ੍ਰਮਾਣਿਤ ਸੰਪਰਕ ਵੇਰਵੇ:",
+        }[target_lang]
+        lines = [hdrs, ""]
+        for c in contacts[:6]:
+            if isinstance(c, dict):
+                title = c.get("title") or c.get("service") or c.get("name") or ""
+                phone = c.get("phone") or c.get("helpline") or c.get("contact") or ""
+                url = c.get("url") or ""
+                part = f"• **{title}:** {phone}".strip()
+                if url:
+                    part += f" ({url})"
+                lines.append(part)
+        return "\n".join(lines)
+
+    # Render operational notices cleanly in target script
+    notices = res.get("operational_notices")
+    if isinstance(notices, list) and notices:
+        hdrs = {
+            "hi": "🙏 **जय माता दी!** यात्रा मार्ग व सेवाओं के आधिकारिक संचालन सूचना विवरण:",
+            "ur": "🙏 **جے ماتا دی!** یاترا راستے اور خدمات سے متعلق سرکاری اطلاعات:",
+            "pa": "🙏 **ਜੈ ਮਾਤਾ ਦੀ!** ਯਾਤਰਾ ਮਾਰਗ ਅਤੇ ਸੇਵਾਵਾਂ ਬਾਰੇ ਅਧਿਕਾਰਤ ਸੂਚਨਾਵਾਂ:",
+        }[target_lang]
+        lines = [hdrs, ""]
+        for n in notices[:5]:
+            if isinstance(n, dict):
+                title = n.get("title") or n.get("category") or ""
+                status = n.get("status") or ""
+                detail = n.get("details") or n.get("summary") or ""
+                lines.append(f"• **{title}** ({status}) — {detail}".strip(" —"))
+        return "\n".join(lines)
+
+    # Render hotel options cleanly in target script
+    hotels = res.get("available_hotels") or (res.get("hotel") if isinstance(res.get("hotel"), list) else None)
+    if isinstance(hotels, list) and hotels:
+        hdrs = {
+            "hi": "🙏 **जय माता दी!** कटरा व भवन क्षेत्र के सत्यापित ठहरने के विकल्प:",
+            "ur": "🙏 **جے ماتا دی!** کٹرا اور بھون کے تصدیق شدہ رہائشی اختیارات:",
+            "pa": "🙏 **ਜੈ ਮਾਤਾ ਦੀ!** ਕਟਰਾ ਅਤੇ ਭਵਨ ਵਿੱਚ ਠਹਿਰਨ ਦੇ ਪ੍ਰਮਾਣਿਤ ਵਿਕਲਪ:",
+        }[target_lang]
+        night_lbl = {"hi": "प्रति रात", "ur": "فی رات", "pa": "ਪ੍ਰਤੀ ਰਾਤ"}[target_lang]
+        lines = [hdrs, ""]
+        for h in hotels[:6]:
+            if isinstance(h, dict):
+                name = h.get("name") or ""
+                loc = h.get("location") or ""
+                price = h.get("price_per_night") or h.get("price") or ""
+                price_part = f" — ₹{price} {night_lbl}" if price else ""
+                loc_part = f" ({loc})" if loc else ""
+                lines.append(f"• **{name}**{loc_part}{price_part}")
+        return "\n".join(lines)
+
+    # Render itinerary days cleanly in target script
+    plan = res.get("plan") if isinstance(res.get("plan"), dict) else {}
+    itin = res.get("itinerary") or plan.get("itinerary")
+    if isinstance(itin, list) and itin:
+        hdrs = {
+            "hi": "🙏 **जय माता दी!** आपका वैष्णो देवी दिन-वार यात्रा कार्यक्रम:",
+            "ur": "🙏 **جے ماتا دی!** آپ کا ویشنو دیوی دن وار سفری پروگرام:",
+            "pa": "🙏 **ਜੈ ਮਾਤਾ ਦੀ!** ਤੁਹਾਡਾ ਵੈਸ਼ਨੋ ਦੇਵੀ ਦਿਨ-ਵਾਰ ਯਾਤਰਾ ਪ੍ਰੋਗਰਾਮ:",
+        }[target_lang]
+        day_word = {"hi": "दिन", "ur": "دن", "pa": "ਦਿਨ"}[target_lang]
+        budget = res.get("budget_evaluation") or plan.get("budget_evaluation") or {}
+        total = budget.get("grand_total") or budget.get("estimated_total")
+        lines = [hdrs, ""]
+        for idx, d in enumerate(itin[:7], start=1):
+            if isinstance(d, dict):
+                dnum = d.get("day") or idx
+                dtitle = d.get("title") or d.get("theme") or ""
+                lines.append(f"• **{day_word} {dnum}:** {dtitle}")
+        if total:
+            tot_lbl = {"hi": "अनुमानित कुल बजट", "ur": "متوقع کل بجٹ", "pa": "ਅੰਦਾਜ਼ਨ ਕੁੱਲ ਬਜਟ"}[target_lang]
+            lines.append(f"\n💰 **{tot_lbl}:** ₹{total}")
+        return "\n".join(lines)
+
     return None
 
 
 def localize_fallback_reply(res: Dict[str, Any], user_text: str, target_lang: str) -> Dict[str, Any]:
     """
     Ensures deterministic orchestrator fallback responses respect non-English languages
-    instead of silently dropping back to English-only boilerplate, while preserving
+    instead of dropping back to English-only boilerplate or mixed scripts, while preserving
     100% factual and numerical parity across structured payloads.
     """
     if not isinstance(res, dict) or target_lang not in ("hi", "ur", "pa"):
@@ -937,51 +1129,31 @@ def localize_fallback_reply(res: Dict[str, Any], user_text: str, target_lang: st
 
     # Always prioritize canonical structured weather rendering when weather data is present
     # so numeric values, dates, elevations, and advisories are identical across all 4 languages.
+    if res.get("weather"):
+        structured_weather = render_localized_weather_reply(res["weather"], target_lang)
+        if structured_weather:
+            res["reply"] = structured_weather
+            return res
+
+    reply = str(res.get("reply") or "")
+    # Only keep existing reply as-is if it actually passes script purity (not just >= 8 chars alongside English prose)
+    if validate_reply_script_purity(reply, target_lang).get("is_pure"):
+        return res
+
     structured_reply = render_localized_structured_summary(res, target_lang)
     if structured_reply:
         res["reply"] = structured_reply
         return res
 
-    reply = str(res.get("reply") or "")
-    # If reply already contains substantial script characters in target_lang, keep it
-    if target_lang == "hi" and len(_DEVANAGARI_RE.findall(reply)) >= 8:
-        return res
-    if target_lang == "ur" and len(_ARABIC_URDU_RE.findall(reply)) >= 8:
-        return res
-    if target_lang == "pa" and len(_GURMUKHI_RE.findall(reply)) >= 8:
-        return res
-
-    has_structured = bool(
-        res.get("itinerary")
-        or res.get("recommendation")
-        or (isinstance(res.get("plan"), dict) and res["plan"].get("options"))
-        or res.get("weather")
-        or res.get("destination_images")
-        or res.get("hotel")
-    )
-
-    prefixes = {
-        "hi": "🙏 **जय माता दी!** आपकी आधिकारिक व सत्यापित जानकारी नीचे प्रस्तुत है (संख्याएँ, तिथियाँ, किराया ₹ और कोड मूल रूप में सुरक्षित हैं):\n\n",
-        "ur": "🙏 **جے ماتا دی!** آپ کی مستند معلومات نیچے پیش کی جا رہی ہیں (اعداد، تاریخیں، کرایہ ₹ اور حوالہ جات اصل صورت میں محفوظ ہیں):\n\n",
-        "pa": "🙏 **ਜੈ ਮਾਤਾ ਦੀ!** ਤੁਹਾਡੀ ਪ੍ਰਮਾਣਿਤ ਜਾਣਕਾਰੀ ਹੇਠਾਂ ਦਿੱਤੀ ਗਈ ਹੈ (ਅੰਕੜੇ, ਤਾਰੀਖਾਂ, ਕਿਰਾਇਆ ₹ ਅਤੇ ਹਵਾਲੇ ਅਸਲ ਰੂਪ ਵਿੱਚ ਸੁਰੱਖਿਅਤ ਹਨ):\n\n",
-    }
-
     topic_reply = build_multilingual_domain_fallback(user_text, target_lang)
-
-    if has_structured and reply:
-        localized_body = _localize_english_card_headings(reply, target_lang)
-        if topic_reply:
-            res["reply"] = f"{topic_reply}\n\n---\n{prefixes[target_lang]}{localized_body}"
-        else:
-            res["reply"] = prefixes[target_lang] + localized_body
-        return res
-
     if topic_reply:
         res["reply"] = topic_reply
         return res
 
-    if len(reply.strip()) >= 180 and res.get("status") != "NEEDS_INFO":
-        res["reply"] = prefixes[target_lang] + _localize_english_card_headings(reply, target_lang)
+    # Also match topic rules against the English reply body if user_text alone was short/follow-up
+    reply_topic = build_multilingual_domain_fallback(reply, target_lang)
+    if reply_topic:
+        res["reply"] = reply_topic
         return res
 
     generic_prompts = {

@@ -44,8 +44,8 @@ def verify_storage_writability(dir_path: Path) -> None:
 # Ensure DATA_DIR exists
 os.makedirs(DATA_DIR, exist_ok=True)
 
-# Validate storage writability in production
-_env = os.getenv("APP_ENV", os.getenv("ENV", "development")).lower()
-if _env in ("production", "prod", "live"):
+# Validate storage writability in production and staging
+_env = os.getenv("APP_ENV", os.getenv("ENV", "development")).strip().lower()
+if _env in ("production", "prod", "live", "staging", "stage"):
     verify_storage_writability(DATA_DIR)
 

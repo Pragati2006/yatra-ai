@@ -115,7 +115,10 @@ test('Phase 8.5 Acceptance - ChatBubble Component: Renders horizontal gallery an
   assert.ok(code.includes('lightboxFullImage'), 'ChatBubble must display full resolution image');
   assert.ok(code.includes('lightboxAttribution'), 'ChatBubble must render photographer credit in lightbox');
   assert.ok(code.includes('lightboxLicenseLink'), 'ChatBubble must render license link in lightbox');
-  assert.ok(code.includes('Linking.openURL'), 'ChatBubble must support opening external license URL');
+  assert.ok(
+    code.includes('openExternalUrlSafely(') || code.includes('Linking.openURL'),
+    'ChatBubble must safely open external license URL'
+  );
 
   // Clean omission on failure (never render Photo unavailable or empty imageFallbackBox)
   assert.ok(code.includes('failedImages'), 'ChatBubble must track failed image indices');

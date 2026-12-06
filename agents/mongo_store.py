@@ -20,21 +20,32 @@ Invariants:
 import os
 import json
 import uuid
+import hmac
+import hashlib
 import logging
-from datetime import datetime, timezone
+import threading
+from datetime import datetime, timezone, timedelta
 from typing import Any, Dict, List, Optional, Tuple
 
 logger = logging.getLogger(__name__)
 
 
 def is_mongodb_mode() -> bool:
-    """Returns True if MongoDB persistence is explicitly configured or running in production with MONGO_URI."""
+    """Returns True if MongoDB persistence is explicitly configured or running in production/staging with MONGO_URI."""
     explicit = os.getenv("PERSISTENCE_BACKEND", "").strip().lower()
+    env = os.getenv("APP_ENV", os.getenv("ENV", "")).strip().lower()
+    is_staging = env in ("staging", "stage")
+    if is_staging:
+        if explicit == "sqlite":
+            raise RuntimeError(
+                "CRITICAL STAGING CONFIGURATION ERROR: PERSISTENCE_BACKEND=sqlite is forbidden in staging mode."
+            )
+        return True
     if explicit == "mongodb":
         return True
     if explicit == "sqlite":
         return False
-    is_prod = os.getenv("APP_ENV", os.getenv("ENV", "")).lower() in ("production", "prod", "live")
+    is_prod = env in ("production", "prod", "live")
     return bool(is_prod and os.getenv("MONGO_URI"))
 
 
@@ -75,8 +86,9 @@ def ensure_indexes():
         users_coll.create_index("email", unique=True)
         users_coll.create_index("user_id", unique=True)
 
-        # 2. Auth sessions: index on user_id and expires_at
+        # 2. Auth sessions: index on token_hash, user_id, and expires_at
         sessions_coll = _get_coll("auth_sessions")
+        sessions_coll.create_index("token_hash", unique=True, sparse=True)
         sessions_coll.create_index("user_id")
         sessions_coll.create_index("expires_at")
 
@@ -119,6 +131,20 @@ def ensure_indexes():
         wf_coll = _get_coll("user_workflows")
         wf_coll.create_index("workflow_id", unique=True)
         wf_coll.create_index("session_id")
+        wf_coll.create_index("expires_at")
+
+        # 9. Policy & AI Disclosure Consents + Expiry & Native MongoDB TTL Indexes (AUD-017)
+        # Note: TTL expireAfterSeconds=0 applies ONLY to ephemeral OTP challenges, expired
+        # auth_sessions, and expired user_workflows via BSON Date field `ttl_expire_at`.
+        # User accounts, bookings, saved conversations, saved/shared itineraries NEVER get TTL.
+        consent_coll = _get_coll("policy_consents")
+        consent_coll.create_index([("user_id", 1), ("accepted_at", -1)])
+        consent_coll.create_index("subject_key")
+        otp_coll.create_index("expires_at")
+        otp_coll.create_index("ttl_expire_at", expireAfterSeconds=0)
+        sessions_coll.create_index("ttl_expire_at", expireAfterSeconds=0)
+        wf_coll.create_index("ttl_expire_at", expireAfterSeconds=0)
+        chat_sess.create_index("guest_token_expires_at")
     except Exception as exc:
         logger.warning("MongoDB index initialization notice: %s", exc)
 
@@ -132,12 +158,19 @@ def get_user_by_email(email: str) -> Optional[Dict[str, Any]]:
     doc = coll.find_one({"email": email})
     if not doc:
         return None
+    prefs = doc.get("preferences") or {}
+    email = doc.get("email")
+    explicit_name = doc.get("name") or (prefs.get("name") if isinstance(prefs, dict) else None)
+    if not explicit_name and email and "@" in str(email):
+        local = str(email).split("@", 1)[0].replace(".", " ").replace("_", " ").replace("-", " ").strip()
+        explicit_name = " ".join(w.capitalize() for w in local.split()) if local else "Pilgrim Devotee"
     return {
         "user_id": doc.get("user_id") or str(doc.get("_id")),
-        "email": doc.get("email"),
+        "email": email,
+        "name": explicit_name or "Pilgrim Devotee",
         "created_at": doc.get("created_at"),
         "updated_at": doc.get("updated_at"),
-        "preferences": doc.get("preferences") or {},
+        "preferences": prefs,
     }
 
 
@@ -146,12 +179,19 @@ def get_user_by_id(user_id: str) -> Optional[Dict[str, Any]]:
     doc = coll.find_one({"$or": [{"user_id": user_id}, {"_id": user_id}]})
     if not doc:
         return None
+    prefs = doc.get("preferences") or {}
+    email = doc.get("email")
+    explicit_name = doc.get("name") or (prefs.get("name") if isinstance(prefs, dict) else None)
+    if not explicit_name and email and "@" in str(email):
+        local = str(email).split("@", 1)[0].replace(".", " ").replace("_", " ").replace("-", " ").strip()
+        explicit_name = " ".join(w.capitalize() for w in local.split()) if local else "Pilgrim Devotee"
     return {
         "user_id": doc.get("user_id") or str(doc.get("_id")),
-        "email": doc.get("email"),
+        "email": email,
+        "name": explicit_name or "Pilgrim Devotee",
         "created_at": doc.get("created_at"),
         "updated_at": doc.get("updated_at"),
-        "preferences": doc.get("preferences") or {},
+        "preferences": prefs,
     }
 
 
@@ -205,8 +245,24 @@ def get_user_profile_summary(user_id: str) -> Optional[Dict[str, Any]]:
 # 2. OTP Challenges & Auth Sessions
 # =============================================================================
 
+def _parse_utc_dt(iso_str: str) -> datetime:
+    try:
+        dt = datetime.fromisoformat(str(iso_str))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.astimezone(timezone.utc)
+    except Exception:
+        return datetime.now(timezone.utc)
+
+
 def save_otp_challenge(email: str, otp_hash: str, now_iso: str, expires_at: str) -> bool:
     coll = _get_coll("auth_otp_challenges")
+    try:
+        from agents.privacy_service import get_retention_policy_config
+        otp_grace = int(get_retention_policy_config()["otp_purge_grace_seconds"])
+    except Exception:
+        otp_grace = 300
+    ttl_dt = _parse_utc_dt(expires_at) + timedelta(seconds=max(0, otp_grace))
     coll.update_one(
         {"email": email},
         {
@@ -217,6 +273,7 @@ def save_otp_challenge(email: str, otp_hash: str, now_iso: str, expires_at: str)
                 "attempts": 0,
                 "created_at": now_iso,
                 "expires_at": expires_at,
+                "ttl_expire_at": ttl_dt,
                 "last_requested_at": now_iso,
             }
         },
@@ -252,27 +309,49 @@ def delete_otp_challenge(email: str) -> bool:
     return res.deleted_count > 0
 
 
-def create_auth_session(session_token: str, user_id: str, email: str, now_iso: str, expires_at: str) -> bool:
+def create_auth_session(token_hash: str, user_id: str, email: str, now_iso: str, expires_at: str) -> bool:
     coll = _get_coll("auth_sessions")
     doc = {
-        "_id": session_token,
-        "session_token": session_token,
+        "_id": token_hash,
+        "token_hash": token_hash,
         "user_id": user_id,
         "email": email,
         "created_at": now_iso,
         "expires_at": expires_at,
+        "ttl_expire_at": _parse_utc_dt(expires_at),
     }
     coll.insert_one(doc)
     return True
 
 
-def get_auth_session(session_token: str) -> Optional[Dict[str, Any]]:
+def get_auth_session(token_hash: str, legacy_raw_token: Optional[str] = None) -> Optional[Dict[str, Any]]:
     coll = _get_coll("auth_sessions")
-    doc = coll.find_one({"session_token": session_token})
+    doc = coll.find_one({"$or": [{"token_hash": token_hash}, {"_id": token_hash}]})
+    if not doc and legacy_raw_token:
+        legacy_doc = coll.find_one({"session_token": legacy_raw_token, "token_hash": {"$exists": False}})
+        if legacy_doc:
+            now = datetime.now(timezone.utc)
+            try:
+                is_expired = now > datetime.fromisoformat(str(legacy_doc.get("expires_at") or ""))
+            except Exception:
+                is_expired = True
+            coll.delete_one({"_id": legacy_doc["_id"]})
+            if is_expired:
+                return None
+            upgraded = {
+                "_id": token_hash,
+                "token_hash": token_hash,
+                "user_id": legacy_doc.get("user_id"),
+                "email": legacy_doc.get("email"),
+                "created_at": legacy_doc.get("created_at"),
+                "expires_at": legacy_doc.get("expires_at"),
+            }
+            coll.insert_one(upgraded)
+            doc = upgraded
     if not doc:
         return None
     return {
-        "session_token": doc.get("session_token"),
+        "token_hash": doc.get("token_hash") or str(doc.get("_id")),
         "user_id": doc.get("user_id"),
         "email": doc.get("email"),
         "created_at": doc.get("created_at"),
@@ -280,9 +359,12 @@ def get_auth_session(session_token: str) -> Optional[Dict[str, Any]]:
     }
 
 
-def delete_auth_session(session_token: str) -> bool:
+def delete_auth_session(token_hash: str, legacy_raw_token: Optional[str] = None) -> bool:
     coll = _get_coll("auth_sessions")
-    res = coll.delete_one({"session_token": session_token})
+    clauses = [{"token_hash": token_hash}, {"_id": token_hash}]
+    if legacy_raw_token:
+        clauses.append({"session_token": legacy_raw_token})
+    res = coll.delete_one({"$or": clauses})
     return res.deleted_count > 0
 
 
@@ -516,6 +598,18 @@ def get_user_bookings(user_id: str) -> List[Dict[str, Any]]:
     return results
 
 
+def delete_user_booking(user_id: str, booking_id: str) -> bool:
+    coll = _get_coll("auth_user_bookings")
+    res = coll.delete_one({"user_id": user_id, "$or": [{"booking_id": booking_id}, {"_id": booking_id}]})
+    return res.deleted_count > 0
+
+
+def get_booking_owner_user_id(booking_id: str) -> Optional[str]:
+    coll = _get_coll("auth_user_bookings")
+    d = coll.find_one({"$or": [{"booking_id": booking_id}, {"_id": booking_id}]})
+    return d.get("user_id") if d else None
+
+
 def get_user_booking(user_id: str, booking_id: str) -> Optional[Dict[str, Any]]:
     coll = _get_coll("auth_user_bookings")
     d = coll.find_one({"user_id": user_id, "$or": [{"booking_id": booking_id}, {"_id": booking_id}]})
@@ -539,6 +633,14 @@ def get_user_booking(user_id: str, booking_id: str) -> Optional[Dict[str, Any]]:
         "status": d.get("status"),
         "created_at": d.get("created_at"),
         "receipt": d.get("receipt") or {},
+        "pilgrims": d.get("pilgrims") or (d.get("receipt") or {}).get("pilgrims") or [],
+        "primary_contact": d.get("primary_contact") or (d.get("receipt") or {}).get("primary_contact") or {},
+        "hotel_selected": d.get("hotel_selected"),
+        "transport_selected": d.get("transport_selected"),
+        "own_vehicle": d.get("own_vehicle"),
+        "start_date": d.get("start_date"),
+        "return_date": d.get("return_date"),
+        "duration": d.get("duration"),
     }
 
 
@@ -546,7 +648,14 @@ def get_user_booking(user_id: str, booking_id: str) -> Optional[Dict[str, Any]]:
 # 6. Multi-Turn Sessions & Messages (chat_sessions, chat_messages)
 # =============================================================================
 
-def create_chat_session(session_id: str, user_id: Optional[str], initial_state: Dict[str, Any], now_iso: str) -> Dict[str, Any]:
+def create_chat_session(
+    session_id: str,
+    user_id: Optional[str],
+    initial_state: Dict[str, Any],
+    now_iso: str,
+    guest_token_hash: Optional[str] = None,
+    guest_token_expires_at: Optional[str] = None,
+) -> Dict[str, Any]:
     coll = _get_coll("chat_sessions")
     doc = {
         "_id": session_id,
@@ -556,6 +665,8 @@ def create_chat_session(session_id: str, user_id: Optional[str], initial_state: 
         "updated_at": now_iso,
         "state": initial_state,
         "user_id": user_id,
+        "guest_token_hash": guest_token_hash,
+        "guest_token_expires_at": guest_token_expires_at,
     }
     coll.insert_one(doc)
     return doc
@@ -573,6 +684,8 @@ def get_chat_session(session_id: str) -> Optional[Dict[str, Any]]:
         "updated_at": doc.get("updated_at"),
         "state": doc.get("state") or {},
         "user_id": doc.get("user_id"),
+        "guest_token_hash": doc.get("guest_token_hash"),
+        "guest_token_expires_at": doc.get("guest_token_expires_at"),
     }
 
 
@@ -628,7 +741,54 @@ def update_session_user(session_id: str, user_id: str) -> bool:
     now_iso = datetime.now(timezone.utc).isoformat()
     res = coll.update_one(
         {"$or": [{"session_id": session_id}, {"_id": session_id}]},
-        {"$set": {"user_id": user_id, "updated_at": now_iso}},
+        {"$set": {"user_id": user_id, "guest_token_hash": None, "guest_token_expires_at": None, "updated_at": now_iso}},
+    )
+    return res.matched_count > 0
+
+
+def claim_guest_session_for_transfer(session_id: str, user_id: str) -> Tuple[bool, Optional[str]]:
+    coll = _get_coll("chat_sessions")
+    now_iso = datetime.now(timezone.utc).isoformat()
+    session_match = {"$or": [{"session_id": session_id}, {"_id": session_id}]}
+    unowned_match = {"$or": [{"user_id": None}, {"user_id": {"$exists": False}}, {"user_id": ""}]}
+    res = coll.update_one(
+        {"$and": [session_match, unowned_match]},
+        {"$set": {"user_id": user_id, "guest_token_hash": None, "guest_token_expires_at": None, "updated_at": now_iso}},
+    )
+    if res.matched_count > 0:
+        return True, user_id
+    res_own = coll.update_one(
+        {"$and": [session_match, {"user_id": user_id}]},
+        {"$set": {"guest_token_hash": None, "guest_token_expires_at": None, "updated_at": now_iso}},
+    )
+    if res_own.matched_count > 0:
+        return True, user_id
+    doc = get_chat_session(session_id)
+    return False, (doc.get("user_id") if doc else None)
+
+
+def set_guest_session_token_if_unset(session_id: str, token_hash: str, expires_at: str) -> bool:
+    coll = _get_coll("chat_sessions")
+    now_iso = datetime.now(timezone.utc).isoformat()
+    res = coll.update_one(
+        {
+            "$and": [
+                {"$or": [{"session_id": session_id}, {"_id": session_id}]},
+                {"$or": [{"user_id": None}, {"user_id": {"$exists": False}}]},
+                {"$or": [{"guest_token_hash": None}, {"guest_token_hash": {"$exists": False}}]},
+            ]
+        },
+        {"$set": {"guest_token_hash": token_hash, "guest_token_expires_at": expires_at, "updated_at": now_iso}},
+    )
+    return res.matched_count > 0
+
+
+def clear_guest_session_token(session_id: str) -> bool:
+    coll = _get_coll("chat_sessions")
+    now_iso = datetime.now(timezone.utc).isoformat()
+    res = coll.update_one(
+        {"$or": [{"session_id": session_id}, {"_id": session_id}]},
+        {"$set": {"guest_token_hash": None, "guest_token_expires_at": None, "updated_at": now_iso}},
     )
     return res.matched_count > 0
 
@@ -735,6 +895,12 @@ def create_workflow(
     expires_at: str,
 ) -> bool:
     coll = _get_coll("user_workflows")
+    try:
+        from agents.privacy_service import get_retention_policy_config
+        wf_grace_hrs = int(get_retention_policy_config()["workflow_purge_grace_hours"])
+    except Exception:
+        wf_grace_hrs = 24
+    ttl_dt = _parse_utc_dt(expires_at) + timedelta(hours=max(1, wf_grace_hrs))
     doc = {
         "_id": workflow_id,
         "workflow_id": workflow_id,
@@ -746,6 +912,7 @@ def create_workflow(
         "created_at": created_at,
         "updated_at": created_at,
         "expires_at": expires_at,
+        "ttl_expire_at": ttl_dt,
         "checkpoint_data": checkpoint_data,
         "resume_token": resume_token,
     }
@@ -1083,6 +1250,7 @@ def create_itinerary_invite(
     created_by: str,
     created_at: str,
     expires_at: str,
+    access_mode: str = "COLLAB_INVITE",
 ) -> None:
     coll = _get_coll("itinerary_invites")
     coll.insert_one({
@@ -1091,6 +1259,7 @@ def create_itinerary_invite(
         "itinerary_id": itinerary_id,
         "token_hash": token_hash,
         "role": role,
+        "access_mode": str(access_mode or "COLLAB_INVITE").strip().upper(),
         "created_by": created_by,
         "created_at": created_at,
         "expires_at": expires_at,
@@ -1117,6 +1286,7 @@ def list_itinerary_shares(itinerary_id: str, owner_user_id: str) -> Dict[str, An
         invites.append({
             "invite_id": d.get("invite_id"),
             "role": d.get("role"),
+            "access_mode": d.get("access_mode") or "COLLAB_INVITE",
             "created_at": d.get("created_at"),
             "expires_at": exp_at,
             "revoked_at": rev_at,
@@ -1162,6 +1332,8 @@ def accept_itinerary_invite(user_id: str, token_hash: str, now_iso: str) -> str:
     inv = invites_coll.find_one({"token_hash": token_hash})
     if not inv:
         raise ItineraryInviteError("Invitation token is invalid or unrecognized.", status_code=403)
+    if str(inv.get("access_mode") or "COLLAB_INVITE").strip().upper() == "PUBLIC_READ":
+        raise ItineraryInviteError("This link is a read-only public share link, not a collaborator invitation.", status_code=403)
     if inv.get("revoked_at") is not None:
         raise ItineraryInviteError("This invitation link has been revoked.", status_code=410)
     if str(inv.get("expires_at", "")) <= now_iso:
@@ -1180,3 +1352,444 @@ def accept_itinerary_invite(user_id: str, token_hash: str, now_iso: str) -> str:
         )
     invites_coll.update_one({"invite_id": inv["invite_id"]}, {"$inc": {"use_count": 1}})
     return iid
+
+
+def resolve_public_itinerary_share(token_hash: str, now_iso: str) -> Tuple[Dict[str, Any], Dict[str, Any]]:
+    """Resolves a cryptographic PUBLIC_READ share token and enforces expiry & revocation."""
+    from agents.itinerary_collab_service import ItineraryInviteError
+    invites_coll = _get_coll("itinerary_invites")
+    coll = _get_coll("auth_saved_itineraries")
+
+    inv = invites_coll.find_one({"token_hash": token_hash})
+    if not inv:
+        raise ItineraryInviteError("Shared itinerary link is invalid or unrecognized.", status_code=403)
+    if str(inv.get("access_mode") or "COLLAB_INVITE").strip().upper() != "PUBLIC_READ":
+        raise ItineraryInviteError("This link requires sign-in as an invited collaborator.", status_code=403)
+    if inv.get("revoked_at") is not None:
+        raise ItineraryInviteError("This shared itinerary link has been revoked.", status_code=410)
+    if str(inv.get("expires_at", "")) <= now_iso:
+        raise ItineraryInviteError("This shared itinerary link has expired.", status_code=410)
+
+    iid = inv["itinerary_id"]
+    doc = coll.find_one({"$or": [{"itinerary_id": iid}, {"_id": iid}]})
+    if not doc:
+        raise ItineraryInviteError("Shared itinerary is no longer available.", status_code=404)
+
+    invites_coll.update_one({"invite_id": inv["invite_id"]}, {"$inc": {"use_count": 1}})
+    return doc, {
+        "role": inv.get("role") or "VIEWER",
+        "access_mode": "PUBLIC_READ",
+        "expires_at": inv.get("expires_at"),
+        "created_at": inv.get("created_at"),
+    }
+
+
+# =============================================================================
+# 9. Privacy Consents, Account Deletion Cascade & Retention Purge (AUD-006)
+# =============================================================================
+
+def record_policy_consent(
+    *,
+    consent_id: str,
+    subject_key: str,
+    user_id: Optional[str],
+    policy_version: Optional[str],
+    terms_version: Optional[str],
+    ai_disclosure_version: Optional[str],
+    is_adult_confirmed: bool,
+    scope: str,
+    accepted_at: str,
+) -> Dict[str, Any]:
+    coll = _get_coll("policy_consents")
+    doc = {
+        "_id": consent_id,
+        "consent_id": consent_id,
+        "subject_key": subject_key,
+        "user_id": user_id,
+        "policy_version": policy_version,
+        "terms_version": terms_version,
+        "ai_disclosure_version": ai_disclosure_version,
+        "is_adult_confirmed": bool(is_adult_confirmed),
+        "scope": scope,
+        "accepted_at": accepted_at,
+    }
+    coll.insert_one(doc)
+    return {k: v for k, v in doc.items() if k != "_id"}
+
+
+def get_latest_policy_consent(
+    user_id: Optional[str] = None,
+    subject_key: Optional[str] = None,
+) -> Optional[Dict[str, Any]]:
+    coll = _get_coll("policy_consents")
+    query: Dict[str, Any] = {}
+    if user_id:
+        query = {"user_id": user_id}
+    elif subject_key:
+        query = {"subject_key": subject_key, "user_id": None}
+    else:
+        return None
+    docs = list(coll.find(query).sort("accepted_at", -1).limit(1))
+    if not docs:
+        return None
+    doc = docs[0]
+    return {
+        "consent_id": doc.get("consent_id") or str(doc.get("_id")),
+        "user_id": doc.get("user_id"),
+        "policy_version": doc.get("policy_version"),
+        "terms_version": doc.get("terms_version"),
+        "ai_disclosure_version": doc.get("ai_disclosure_version"),
+        "is_adult_confirmed": bool(doc.get("is_adult_confirmed")),
+        "scope": doc.get("scope"),
+        "accepted_at": doc.get("accepted_at"),
+    }
+
+
+_MONGO_DELETION_LOCKS: Dict[str, threading.Lock] = {}
+_MONGO_DELETION_LOCK_GUARD = threading.Lock()
+
+
+def _get_mongo_deletion_lock(user_id: str) -> threading.Lock:
+    with _MONGO_DELETION_LOCK_GUARD:
+        lock = _MONGO_DELETION_LOCKS.get(user_id)
+        if lock is None:
+            lock = threading.Lock()
+            _MONGO_DELETION_LOCKS[user_id] = lock
+        return lock
+
+
+def _get_deletion_retry_ttl_seconds() -> int:
+    raw = os.getenv("ACCOUNT_DELETION_RETRY_TTL_SECONDS", "3600").strip()
+    try:
+        return max(60, int(raw))
+    except ValueError:
+        return 3600
+
+
+def _hash_deletion_retry_token(raw_token: str) -> str:
+    return hashlib.sha256(f"purpose=deletion-retry:{raw_token}".encode("utf-8")).hexdigest()
+
+
+def _get_account_deletions_coll_optional():
+    try:
+        return _get_coll("account_deletions")
+    except KeyError:
+        env = os.getenv("APP_ENV", os.getenv("ENV", "development")).lower()
+        if env in ("production", "prod", "live", "staging", "stage"):
+            raise
+        return None
+
+
+def resolve_mongodb_deletion_retry_user_id(retry_token: str) -> Optional[str]:
+    if not retry_token or not isinstance(retry_token, str):
+        return None
+    try:
+        coll = _get_account_deletions_coll_optional()
+    except Exception:
+        return None
+    if coll is None:
+        return None
+    r_hash = _hash_deletion_retry_token(retry_token.strip())
+    doc = coll.find_one({"retry_token_hash": r_hash})
+    if not doc or doc.get("status") not in ("IN_PROGRESS", "PARTIAL_FAILURE"):
+        return None
+    stored_hash = doc.get("retry_token_hash") or ""
+    if not hmac.compare_digest(str(stored_hash), r_hash):
+        return None
+    exp_str = doc.get("retry_token_expires_at")
+    if not exp_str:
+        return None
+    try:
+        if datetime.now(timezone.utc) > datetime.fromisoformat(str(exp_str)):
+            return None
+    except Exception:
+        return None
+    return doc.get("user_id")
+
+
+def has_pending_mongodb_account_deletion(user_id: str) -> bool:
+    if not user_id:
+        return False
+    try:
+        coll = _get_account_deletions_coll_optional()
+    except Exception:
+        # Fail closed when deletion tombstone verification fails in production
+        return True
+    if coll is None:
+        return False
+    try:
+        doc = coll.find_one({"user_id": user_id})
+        return bool(doc and doc.get("status") in ("IN_PROGRESS", "PARTIAL_FAILURE"))
+    except Exception:
+        return True
+
+
+def delete_user_account_data(user_id: str, email: Optional[str] = None) -> Dict[str, Any]:
+    """
+    Cascades deletion of a user's personal records across MongoDB collections while
+    preserving active shared itineraries for remaining collaborators (transferring
+    ownership cleanly and anonymizing deleted user attribution).
+    Immediately revokes active sessions and records bounded-expiry retry tombstones
+    rather than reporting deleted=True if any required cleanup step fails.
+    """
+    uid = (user_id or "").strip()
+    if not uid:
+        return {"deleted": False, "counts": {}, "failed_stages": ["invalid_user_id"]}
+
+    import secrets as _secrets
+
+    with _get_mongo_deletion_lock(uid):
+        now_dt = datetime.now(timezone.utc)
+        now_iso = now_dt.isoformat()
+        retry_ttl_sec = _get_deletion_retry_ttl_seconds()
+        retry_exp_iso = (now_dt + timedelta(seconds=retry_ttl_sec)).isoformat()
+        retry_token = _secrets.token_urlsafe(32)
+        retry_token_hash = _hash_deletion_retry_token(retry_token)
+        try:
+            del_coll = _get_account_deletions_coll_optional()
+        except Exception:
+            del_coll = None
+        prior_tombstone = del_coll.find_one({"user_id": uid}) if del_coll is not None else None
+        extra_sids = set(prior_tombstone.get("candidate_sids") or []) if prior_tombstone else set()
+
+        counts: Dict[str, int] = {}
+        failed_stages: List[str] = []
+        stage_errors: Dict[str, str] = {}
+        resolved_email = (email or (prior_tombstone or {}).get("email") or "").strip().lower()
+
+        def _run_stage(stage_name: str, fn):
+            try:
+                return fn()
+            except Exception as exc:
+                failed_stages.append(stage_name)
+                stage_errors[stage_name] = f"{type(exc).__name__}: {exc}"
+                logger.error("MongoDB account deletion stage '%s' failed for %s: %s", stage_name, uid, type(exc).__name__)
+                return None
+
+        # Gather referenced session IDs BEFORE deleting source collections so orphaned
+        # user_workflows / chat_messages remain cleanable on partial-failure retry.
+        try:
+            existing_user = get_user_by_id(uid)
+            if existing_user and existing_user.get("email"):
+                resolved_email = existing_user["email"].strip().lower()
+        except Exception:
+            pass
+
+        for cname, q, field in (
+            ("chat_sessions", {"user_id": uid}, "session_id"),
+            ("auth_saved_conversations", {"user_id": uid}, "conversation_id"),
+            ("auth_user_bookings", {"user_id": uid}, "session_id"),
+        ):
+            try:
+                for d in _get_coll(cname).find(q):
+                    val = d.get(field) or (d.get("_id") if cname == "chat_sessions" else None)
+                    if val:
+                        extra_sids.add(str(val))
+            except Exception:
+                pass
+
+        if del_coll is not None:
+            try:
+                del_coll.update_one(
+                    {"user_id": uid},
+                    {
+                        "$set": {
+                            "_id": uid,
+                            "user_id": uid,
+                            "email": resolved_email or None,
+                            "status": "IN_PROGRESS",
+                            "retry_token_hash": retry_token_hash,
+                            "retry_token_expires_at": retry_exp_iso,
+                            "candidate_sids": sorted(extra_sids),
+                            "updated_at": now_iso,
+                        }
+                    },
+                    upsert=True,
+                )
+            except Exception as exc:
+                failed_stages.append("account_deletions_tombstone")
+                stage_errors["account_deletions_tombstone"] = f"{type(exc).__name__}: {exc}"
+
+        # Stage 1: Immediate session & OTP access revocation
+        def _revoke_auth():
+            sessions_coll = _get_coll("auth_sessions")
+            otp_coll = _get_coll("auth_otp_challenges")
+            counts["auth_sessions"] = sessions_coll.delete_many({"user_id": uid}).deleted_count
+            counts["otp_challenges"] = otp_coll.delete_many({"email": resolved_email}).deleted_count if resolved_email else 0
+
+        _run_stage("auth_sessions", _revoke_auth)
+
+        # Stage 2: Chat sessions, messages, and orphaned user_workflows
+        def _delete_chat_and_workflows():
+            chat_sess = _get_coll("chat_sessions")
+            chat_msg = _get_coll("chat_messages")
+            wf_coll = _get_coll("user_workflows")
+
+            msg_del = 0
+            wf_del = 0
+            for sid in extra_sids:
+                # Never remove a session now owned by a different user
+                owner_doc = chat_sess.find_one({"$or": [{"session_id": sid}, {"_id": sid}]})
+                if owner_doc and owner_doc.get("user_id") and owner_doc.get("user_id") != uid:
+                    continue
+                msg_del += chat_msg.delete_many({"session_id": sid}).deleted_count
+                wf_del += wf_coll.delete_many({"session_id": sid}).deleted_count
+
+            # Direct orphan sweep for workflows/messages keyed by user_id even if chat_sessions doc is absent
+            msg_del += chat_msg.delete_many({"user_id": uid}).deleted_count
+            wf_del += wf_coll.delete_many({"user_id": uid}).deleted_count
+            wf_del += wf_coll.delete_many({"checkpoint_data.user_id": uid}).deleted_count
+
+            counts["chat_messages"] = msg_del
+            counts["user_workflows"] = wf_del
+            counts["chat_sessions"] = chat_sess.delete_many({"user_id": uid}).deleted_count
+
+        _run_stage("chat_sessions_and_workflows", _delete_chat_and_workflows)
+
+        # Avoid destructive downstream work after prerequisite failures
+        if not failed_stages:
+            # Stage 3: Policy consents, saved conversations, and user bookings
+            def _delete_user_records():
+                counts["policy_consents"] = _get_coll("policy_consents").delete_many(
+                    {"$or": [{"user_id": uid}, {"subject_key": uid}]}
+                ).deleted_count
+                counts["saved_conversations"] = _get_coll("auth_saved_conversations").delete_many({"user_id": uid}).deleted_count
+                counts["user_bookings"] = _get_coll("auth_user_bookings").delete_many({"user_id": uid}).deleted_count
+
+            _run_stage("user_records", _delete_user_records)
+
+        if not failed_stages:
+            # Stage 4: Saved itineraries (transfer shared ones with active collaborators)
+            def _handle_itineraries():
+                itin_coll = _get_coll("auth_saved_itineraries")
+                members_coll = _get_coll("itinerary_members")
+                invites_coll = _get_coll("itinerary_invites")
+                owned_itins = list(itin_coll.find({"user_id": uid}))
+                deleted_itins = 0
+                transferred_itins = 0
+                for doc in owned_itins:
+                    iid = doc.get("itinerary_id") or str(doc.get("_id"))
+                    active_members = list(members_coll.find({"itinerary_id": iid, "revoked_at": None}))
+                    other_members = [m for m in active_members if m.get("user_id") and m.get("user_id") != uid]
+                    if other_members:
+                        editors = [m for m in other_members if str(m.get("role", "")).upper() == "EDITOR"]
+                        successor = editors[0] if editors else other_members[0]
+                        new_owner_id = successor["user_id"]
+                        raw_hist = doc.get("edit_history") or []
+                        cleaned_hist = []
+                        if isinstance(raw_hist, list):
+                            for entry in raw_hist:
+                                if isinstance(entry, dict):
+                                    e_copy = dict(entry)
+                                    if e_copy.get("edited_by") == uid:
+                                        e_copy["edited_by"] = "deleted_account"
+                                    cleaned_hist.append(e_copy)
+                        itin_coll.update_one(
+                            {"$or": [{"itinerary_id": iid}, {"_id": iid}]},
+                            {"$set": {"user_id": new_owner_id, "updated_at": now_iso, "edit_history": cleaned_hist}},
+                        )
+                        members_coll.update_one(
+                            {"itinerary_id": iid, "user_id": new_owner_id},
+                            {"$set": {"role": "OWNER"}},
+                        )
+                        transferred_itins += 1
+                    else:
+                        res = itin_coll.delete_one({"$or": [{"itinerary_id": iid}, {"_id": iid}]})
+                        members_coll.delete_many({"itinerary_id": iid})
+                        invites_coll.delete_many({"itinerary_id": iid})
+                        deleted_itins += res.deleted_count
+
+                counts["itinerary_memberships_removed"] = members_coll.delete_many({"user_id": uid}).deleted_count
+                counts["itinerary_invites_removed"] = invites_coll.delete_many({"created_by": uid}).deleted_count
+                counts["saved_itineraries_deleted"] = deleted_itins
+                counts["saved_itineraries_transferred"] = transferred_itins
+
+            _run_stage("saved_itineraries", _handle_itineraries)
+
+        # Stage 5: Primary user record (keep failure tombstone if any earlier stage failed)
+        if not failed_stages:
+            def _delete_primary_user():
+                counts["users"] = _get_coll("auth_users").delete_many({"$or": [{"user_id": uid}, {"_id": uid}]}).deleted_count
+
+            _run_stage("auth_users", _delete_primary_user)
+
+        if failed_stages:
+            if del_coll is not None:
+                try:
+                    del_coll.update_one(
+                        {"user_id": uid},
+                        {
+                            "$set": {
+                                "status": "PARTIAL_FAILURE",
+                                "retry_token_hash": retry_token_hash,
+                                "retry_token_expires_at": retry_exp_iso,
+                                "failed_stages": failed_stages,
+                                "last_error": json.dumps(stage_errors),
+                                "updated_at": datetime.now(timezone.utc).isoformat(),
+                            }
+                        },
+                        upsert=True,
+                    )
+                except Exception:
+                    pass
+            return {
+                "deleted": False,
+                "partial": True,
+                "retryable": True,
+                "user_id": uid,
+                "failed_stages": failed_stages,
+                "error": "; ".join(f"{k}: {v}" for k, v in stage_errors.items()),
+                "retry_token": retry_token,
+                "retry_token_expires_at": retry_exp_iso,
+                "counts": counts,
+            }
+
+        if del_coll is not None:
+            del_coll.update_one(
+                {"user_id": uid},
+                {
+                    "$set": {
+                        "status": "COMPLETED",
+                        "retry_token_hash": None,
+                        "retry_token_expires_at": None,
+                        "failed_stages": [],
+                        "last_error": None,
+                        "candidate_sids": [],
+                        "updated_at": datetime.now(timezone.utc).isoformat(),
+                    }
+                },
+                upsert=True,
+            )
+
+        return {"deleted": True, "partial": False, "user_id": uid, "counts": counts}
+
+
+def purge_expired_ephemeral_records(
+    *,
+    now_dt: Optional[datetime] = None,
+    otp_grace_seconds: int = 300,
+    workflow_grace_hours: int = 24,
+) -> Dict[str, int]:
+    """
+    Safely purges expired OTP challenges, expired auth sessions, expired workflow
+    checkpoints, and expired guest capability tokens without touching active bookings,
+    saved itineraries, or saved conversations.
+    """
+    ref = now_dt or datetime.now(timezone.utc)
+    now_iso = ref.isoformat()
+    otp_cutoff_iso = (ref - timedelta(seconds=max(0, otp_grace_seconds))).isoformat()
+    wf_cutoff_iso = (ref - timedelta(hours=max(1, workflow_grace_hours))).isoformat()
+
+    otp_deleted = _get_coll("auth_otp_challenges").delete_many({"expires_at": {"$lte": otp_cutoff_iso}}).deleted_count
+    sess_deleted = _get_coll("auth_sessions").delete_many({"expires_at": {"$lte": now_iso}}).deleted_count
+    wf_deleted = _get_coll("user_workflows").delete_many({"expires_at": {"$lte": wf_cutoff_iso}}).deleted_count
+    guest_tok_res = _get_coll("chat_sessions").update_many(
+        {"user_id": None, "guest_token_expires_at": {"$lte": now_iso}},
+        {"$set": {"guest_token_hash": None, "guest_token_expires_at": None}},
+    )
+    return {
+        "otp_challenges_purged": otp_deleted,
+        "auth_sessions_purged": sess_deleted,
+        "workflows_purged": wf_deleted,
+        "guest_tokens_expired": guest_tok_res.modified_count,
+    }

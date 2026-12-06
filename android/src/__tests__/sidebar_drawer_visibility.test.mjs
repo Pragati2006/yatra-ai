@@ -83,7 +83,9 @@ test('SidebarDrawer: All 12 exact navigation labels are rendered with accompanyi
     const hasLabel =
       code.includes(`>${label}</Text>`) ||
       code.includes(`>${label}\n`) ||
-      code.includes(`>${label} `);
+      code.includes(`>${label} `) ||
+      code.includes(`: '${label}'`) ||
+      code.includes(`'${label}')}`);
     assert.ok(hasLabel, `Label "${label}" must be rendered as visible text`);
     assert.ok(code.includes(`<${icon}`), `Icon <${icon} /> must be rendered with label "${label}"`);
   }

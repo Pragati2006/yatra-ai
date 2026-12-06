@@ -1,5 +1,5 @@
-import React, { useState, useEffect, useMemo } from 'react';
-import { View, Text, StyleSheet, TouchableOpacity, Image, ActivityIndicator, Modal } from 'react-native';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
+import { View, Text, StyleSheet, TouchableOpacity, Image, ActivityIndicator, Modal, ScrollView, Dimensions } from 'react-native';
 import { colors } from '../theme/colors';
 import { CloseIcon } from './Icons';
 import {
@@ -8,6 +8,13 @@ import {
   buildAndroidImageSource,
   markImageUriFailed,
 } from '../utils/destinationImages';
+import {
+  buildDestinationPhotoList,
+  filterWorkingPhotos,
+  clampPhotoIndex,
+  getStepPhotoIndex,
+  formatPhotoCounter,
+} from '../utils/destinationGallery';
 
 export default function TourismCard({ place, spot, onAskAssistant }) {
   const [expanded, setExpanded] = useState(false);
@@ -60,9 +67,58 @@ export default function TourismCard({ place, spot, onAskAssistant }) {
   }
   const imageSourceMeta = imageUrl ? buildAndroidImageSource(imageUrl) : null;
 
-  const photoMeta = gallery[0] || (imageUrl ? { title: name, image_url: imageUrl, thumbnail_url: imageUrl } : null);
-  const lightboxUrl = imageUrl || photoMeta?.thumbnail_url || photoMeta?.image_url || null;
+  const allGalleryPhotos = useMemo(() => {
+    return buildDestinationPhotoList({ ...target, image_gallery: gallery }, (u) => {
+      if (!u) return null;
+      const built = buildAndroidImageSource(u);
+      return built?.uri || (typeof u === 'string' ? u : null);
+    });
+  }, [target, gallery]);
+  const [failedGalleryUrls, setFailedGalleryUrls] = useState([]);
+  const [activePhotoIdx, setActivePhotoIdx] = useState(0);
+  const [modalLoading, setModalLoading] = useState(false);
+  const galleryScrollRef = useRef(null);
+  const modalSlideWidth = Math.max(240, Math.min(360, (Dimensions.get('window')?.width || 360) - 56));
+
+  const validGalleryPhotos = useMemo(
+    () => filterWorkingPhotos(allGalleryPhotos, failedGalleryUrls),
+    [allGalleryPhotos, failedGalleryUrls]
+  );
+  const safeGalleryIdx = clampPhotoIndex(activePhotoIdx, validGalleryPhotos.length);
+  const activeGalleryPhoto = validGalleryPhotos[safeGalleryIdx] || null;
+  const photoMeta = activeGalleryPhoto || gallery[0] || (imageUrl ? { title: name, image_url: imageUrl, thumbnail_url: imageUrl } : null);
+  const lightboxUrl = activeGalleryPhoto?.url || imageUrl || photoMeta?.thumbnail_url || photoMeta?.image_url || null;
   const lightboxSource = lightboxUrl ? buildAndroidImageSource(lightboxUrl) : null;
+
+  useEffect(() => {
+    setFailedGalleryUrls([]);
+    setActivePhotoIdx(0);
+    setModalLoading(false);
+  }, [name, target?.id]);
+
+  const markGalleryPhotoFailed = (badUrl) => {
+    if (!badUrl) return;
+    setFailedGalleryUrls((prev) => {
+      const next = prev.includes(badUrl) ? prev : [...prev, badUrl];
+      const remaining = filterWorkingPhotos(allGalleryPhotos, next);
+      if (remaining.length === 0) {
+        setLightboxOpen(false);
+      } else {
+        setActivePhotoIdx((idx) => clampPhotoIndex(idx, remaining.length));
+      }
+      return next;
+    });
+    setModalLoading(false);
+  };
+
+  const scrollToGalleryIndex = (nextIdx) => {
+    if (!validGalleryPhotos.length) return;
+    const clamped = clampPhotoIndex(nextIdx, validGalleryPhotos.length);
+    setActivePhotoIdx(clamped);
+    if (galleryScrollRef.current && typeof galleryScrollRef.current.scrollTo === 'function') {
+      galleryScrollRef.current.scrollTo({ x: clamped * modalSlideWidth, animated: true });
+    }
+  };
   const timings = isReligious
     ? (target.darshan_timings || target.timings || null)
     : (target.visiting_hours || (target.visiting_hours_verified ? target.timings : 'Daytime access (weather permitting)'));
@@ -80,7 +136,10 @@ export default function TourismCard({ place, spot, onAskAssistant }) {
       {imageUrl && !imageError ? (
         <TouchableOpacity
           style={styles.imageContainer}
-          onPress={() => setLightboxOpen(true)}
+          onPress={() => {
+            setActivePhotoIdx(0);
+            setLightboxOpen(true);
+          }}
           activeOpacity={0.9}
           accessibilityLabel={`View full photo for ${name}`}
         >
@@ -91,7 +150,10 @@ export default function TourismCard({ place, spot, onAskAssistant }) {
             onLoadEnd={() => setImageLoading(false)}
             onError={() => {
               setImageLoading(false);
-              if (imageUrl) markImageUriFailed(imageUrl);
+              if (imageUrl) {
+                markImageUriFailed(imageUrl);
+                markGalleryPhotoFailed(imageUrl);
+              }
               if (candidateIdx < candidateUrls.length - 1) {
                 setCandidateIdx((prev) => prev + 1);
               } else {
@@ -105,9 +167,9 @@ export default function TourismCard({ place, spot, onAskAssistant }) {
               <ActivityIndicator size="small" color={colors.goldDark} />
             </View>
           )}
-          {gallery.length > 1 && (
-            <View style={styles.photoCountBadge}>
-              <Text style={styles.photoCountText}>📷 {gallery.length} photos</Text>
+          {validGalleryPhotos.length > 1 && (
+            <View style={styles.photoCountBadge} testID="tourism-photo-count-badge">
+              <Text style={styles.photoCountText}>📷 {validGalleryPhotos.length} photos</Text>
             </View>
           )}
         </TouchableOpacity>
@@ -136,12 +198,141 @@ export default function TourismCard({ place, spot, onAskAssistant }) {
                 </TouchableOpacity>
               </View>
 
-              <Image
-                source={lightboxSource || { uri: lightboxUrl }}
-                style={styles.lightboxFullImage}
-                resizeMode="contain"
-                onError={() => setLightboxOpen(false)}
-              />
+              {validGalleryPhotos.length > 0 ? (
+                <View style={{ width: '100%', alignItems: 'center' }}>
+                  <View
+                    style={{
+                      width: modalSlideWidth,
+                      flexDirection: 'row',
+                      justifyContent: 'space-between',
+                      alignItems: 'center',
+                      marginBottom: 8,
+                    }}
+                  >
+                    <View
+                      testID="tourism-gallery-counter"
+                      style={{
+                        backgroundColor: 'rgba(84, 21, 45, 0.12)',
+                        paddingHorizontal: 10,
+                        paddingVertical: 3,
+                        borderRadius: 12,
+                      }}
+                    >
+                      <Text style={{ fontSize: 12, fontWeight: '700', color: '#54152D' }}>
+                        {formatPhotoCounter(safeGalleryIdx, validGalleryPhotos.length)}
+                      </Text>
+                    </View>
+                    {validGalleryPhotos.length > 1 && (
+                      <View style={{ flexDirection: 'row', gap: 8 }}>
+                        <TouchableOpacity
+                          testID="tourism-gallery-prev"
+                          onPress={() => scrollToGalleryIndex(getStepPhotoIndex(safeGalleryIdx, -1, validGalleryPhotos.length))}
+                          style={{
+                            backgroundColor: '#54152D',
+                            paddingHorizontal: 12,
+                            paddingVertical: 5,
+                            borderRadius: 14,
+                          }}
+                        >
+                          <Text style={{ color: '#FFFFFF', fontWeight: '700', fontSize: 12 }}>‹ Prev</Text>
+                        </TouchableOpacity>
+                        <TouchableOpacity
+                          testID="tourism-gallery-next"
+                          onPress={() => scrollToGalleryIndex(getStepPhotoIndex(safeGalleryIdx, 1, validGalleryPhotos.length))}
+                          style={{
+                            backgroundColor: '#54152D',
+                            paddingHorizontal: 12,
+                            paddingVertical: 5,
+                            borderRadius: 14,
+                          }}
+                        >
+                          <Text style={{ color: '#FFFFFF', fontWeight: '700', fontSize: 12 }}>Next ›</Text>
+                        </TouchableOpacity>
+                      </View>
+                    )}
+                  </View>
+
+                  <View style={{ width: modalSlideWidth, height: 280, position: 'relative' }}>
+                    <ScrollView
+                      ref={galleryScrollRef}
+                      horizontal
+                      pagingEnabled
+                      showsHorizontalScrollIndicator={false}
+                      onMomentumScrollEnd={(e) => {
+                        const offsetX = e?.nativeEvent?.contentOffset?.x || 0;
+                        const nextIdx = Math.round(offsetX / Math.max(1, modalSlideWidth));
+                        setActivePhotoIdx(clampPhotoIndex(nextIdx, validGalleryPhotos.length));
+                      }}
+                      style={{ width: modalSlideWidth, height: 280 }}
+                    >
+                      {validGalleryPhotos.map((item, idx) => {
+                        const slideSource = buildAndroidImageSource(item.url) || { uri: item.url };
+                        return (
+                          <View
+                            key={item.url || `slide-${idx}`}
+                            style={{
+                              width: modalSlideWidth,
+                              height: 280,
+                              backgroundColor: '#1A0E10',
+                              borderRadius: 10,
+                              overflow: 'hidden',
+                              justifyContent: 'center',
+                              alignItems: 'center',
+                            }}
+                          >
+                            <Image
+                              source={slideSource}
+                              style={{ width: modalSlideWidth, height: 280 }}
+                              resizeMode="contain"
+                              onLoadStart={() => {
+                                if (idx === safeGalleryIdx) setModalLoading(true);
+                              }}
+                              onLoadEnd={() => setModalLoading(false)}
+                              onError={() => markGalleryPhotoFailed(item.url)}
+                            />
+                          </View>
+                        );
+                      })}
+                    </ScrollView>
+                    {modalLoading && (
+                      <View
+                        style={{
+                          ...StyleSheet.absoluteFillObject,
+                          justifyContent: 'center',
+                          alignItems: 'center',
+                          backgroundColor: 'rgba(26, 14, 16, 0.35)',
+                        }}
+                      >
+                        <ActivityIndicator size="small" color="#F4E5BE" />
+                      </View>
+                    )}
+                  </View>
+
+                  {validGalleryPhotos.length > 1 && (
+                    <View style={{ flexDirection: 'row', justifyContent: 'center', gap: 6, marginTop: 10 }}>
+                      {validGalleryPhotos.map((p, idx) => (
+                        <TouchableOpacity
+                          key={p.url || `dot-${idx}`}
+                          onPress={() => scrollToGalleryIndex(idx)}
+                          style={{
+                            width: idx === safeGalleryIdx ? 18 : 7,
+                            height: 7,
+                            borderRadius: 4,
+                            backgroundColor: idx === safeGalleryIdx ? '#54152D' : '#D5C7BA',
+                          }}
+                        />
+                      ))}
+                    </View>
+                  )}
+                </View>
+              ) : (
+                <Image
+                  source={lightboxSource || { uri: lightboxUrl }}
+                  style={styles.lightboxFullImage}
+                  resizeMode="contain"
+                  onError={() => setLightboxOpen(false)}
+                />
+              )}
 
               <View style={styles.lightboxMetaRow}>
                 <Text style={styles.lightboxAttribution} numberOfLines={2}>

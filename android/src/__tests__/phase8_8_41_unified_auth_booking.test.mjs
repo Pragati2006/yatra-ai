@@ -183,9 +183,9 @@ test('Phase 8.8.41 — BookingScreen: My Bookings empty state prompts Sign In wi
   const bookingPath = path.join(SRC_DIR, 'screens', 'BookingScreen.jsx');
   const code = fs.readFileSync(bookingPath, 'utf8');
 
-  // Empty state in "My Bookings" tab
+  // Empty state in "My Bookings" tab (honest simulated-pass disclaimer per AUD-012)
   assert.ok(
-    code.includes('Please sign in with your email address to view and manage your verified pilgrimage passes across devices.'),
+    code.includes('Please sign in with your email address to view and manage your simulated demonstration passes across devices.'),
     'My Bookings must prompt signing in with email address across devices'
   );
   assert.ok(
@@ -241,13 +241,13 @@ test('Phase 8.8.41 — Auth Contract & Backend Consistency: Passwordless Email O
     'api.js requestOtp must send email in body payload'
   );
 
-  // Verify verifyOtp signature accepts email and otpCode
+  // Verify verifyOtp signature accepts email, otpCode, and consentOptions/consentMeta
   assert.ok(
-    apiCode.includes('verifyOtp = async (email, otpCode)'),
-    'api.js verifyOtp must accept email and otpCode'
+    /verifyOtp\s*=\s*async\s*\(\s*email\s*,\s*otpCode\s*,\s*(?:consentOptions|consentMeta)\s*=\s*\{\}\s*\)/.test(apiCode),
+    'api.js verifyOtp must accept email, otpCode, and consent options object'
   );
   assert.ok(
-    apiCode.includes("body: { email, otp_code: otpCode }"),
+    apiCode.includes("otp_code: otpCode"),
     'api.js verifyOtp must send otp_code in body payload'
   );
 });

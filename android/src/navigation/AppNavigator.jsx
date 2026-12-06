@@ -29,6 +29,7 @@ import SettingsScreen from '../screens/SettingsScreen';
 import ApplicationSettingsScreen from '../screens/ApplicationSettingsScreen';
 import ItineraryScreen from '../screens/ItineraryScreen';
 import ItinerariesScreen from '../screens/ItinerariesScreen';
+import PrivacyPolicyScreen from '../screens/PrivacyPolicyScreen';
 
 const Stack = createNativeStackNavigator();
 const Tab = createBottomTabNavigator();
@@ -161,6 +162,11 @@ export default function AppNavigator() {
         <Stack.Screen
           name="ApplicationSettings"
           component={ApplicationSettingsScreen}
+          options={{ animation: 'slide_from_right' }}
+        />
+        <Stack.Screen
+          name="PrivacyPolicy"
+          component={PrivacyPolicyScreen}
           options={{ animation: 'slide_from_right' }}
         />
         <Stack.Screen

@@ -38,6 +38,7 @@ import {
   saveBooking,
   getSavedBookings,
   getAuthMe,
+  searchYatra,
   subscribeAuthInvalidation,
 } from '../services/api';
 import {
@@ -48,6 +49,9 @@ import {
   getBookingDraft,
   clearBookingDraft,
 } from '../utils/storage';
+import { useAuth } from '../context/AuthContext';
+import { downloadAndShareBookingPdf } from '../utils/pdfPass';
+import { buildSizedPilgrimsRoster } from '../utils/itineraryBookingHandoff';
 import {
   CURATED_FLIGHTS,
   filterAndSortFlights,
@@ -332,13 +336,14 @@ export const POPULAR_ORIGINS = ['Delhi', 'Jammu', 'Amritsar', 'Srinagar', 'Mumba
 
 export default function BookingScreen({ route, navigation }) {
   const { t } = useLanguage();
+  const { user: authUser, refreshAuth } = useAuth();
   // Navigation tabs: 'wizard' (Plan & Book) | 'my-bookings' (Saved Bookings)
   const [activeView, setActiveView] = useState('wizard');
 
   // Step state: 1: Intake & Details, 2: Itinerary & Selections, 3: Review & Auth Gate, 4: Pass Generated
   const [step, setStep] = useState(route?.params?.step ? Number(route.params.step) : (route?.params?.initialStep ? Number(route.params.initialStep) : 1));
   const [loading, setLoading] = useState(false);
-  const [currentUser, setCurrentUser] = useState(null);
+  const [currentUser, setCurrentUser] = useState(authUser || null);
 
   // Flexible Service Toggles
   const [includeHotel, setIncludeHotel] = useState(
@@ -356,13 +361,20 @@ export default function BookingScreen({ route, navigation }) {
 
   // Form State (Intake)
   const [origin, setOrigin] = useState(route?.params?.origin || 'Delhi');
-  const [destination] = useState('Katra (Shri Mata Vaishno Devi)');
+  const [destination, setDestination] = useState(route?.params?.destination || 'Katra (Shri Mata Vaishno Devi)');
   const [startDate, setStartDate] = useState(route?.params?.startDate || route?.params?.travelDate || '2026-11-10');
   const [duration, setDuration] = useState(parseInt(route?.params?.duration || '4', 10));
   const [pax, setPax] = useState(parseInt(route?.params?.pax || '2', 10));
   const [budgetAmount, setBudgetAmount] = useState(route?.params?.budget ? String(route?.params?.budget) : '15000');
   const [darshanCategory, setDarshanCategory] = useState('Normal Darshan');
   const [mobilityPref, setMobilityPref] = useState('Standard Walking Trek');
+  const [attachedItinerary, setAttachedItinerary] = useState(route?.params?.itinerary || null);
+  const [missingBookingFields, setMissingBookingFields] = useState(
+    Array.isArray(route?.params?.missingBookingFields) ? route.params.missingBookingFields : []
+  );
+  const [resumableDraftNotice, setResumableDraftNotice] = useState(null);
+  const [downloadingPdfId, setDownloadingPdfId] = useState(null);
+  const [pdfFeedback, setPdfFeedback] = useState(null);
 
   // Primary Devotee & Contact
   const [fullName, setFullName] = useState(route?.params?.fullName || 'Ramesh Sharma');
@@ -443,50 +455,82 @@ export default function BookingScreen({ route, navigation }) {
     }
   }, [origin, startDate]);
 
-  // Update form and selections if route params change during navigation
+  // Update form and selections if route params change during navigation (e.g., Itinerary -> Booking handoff)
   useEffect(() => {
-    if (route?.params?.step) {
-      setStep(Number(route.params.step));
+    const params = route?.params;
+    if (!params) return;
+
+    const isFreshHandoff = Boolean(
+      params.overrideDraft || params.handoffId || params.itinerary || params.destination
+    );
+    if (isFreshHandoff) {
+      bookingCompletedRef.current = false;
+      setActiveView('wizard');
+      setGeneratedPass(null);
+      setAuthorized(false);
+      setActiveDraftPassId(null);
+      setResumableDraftNotice(null);
+      setPdfFeedback(null);
+      if (!params.step && !params.returnStep) {
+        setStep(1);
+      }
     }
-    if (route?.params?.selectedTransport) {
-      setSelectedTransport(route.params.selectedTransport);
+
+    if (params.step) {
+      setStep(Number(params.step));
     }
-    if (route?.params?.selectedHotel) {
-      setSelectedHotel(route.params.selectedHotel);
+    if (params.destination) {
+      setDestination(params.destination);
     }
-    if (route?.params?.selectedAscent) {
-      setSelectedAscent(route.params.selectedAscent);
+    if (params.itinerary !== undefined) {
+      setAttachedItinerary(params.itinerary || null);
     }
-    if (route?.params?.budget) {
-      setBudgetAmount(String(route.params.budget));
+    if (Array.isArray(params.missingBookingFields)) {
+      setMissingBookingFields(params.missingBookingFields);
     }
-    if (route?.params?.pax) {
-      const pCount = parseInt(route.params.pax, 10);
+    if (params.selectedTransport) {
+      setSelectedTransport(params.selectedTransport);
+    }
+    if (params.selectedHotel) {
+      setSelectedHotel(params.selectedHotel);
+    }
+    if (params.selectedAscent) {
+      setSelectedAscent(params.selectedAscent);
+    }
+    if (params.budget) {
+      setBudgetAmount(String(params.budget));
+    }
+    if (params.pax) {
+      const pCount = Math.max(1, parseInt(params.pax, 10) || 1);
       setPax(pCount);
+      if (!Array.isArray(params.pilgrims) || params.pilgrims.length === 0) {
+        setPilgrims((prev) => buildSizedPilgrimsRoster(pCount, prev, fullName || currentUser?.name || ''));
+      }
     }
-    if (route?.params?.duration) {
-      setDuration(parseInt(route.params.duration, 10));
+    if (params.duration) {
+      setDuration(Math.max(1, parseInt(params.duration, 10) || 1));
     }
-    if (route?.params?.startDate || route?.params?.travelDate) {
-      setStartDate(route.params.startDate || route.params.travelDate);
+    if (params.startDate || params.travelDate) {
+      setStartDate(params.startDate || params.travelDate);
     }
-    if (route?.params?.origin) {
-      setOrigin(route.params.origin);
+    if (params.origin) {
+      setOrigin(params.origin);
     }
-    if (route?.params?.includeHotel !== undefined) {
-      setIncludeHotel(Boolean(route.params.includeHotel));
+    if (params.includeHotel !== undefined) {
+      setIncludeHotel(Boolean(params.includeHotel));
     }
-    if (route?.params?.includeTransport !== undefined) {
-      setIncludeTransport(Boolean(route.params.includeTransport));
+    if (params.includeTransport !== undefined) {
+      setIncludeTransport(Boolean(params.includeTransport));
     }
-    if (route?.params?.ownVehicle !== undefined) {
-      setOwnVehicle(Boolean(route.params.ownVehicle));
+    if (params.ownVehicle !== undefined) {
+      setOwnVehicle(Boolean(params.ownVehicle));
     }
-    if (Array.isArray(route?.params?.prefilledFields)) {
-      setPrefilledFields(route.params.prefilledFields);
+    if (Array.isArray(params.prefilledFields)) {
+      setPrefilledFields(params.prefilledFields);
     }
-    if (Array.isArray(route?.params?.pilgrims) && route.params.pilgrims.length > 0) {
-      setPilgrims(route.params.pilgrims.map(p => ({
+    if (Array.isArray(params.pilgrims) && params.pilgrims.length > 0) {
+      setPilgrims(params.pilgrims.map((p, idx) => ({
+        id: p.id || generatePilgrimId(idx),
         full_name: p.full_name || p.name || '',
         age: p.age ? String(p.age) : '',
         gender: p.gender || 'Male',
@@ -504,6 +548,27 @@ export default function BookingScreen({ route, navigation }) {
   const [loadingBookings, setLoadingBookings] = useState(false);
   const [expandedBookingId, setExpandedBookingId] = useState(null);
   const skipNextDraftSaveRef = useRef(false);
+  const bookingCompletedRef = useRef(false);
+  const lastOwnerScopeRef = useRef(authUser?.user_id || 'guest');
+
+  // Keep local currentUser synced with central AuthContext and enforce per-account draft isolation
+  useEffect(() => {
+    const nextUser = authUser || null;
+    const nextScope = nextUser?.user_id || 'guest';
+    setCurrentUser(nextUser);
+
+    if (lastOwnerScopeRef.current !== nextScope) {
+      lastOwnerScopeRef.current = nextScope;
+      skipNextDraftSaveRef.current = true;
+      setSavedBookings([]);
+      setAuthorized(false);
+      setActiveDraftPassId(null);
+      setGeneratedPass(null);
+      setResumableDraftNotice(null);
+      bookingCompletedRef.current = false;
+      loadDraftIfAvailable(nextUser?.user_id || null);
+    }
+  }, [authUser]);
 
   // Check auth and restore draft on mount and focus
   useEffect(() => {
@@ -512,17 +577,19 @@ export default function BookingScreen({ route, navigation }) {
 
     const unsubAuthInvalidation = subscribeAuthInvalidation(() => {
       skipNextDraftSaveRef.current = true;
+      bookingCompletedRef.current = false;
       setCurrentUser(null);
       setSavedBookings([]);
       setAuthorized(false);
       setActiveDraftPassId(null);
       setGeneratedPass(null);
+      setResumableDraftNotice(null);
       setFullName('');
       setAge('');
       setPhone('');
       setPax(1);
       setPilgrims([{ id: generatePilgrimId(0), full_name: '', age: '', gender: 'Male' }]);
-      clearBookingDraft().catch(() => {});
+      clearBookingDraft(null, { clearAllScopes: true }).catch(() => {});
     });
 
     return () => {
@@ -533,10 +600,14 @@ export default function BookingScreen({ route, navigation }) {
   useEffect(() => {
     const unsubscribe = navigation.addListener('focus', () => {
       checkUserAuth();
-      loadDraftIfAvailable();
+      if (bookingCompletedRef.current && !route?.params?.overrideDraft && !route?.params?.handoffId) {
+        handleReset();
+      } else {
+        loadDraftIfAvailable();
+      }
     });
     return unsubscribe;
-  }, [navigation]);
+  }, [navigation, authUser?.user_id, route?.params?.overrideDraft, route?.params?.handoffId]);
 
   useEffect(() => {
     if (route?.params?.returnStep) {
@@ -546,6 +617,11 @@ export default function BookingScreen({ route, navigation }) {
 
   const checkUserAuth = async () => {
     try {
+      const synced = refreshAuth ? await refreshAuth({ silent: true }) : null;
+      if (synced?.authenticated && synced.user) {
+        setCurrentUser(synced.user);
+        return;
+      }
       const stored = await getStoredUser();
       if (stored) {
         setCurrentUser(stored);
@@ -563,47 +639,57 @@ export default function BookingScreen({ route, navigation }) {
   };
 
   const saveCurrentBookingDraft = async (targetStep = step) => {
+    if (bookingCompletedRef.current || Number(targetStep) >= 4) return;
     try {
-      await saveBookingDraft({
-        step: targetStep,
-        origin,
-        destination,
-        startDate,
-        duration,
-        pax,
-        fullName,
-        age,
-        gender,
-        phone,
-        includeHotel,
-        includeTransport,
-        ownVehicle,
-        pilgrims,
-        prefilledFields,
-        darshanCategory,
-        mobilityPref,
-        selectedTransport,
-        selectedHotel,
-        selectedAscent,
-        budgetAmount,
-      });
+      await saveBookingDraft(
+        {
+          step: targetStep,
+          origin,
+          destination,
+          startDate,
+          duration,
+          pax,
+          fullName,
+          age,
+          gender,
+          phone,
+          includeHotel,
+          includeTransport,
+          ownVehicle,
+          pilgrims,
+          prefilledFields,
+          darshanCategory,
+          mobilityPref,
+          selectedTransport,
+          selectedHotel,
+          selectedAscent,
+          budgetAmount,
+          itinerary: attachedItinerary,
+        },
+        currentUser?.user_id || null
+      );
     } catch {
       // ignore
     }
   };
 
-  const loadDraftIfAvailable = async () => {
+  const loadDraftIfAvailable = async (explicitUserId = authUser?.user_id || currentUser?.user_id || null) => {
     try {
-      const draft = await getBookingDraft();
-      if (draft && !route?.params?.overrideDraft) {
+      if (route?.params?.overrideDraft || route?.params?.handoffId) {
+        return;
+      }
+      const draft = await getBookingDraft(explicitUserId);
+      if (draft) {
+        skipNextDraftSaveRef.current = true;
         if (draft.origin) setOrigin(draft.origin);
+        if (draft.destination) setDestination(draft.destination);
         if (draft.startDate) setStartDate(draft.startDate);
         if (draft.duration) setDuration(draft.duration);
         if (draft.pax) setPax(draft.pax);
-        if (draft.fullName) setFullName(draft.fullName);
-        if (draft.age) setAge(draft.age);
+        if (draft.fullName !== undefined) setFullName(draft.fullName);
+        if (draft.age !== undefined) setAge(draft.age);
         if (draft.gender) setGender(draft.gender);
-        if (draft.phone) setPhone(draft.phone);
+        if (draft.phone !== undefined) setPhone(draft.phone);
         if (draft.includeHotel !== undefined) setIncludeHotel(Boolean(draft.includeHotel));
         if (draft.includeTransport !== undefined) setIncludeTransport(Boolean(draft.includeTransport));
         if (draft.ownVehicle !== undefined) setOwnVehicle(Boolean(draft.ownVehicle));
@@ -615,9 +701,19 @@ export default function BookingScreen({ route, navigation }) {
         if (draft.selectedHotel) setSelectedHotel(draft.selectedHotel);
         if (draft.selectedAscent) setSelectedAscent(draft.selectedAscent);
         if (draft.budgetAmount) setBudgetAmount(draft.budgetAmount);
-        if (draft.step && draft.step > 1 && !route?.params?.step && !route?.params?.returnStep) {
+        if (draft.itinerary) setAttachedItinerary(draft.itinerary);
+        if (draft.step && draft.step > 1 && draft.step < 4 && !route?.params?.step && !route?.params?.returnStep) {
           setStep(draft.step);
         }
+        setResumableDraftNotice({
+          origin: draft.origin || 'Delhi',
+          destination: draft.destination || 'Katra (Shri Mata Vaishno Devi)',
+          pax: draft.pax || 1,
+          step: draft.step || 1,
+          updatedAt: draft.updatedAt || null,
+        });
+      } else {
+        setResumableDraftNotice(null);
       }
     } catch {
       // ignore
@@ -736,28 +832,67 @@ export default function BookingScreen({ route, navigation }) {
   const userBudgetNum = parseFloat(budgetAmount) || 0;
   const budgetDifference = userBudgetNum > 0 ? userBudgetNum - grandTotal : null;
 
-  // Save draft whenever key inputs change
+  // Save incomplete draft automatically per authenticated user or guest scope
   useEffect(() => {
     if (skipNextDraftSaveRef.current) {
       skipNextDraftSaveRef.current = false;
       return;
     }
-    saveBookingDraft({
-      origin,
-      startDate,
-      duration,
-      pax,
-      fullName,
-      phone,
-      includeHotel,
-      includeTransport,
-      ownVehicle,
-      pilgrims,
-      prefilledFields,
-      selectedTransportId: selectedTransport?.id,
-      selectedHotelId: selectedHotel?.id,
-    });
-  }, [origin, startDate, duration, pax, fullName, phone, includeHotel, includeTransport, ownVehicle, pilgrims, prefilledFields, selectedTransport, selectedHotel]);
+    if (bookingCompletedRef.current || activeView !== 'wizard' || step >= 4 || generatedPass) {
+      return;
+    }
+    saveBookingDraft(
+      {
+        step,
+        origin,
+        destination,
+        startDate,
+        duration,
+        pax,
+        fullName,
+        phone,
+        includeHotel,
+        includeTransport,
+        ownVehicle,
+        pilgrims,
+        prefilledFields,
+        darshanCategory,
+        mobilityPref,
+        budgetAmount,
+        selectedTransport,
+        selectedHotel,
+        selectedAscent,
+        selectedTransportId: selectedTransport?.id,
+        selectedHotelId: selectedHotel?.id,
+        itinerary: attachedItinerary,
+      },
+      currentUser?.user_id || null
+    );
+  }, [
+    step,
+    activeView,
+    generatedPass,
+    origin,
+    destination,
+    startDate,
+    duration,
+    pax,
+    fullName,
+    phone,
+    includeHotel,
+    includeTransport,
+    ownVehicle,
+    pilgrims,
+    prefilledFields,
+    darshanCategory,
+    mobilityPref,
+    budgetAmount,
+    selectedTransport,
+    selectedHotel,
+    selectedAscent,
+    attachedItinerary,
+    currentUser?.user_id,
+  ]);
 
   // Load My Bookings
   const loadUserBookings = async () => {
@@ -788,6 +923,10 @@ export default function BookingScreen({ route, navigation }) {
   const handleProceedToItinerary = () => {
     if (!origin.trim()) {
       Alert.alert('Missing Field', 'Please enter your departure city / origin.');
+      return;
+    }
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(String(startDate || '').trim())) {
+      Alert.alert('Travel Date Required', 'Please select or enter a valid travel start date (YYYY-MM-DD).');
       return;
     }
     const paxNum = parseInt(pax, 10);
@@ -843,6 +982,15 @@ export default function BookingScreen({ route, navigation }) {
         return;
       }
     }
+    const hasMinorPilgrim = pilgrims.some((p) => parseInt(p.age, 10) < 18);
+    const hasAdultPilgrim = pilgrims.some((p) => parseInt(p.age, 10) >= 18);
+    if (hasMinorPilgrim && !hasAdultPilgrim) {
+      Alert.alert(
+        'Accompanying Adult Required',
+        'Under-18 unaccompanied bookings are restricted. Please include at least one adult pilgrim (18+) for a family booking.'
+      );
+      return;
+    }
     // Check duplicate devotee names (Non-blocking advisory warning - legitimate family members may share names)
     const names = pilgrims.map(p => p.full_name.trim().toLowerCase());
     const dups = names.filter((item, index) => names.indexOf(item) !== index);
@@ -876,7 +1024,7 @@ export default function BookingScreen({ route, navigation }) {
     if (!currentUser) {
       Alert.alert(
         'Authentication Required',
-        'To issue your verified demonstration pilgrimage pass and link it to your account, please sign in with your email address.',
+        'To issue your simulated demonstration itinerary pass (not valid for real entry) and save it to your account, please sign in with your email address.',
         [
           { text: 'Cancel', style: 'cancel' },
           {
@@ -922,6 +1070,10 @@ export default function BookingScreen({ route, navigation }) {
         booking_id: passId,
         pax_count: paxCount,
         slot_date: startDate,
+        return_date: returnDate,
+        duration: duration,
+        origin,
+        destination,
         category: darshanCategory,
         slot_time: 'Morning (06:00 - 12:00)',
         transport_mode: transportDisplayMode,
@@ -961,6 +1113,7 @@ export default function BookingScreen({ route, navigation }) {
           hotel: includeHotel ? selectedHotel : null,
           darshanCategory,
           mobilityPreference: mobilityPref,
+          itinerary: attachedItinerary || null,
           itemized: {
             transportTotal: transportCost,
             ascentTotal: ascentCost,
@@ -973,61 +1126,145 @@ export default function BookingScreen({ route, navigation }) {
         },
       };
 
-      // Call API confirmation & save to account
+      // Step 3A: Run backend booking orchestration (search session -> authorize -> confirm)
+      let confirmedViaOrchestrator = false;
       try {
-        await confirmBooking({
-          option: {
-            transport: isTransportActive ? selectedTransport : null,
-            slot: { category: darshanCategory, slot_date: startDate, slot_time: 'Morning' },
-            total_price: grandTotal,
-          },
+        const yatraSearch = await searchYatra({
+          origin,
+          destination,
+          travel_date: startDate,
+          budget: userBudgetNum || grandTotal,
           pax: paxCount,
-          user_name: primaryContactObj.name,
-          hotel: includeHotel ? selectedHotel : null,
-          hotel_nights: includeHotel ? nightsCount : 0,
-          human_authorized: true,
-          hotel_selected: includeHotel,
-          transport_selected: includeTransport,
-          own_vehicle: ownVehicle,
-          pilgrims: sanitizedPilgrims,
-          primary_contact: primaryContactObj,
-          start_date: startDate,
-          return_date: returnDate,
-          duration: duration,
-          budget: userBudgetNum,
+          preferred_mode: isTransportActive ? (selectedTransport?.mode || 'train').toLowerCase() : 'train',
+          include_hotel: includeHotel,
         });
-      } catch {
-        // Continue with local demonstration record
+        const activeSessionId = yatraSearch?.session_id;
+        if (activeSessionId) {
+          await authorizeBooking({
+            session_id: activeSessionId,
+            plan_version: 1,
+            user_confirmation: `Confirm simulated pilgrimage booking ${passId}`,
+          });
+          await confirmBooking({
+            session_id: activeSessionId,
+            plan_version: 1,
+            option: {
+              transport: isTransportActive ? selectedTransport : null,
+              slot: { category: darshanCategory, slot_date: startDate, slot_time: 'Morning' },
+              total_price: grandTotal,
+            },
+            pax: paxCount,
+            user_name: primaryContactObj.name,
+            hotel: includeHotel ? selectedHotel : null,
+            hotel_nights: includeHotel ? nightsCount : 0,
+            human_authorized: true,
+            hotel_selected: includeHotel,
+            transport_selected: includeTransport,
+            own_vehicle: ownVehicle,
+            pilgrims: sanitizedPilgrims,
+            minor_guardian_acknowledged: sanitizedPilgrims.some((p) => Number(p.age) < 18)
+              ? sanitizedPilgrims.some((p) => Number(p.age) >= 18)
+              : undefined,
+            primary_contact: primaryContactObj,
+            start_date: startDate,
+            return_date: returnDate,
+            duration: duration,
+            origin,
+            destination,
+            ascent_mode: selectedAscent?.name || '',
+            itemized: bookingRecord.receipt.itemized,
+            budget: userBudgetNum,
+          });
+          confirmedViaOrchestrator = true;
+        }
+      } catch (orchestratorErr) {
+        if (orchestratorErr?.status === 401) {
+          throw orchestratorErr;
+        }
+        // Fallback to explicit user-scoped persistence endpoint below when route/session is outside Vaishno Devi catalog
       }
 
-      // Persist in User Account
-      try {
-        await saveBooking({
-          ...bookingRecord,
-          pilgrims: sanitizedPilgrims,
-          primary_contact: primaryContactObj,
-          hotel_selected: includeHotel,
-          transport_selected: includeTransport,
-          own_vehicle: ownVehicle,
-          start_date: startDate,
-          return_date: returnDate,
-          duration: duration,
-        });
-      } catch {
-        // Fallback for offline mode
-      }
-
-      setGeneratedPass({
+      // Step 3B: Persist canonical booking record into MongoDB for My Bookings & PDF retrieval
+      const saveResult = await saveBooking({
         ...bookingRecord,
-        status: 'SIMULATED_ISSUED',
-        generatedAt: new Date().toLocaleString(),
+        pilgrims: sanitizedPilgrims,
+        minor_guardian_acknowledged: sanitizedPilgrims.some((p) => Number(p.age) < 18)
+          ? sanitizedPilgrims.some((p) => Number(p.age) >= 18)
+          : undefined,
+        primary_contact: primaryContactObj,
+        hotel_selected: includeHotel,
+        transport_selected: includeTransport,
+        own_vehicle: ownVehicle,
+        start_date: startDate,
+        return_date: returnDate,
+        duration: duration,
+        origin,
+        destination,
       });
 
+      const persistedId = saveResult?.booking?.booking_id || saveResult?.booking_id || passId;
+      const finalBookingRecord = {
+        ...bookingRecord,
+        booking_id: persistedId,
+        confirmedViaOrchestrator,
+        status: 'SIMULATED_ISSUED',
+        generatedAt: new Date().toLocaleString(),
+      };
+
+      // Clear incomplete draft ONLY AFTER confirmed backend persistence succeeds
+      bookingCompletedRef.current = true;
+      skipNextDraftSaveRef.current = true;
+      await clearBookingDraft(currentUser?.user_id || null);
+      setResumableDraftNotice(null);
+      setMissingBookingFields([]);
+      setGeneratedPass(finalBookingRecord);
       setStep(4);
+      loadUserBookings();
     } catch (err) {
-      Alert.alert('Booking Error', err.message || 'Simulation execution encountered an issue.');
+      if (err?.status === 401) {
+        Alert.alert(
+          'Session Expired',
+          'Your session has expired. Please sign in again to save and confirm your booking. Your draft has been preserved.',
+          [{ text: 'Sign In', onPress: handleOpenEmailAuth }]
+        );
+      } else {
+        Alert.alert(
+          'Booking Confirmation Failed',
+          `${err?.message || 'Unable to confirm and persist booking right now.'} Your entered booking details remain intact so you can retry.`
+        );
+      }
     } finally {
       setLoading(false);
+    }
+  };
+
+  const handleDownloadPdf = async (bookingObj) => {
+    const bId = bookingObj?.booking_id;
+    if (!bId) {
+      Alert.alert('PDF Unavailable', 'Missing booking reference ID.');
+      return;
+    }
+    setDownloadingPdfId(bId);
+    setPdfFeedback(null);
+    try {
+      const result = await downloadAndShareBookingPdf(bookingObj);
+      setPdfFeedback({
+        type: 'success',
+        text: `Pass PDF ready (${result.filename || `${bId}.pdf`}).`,
+      });
+    } catch (err) {
+      const msg = err?.message || 'Failed to download booking PDF pass.';
+      setPdfFeedback({ type: 'error', text: msg });
+      if (err?.status === 401) {
+        Alert.alert('Authentication Required', msg, [
+          { text: 'Cancel', style: 'cancel' },
+          { text: 'Sign In', onPress: handleOpenEmailAuth },
+        ]);
+      } else {
+        Alert.alert('PDF Download Error', msg);
+      }
+    } finally {
+      setDownloadingPdfId(null);
     }
   };
 
@@ -1039,10 +1276,41 @@ export default function BookingScreen({ route, navigation }) {
   };
 
   const handleReset = () => {
+    bookingCompletedRef.current = false;
+    skipNextDraftSaveRef.current = true;
+    clearBookingDraft(currentUser?.user_id || null).catch(() => {});
     setStep(1);
     setAuthorized(false);
     setActiveDraftPassId(null);
     setGeneratedPass(null);
+    setResumableDraftNotice(null);
+    setPdfFeedback(null);
+    setAttachedItinerary(null);
+    setMissingBookingFields([]);
+    setPrefilledFields([]);
+    setDuplicateNameAdvisory('');
+    setOrigin('Delhi');
+    setDestination('Katra (Shri Mata Vaishno Devi)');
+    setStartDate('2026-11-10');
+    setDuration(4);
+    setPax(2);
+    setBudgetAmount('15000');
+    setDarshanCategory('Normal Darshan');
+    setMobilityPref('Standard Walking Trek');
+    setFullName('');
+    setAge('');
+    setGender('Male');
+    setPhone('');
+    setIncludeHotel(true);
+    setIncludeTransport(true);
+    setOwnVehicle(false);
+    setPilgrims([
+      { id: generatePilgrimId(0), full_name: '', age: '', gender: 'Male' },
+      { id: generatePilgrimId(1), full_name: '', age: '', gender: 'Male' },
+    ]);
+    setSelectedTransport(REALISTIC_TRANSPORTS[0]);
+    setSelectedHotel(ACCOMMODATION_CATALOGUE[2]);
+    setSelectedAscent(ASCENT_MODES[0]);
   };
 
   return (
@@ -1090,7 +1358,7 @@ export default function BookingScreen({ route, navigation }) {
         <ScrollView contentContainerStyle={styles.scrollContent} showsVerticalScrollIndicator={false}>
           <View style={styles.card}>
             <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 12 }}>
-              <Text style={styles.stepTitle}>Your Verified Yatra Bookings</Text>
+              <Text style={styles.stepTitle}>Your Simulated Yatra Bookings</Text>
               <TouchableOpacity onPress={loadUserBookings} style={{ padding: 4 }}>
                 <RefreshIcon size={16} color={colors.primary} />
               </TouchableOpacity>
@@ -1101,7 +1369,7 @@ export default function BookingScreen({ route, navigation }) {
                 <UserIcon size={36} color={colors.gold} />
                 <Text style={styles.emptyStateTitle}>Sign In to View Saved Bookings</Text>
                 <Text style={styles.emptyStateSubtitle}>
-                  Please sign in with your email address to view and manage your verified pilgrimage passes across devices.
+                  Please sign in with your email address to view and manage your simulated demonstration passes across devices.
                 </Text>
                 <TouchableOpacity
                   style={styles.primaryActionButton}
@@ -1138,20 +1406,37 @@ export default function BookingScreen({ route, navigation }) {
               </View>
             ) : (
               savedBookings.map((b, idx) => {
-                const isExpanded = expandedBookingId === (b.booking_id || String(idx));
                 const bId = b.booking_id || `VD-${idx + 1}`;
+                const isExpanded = expandedBookingId === bId;
+                const receipt = b.receipt || {};
+                const pilgrimsList = Array.isArray(b.pilgrims) && b.pilgrims.length > 0
+                  ? b.pilgrims
+                  : (Array.isArray(receipt.pilgrims) ? receipt.pilgrims : []);
+                const primaryContact = b.primary_contact || receipt.primary_contact || {};
+                const routeOrigin = b.origin || receipt.origin || 'Origin';
+                const routeDest = b.destination || receipt.destination || 'Katra (Shri Mata Vaishno Devi)';
+                const savedStartDate = b.start_date || receipt.startDate || b.slot_date || 'N/A';
+                const savedReturnDate = b.return_date || receipt.returnDate || '';
+                const savedDuration = b.duration || receipt.durationDays || 4;
+                const savedItineraryDays = Array.isArray(receipt?.itinerary?.days) ? receipt.itinerary.days : [];
+                const itemized = receipt.itemized || {};
+                const isDownloadingThis = downloadingPdfId === bId;
+
                 return (
                   <View key={bId} style={styles.bookingHistoryCard}>
                     <View style={styles.bookingHeaderRow}>
-                      <View>
+                      <View style={{ flex: 1, paddingRight: 8 }}>
                         <Text style={styles.bookingRefText}>{bId}</Text>
                         <Text style={styles.bookingDateSub}>
-                          {b.slot_date || '2026-11-10'} • {b.pax_count || 1} Pilgrim(s)
+                          {savedStartDate}{savedReturnDate ? ` → ${savedReturnDate}` : ''} ({savedDuration}d) • {b.pax_count || pilgrimsList.length || 1} Pilgrim(s)
+                        </Text>
+                        <Text style={[styles.bookingDateSub, { color: colors.text, fontWeight: '600', marginTop: 2 }]}>
+                          Route: {routeOrigin} → {routeDest}
                         </Text>
                       </View>
                       <View style={styles.bookingBadgeConfirmed}>
                         <CheckIcon size={12} color="#155724" />
-                        <Text style={styles.bookingBadgeText}>CONFIRMED</Text>
+                        <Text style={styles.bookingBadgeText}>{b.status || 'CONFIRMED'}</Text>
                       </View>
                     </View>
 
@@ -1159,48 +1444,107 @@ export default function BookingScreen({ route, navigation }) {
                       <Text style={styles.bookingDetailItem}>
                         🚆 <Text style={{ fontWeight: '700' }}>Transport:</Text> {b.transport_mode || 'Train'} ({b.transport_info || 'Direct Express'})
                       </Text>
-                      {b.receipt?.transport?.dataTier && (
+                      {receipt?.transport?.dataTier && (
                         <View style={{ flexDirection: 'row', alignItems: 'center', marginTop: 2, marginBottom: 4 }}>
-                          <View style={[styles.dataTierPill, getDataTierBadgeStyle(b.receipt.transport.dataTier)]}>
-                            <Text style={[styles.dataTierPillText, { color: getDataTierBadgeStyle(b.receipt.transport.dataTier).textColor }]}>
-                              ● {b.receipt.transport.dataTier}
+                          <View style={[styles.dataTierPill, getDataTierBadgeStyle(receipt.transport.dataTier)]}>
+                            <Text style={[styles.dataTierPillText, { color: getDataTierBadgeStyle(receipt.transport.dataTier).textColor }]}>
+                              ● {receipt.transport.dataTier}
                             </Text>
                           </View>
                         </View>
                       )}
                       <Text style={styles.bookingDetailItem}>
                         🏨 <Text style={{ fontWeight: '700' }}>Stay:</Text> {b.hotel_name || 'Katra Stay'}
+                        {receipt.nights ? ` (${receipt.nights} Nights / ${receipt.rooms || 1} Rooms)` : ''}
+                      </Text>
+                      {receipt?.ascentMode?.name && (
+                        <Text style={styles.bookingDetailItem}>
+                          🥾 <Text style={{ fontWeight: '700' }}>Ascent:</Text> {receipt.ascentMode.name}
+                        </Text>
+                      )}
+                      <Text style={styles.bookingDetailItem}>
+                        🙏 <Text style={{ fontWeight: '700' }}>Darshan:</Text> {b.category || receipt.darshanCategory || 'Normal Darshan'} • {b.slot_time || 'Morning'}
                       </Text>
                       <Text style={styles.bookingDetailItem}>
-                        💰 <Text style={{ fontWeight: '700' }}>Total Cost:</Text> ₹{b.total_price || 0}
+                        💰 <Text style={{ fontWeight: '700' }}>Total Cost:</Text> ₹{b.total_price || itemized.grandTotal || 0}
                       </Text>
                     </View>
 
-                    <TouchableOpacity
-                      style={styles.expandItineraryBtn}
-                      onPress={() => setExpandedBookingId(isExpanded ? null : bId)}
-                    >
-                      <Text style={styles.expandItineraryText}>
-                        {isExpanded ? 'Hide Day-Wise Itinerary ▲' : 'View Full Day-Wise Itinerary ▼'}
-                      </Text>
-                    </TouchableOpacity>
+                    <View style={{ flexDirection: 'row', gap: 8, marginTop: 10 }}>
+                      <TouchableOpacity
+                        style={[styles.expandItineraryBtn, { flex: 1, marginTop: 0 }]}
+                        onPress={() => setExpandedBookingId(isExpanded ? null : bId)}
+                      >
+                        <Text style={styles.expandItineraryText}>
+                          {isExpanded ? 'Hide Details ▲' : 'View Full Details ▼'}
+                        </Text>
+                      </TouchableOpacity>
+
+                      <TouchableOpacity
+                        style={[styles.pdfDownloadSmallBtn, isDownloadingThis && styles.confirmBtnDisabled]}
+                        onPress={() => handleDownloadPdf(b)}
+                        disabled={isDownloadingThis}
+                        accessibilityLabel={`Download PDF Pass ${bId}`}
+                      >
+                        {isDownloadingThis ? (
+                          <ActivityIndicator size="small" color="#FFFFFF" />
+                        ) : (
+                          <Text style={styles.pdfDownloadSmallBtnText}>Download PDF</Text>
+                        )}
+                      </TouchableOpacity>
+                    </View>
 
                     {isExpanded && (
                       <View style={styles.expandedItineraryBox}>
-                        <Text style={styles.itineraryDayHeading}>Day 1: Arrival & Katra Base</Text>
+                        <Text style={styles.itineraryDayHeading}>Primary Contact & Reference</Text>
                         <Text style={styles.itineraryActivityText}>
-                          Arrival in Katra via {b.transport_mode || 'Train'}. Check into {b.hotel_name || 'Hotel'}. Collect RFID Yatra Parchi at Katra counter.
+                          Contact: {primaryContact.name || receipt.primaryDevotee || 'Registered Devotee'}
+                          {primaryContact.phone || receipt.phone ? ` • Phone: ${primaryContact.phone || receipt.phone}` : ''}
+                          {primaryContact.email ? ` • ${primaryContact.email}` : ''}
                         </Text>
+                        {b.created_at && (
+                          <Text style={styles.itineraryActivityText}>
+                            Created: {String(b.created_at)} • Simulated Academic Pass (Not Official Shrine Board Ticket)
+                          </Text>
+                        )}
 
-                        <Text style={styles.itineraryDayHeading}>Day 2: Holy Darshan at Bhawan</Text>
-                        <Text style={styles.itineraryActivityText}>
-                          Morning trek to Bhawan. Attend darshan of the Holy Natural Pindies. Divine Attka Aarti & prasad collection.
-                        </Text>
+                        {pilgrimsList.length > 0 && (
+                          <>
+                            <Text style={styles.itineraryDayHeading}>Registered Travellers ({pilgrimsList.length})</Text>
+                            {pilgrimsList.map((p, pIdx) => (
+                              <Text key={p.id || pIdx} style={styles.itineraryActivityText}>
+                                {pIdx + 1}. {p.full_name || p.name || `Devotee #${pIdx + 1}`} — Age {p.age || '—'}, {p.gender || 'Devotee'}
+                              </Text>
+                            ))}
+                          </>
+                        )}
 
-                        <Text style={styles.itineraryDayHeading}>Day 3: Bhairon Nath & Descent</Text>
-                        <Text style={styles.itineraryActivityText}>
-                          Cable car to Bhairon Temple. Complete mandatory darshan. Return descent to Katra base for rest and local market visit.
-                        </Text>
+                        {Object.keys(itemized).length > 0 && (
+                          <>
+                            <Text style={styles.itineraryDayHeading}>Itemized Cost Breakdown</Text>
+                            <Text style={styles.itineraryActivityText}>
+                              Transport: ₹{itemized.transportTotal || 0} • Ascent: ₹{itemized.ascentTotal || 0} • Stay: ₹{itemized.hotelTotal || 0} • Darshan: ₹{itemized.darshanTotal || 0} • Meals Est: ₹{itemized.mealsEstimate || 0}
+                            </Text>
+                          </>
+                        )}
+
+                        {savedItineraryDays.length > 0 ? (
+                          <>
+                            <Text style={styles.itineraryDayHeading}>Persisted Trip Itinerary ({savedItineraryDays.length} Days)</Text>
+                            {savedItineraryDays.map((dayObj, dIdx) => (
+                              <Text key={dIdx} style={styles.itineraryActivityText}>
+                                Day {dayObj.day || dIdx + 1}: {dayObj.title || dayObj.theme || 'Pilgrimage Schedule'}
+                                {Array.isArray(dayObj.activities) && dayObj.activities.length > 0
+                                  ? ` — ${dayObj.activities.map((a) => (typeof a === 'string' ? a : (a?.title || a?.description || ''))).filter(Boolean).join('; ')}`
+                                  : ''}
+                              </Text>
+                            ))}
+                          </>
+                        ) : (
+                          <Text style={[styles.itineraryActivityText, { marginTop: 6, fontStyle: 'italic' }]}>
+                            No custom day-by-day schedule attached to this booking record.
+                          </Text>
+                        )}
                       </View>
                     )}
                   </View>
@@ -1255,6 +1599,31 @@ export default function BookingScreen({ route, navigation }) {
             {/* ----------------------------------------------------- */}
             {step === 1 && (
               <View style={styles.card}>
+                {resumableDraftNotice && (
+                  <View style={styles.draftBanner}>
+                    <View style={{ flex: 1, paddingRight: 8 }}>
+                      <Text style={styles.draftBannerTitle}>Incomplete Booking Restored</Text>
+                      <Text style={styles.draftBannerSub}>
+                        Resumed your draft ({resumableDraftNotice.origin} → {resumableDraftNotice.destination}, {resumableDraftNotice.pax} pax).
+                      </Text>
+                    </View>
+                    <TouchableOpacity style={styles.draftStartFreshBtn} onPress={handleReset}>
+                      <Text style={styles.draftStartFreshText}>Start Fresh</Text>
+                    </TouchableOpacity>
+                  </View>
+                )}
+                {attachedItinerary && (
+                  <View style={styles.handoffNoticeBanner}>
+                    <Text style={styles.handoffNoticeTitle}>
+                      Itinerary Loaded: {attachedItinerary.title || destination} ({attachedItinerary.duration_days || duration} Days)
+                    </Text>
+                    {missingBookingFields.length > 0 && (
+                      <Text style={styles.handoffNoticeSub}>
+                        Please complete missing booking details: {missingBookingFields.join(', ')}.
+                      </Text>
+                    )}
+                  </View>
+                )}
                 <Text style={styles.stepTitle}>Step 1: Pilgrimage Intake & Preferences</Text>
                 <Text style={styles.stepSubtitle}>
                   Provide journey particulars, duration, dates, and devotee details.
@@ -2239,9 +2608,9 @@ export default function BookingScreen({ route, navigation }) {
 
                 {/* Mandatory Academic Guardrail Notice */}
                 <View style={styles.safetyCard}>
-                  <Text style={styles.safetyHeader}>SANDBOXED SIMULATION GUARDRAIL</Text>
+                  <Text style={styles.safetyHeader}>SIMULATED BOOKING NOTICE (NOT VALID FOR ENTRY)</Text>
                   <Text style={styles.safetyBody}>
-                    This system generates a verified proof-of-concept RPA reservation pass. Real darshan parchi and helicopter tickets MUST be purchased through Shri Mata Vaishno Devi Shrine Board at <Text style={styles.bold}>maavaishnodevi.org</Text>.
+                    This system generates a simulated demo reference pass only and does NOT guarantee darshan, RFID card, transport, or stay services. Real darshan parchi and helicopter tickets MUST be purchased through Shri Mata Vaishno Devi Shrine Board at <Text style={styles.bold}>maavaishnodevi.org</Text>.
                   </Text>
                 </View>
 
@@ -2437,14 +2806,40 @@ export default function BookingScreen({ route, navigation }) {
 
                 {/* Notice */}
                 <View style={[styles.safetyCard, { marginTop: 16 }]}>
-                  <Text style={styles.safetyHeader}>ACADEMIC DEMONSTRATION NOTICE</Text>
+                  <Text style={styles.safetyHeader}>SIMULATION REFERENCE NOTICE (NOT AN OFFICIAL TICKET)</Text>
                   <Text style={styles.safetyBody}>
-                    This reservation pass is a proof-of-concept simulation generated for academic evaluation. To enter the Katra track and board real helicopters, original official parchi must be obtained at <Text style={styles.bold}>maavaishnodevi.org</Text> or the Katra registration counters.
+                    This pass is a simulated prototype reference only and is NOT valid for Katra track entry, RFID card issuance, or helicopter boarding. Official parchi and tickets must be obtained directly at <Text style={styles.bold}>maavaishnodevi.org</Text> or authorized counters.
                   </Text>
                 </View>
 
                 {/* Final Actions */}
+                {pdfFeedback && (
+                  <View
+                    style={[
+                      styles.pdfFeedbackBanner,
+                      pdfFeedback.type === 'error' ? styles.pdfFeedbackError : styles.pdfFeedbackSuccess,
+                    ]}
+                  >
+                    <Text style={styles.pdfFeedbackText}>{pdfFeedback.text}</Text>
+                  </View>
+                )}
                 <View style={styles.finalActionsRow}>
+                  <TouchableOpacity
+                    style={[
+                      styles.pdfDownloadActionButton,
+                      downloadingPdfId === generatedPass.booking_id && styles.confirmBtnDisabled,
+                    ]}
+                    onPress={() => handleDownloadPdf(generatedPass)}
+                    disabled={downloadingPdfId === generatedPass.booking_id}
+                    accessibilityLabel="Download Pass (PDF)"
+                  >
+                    {downloadingPdfId === generatedPass.booking_id ? (
+                      <ActivityIndicator size="small" color="#FFFFFF" />
+                    ) : (
+                      <Text style={styles.pdfDownloadActionText}>Download Pass (PDF)</Text>
+                    )}
+                  </TouchableOpacity>
+
                   <TouchableOpacity
                     style={styles.primaryActionButton}
                     onPress={() => {
@@ -3534,5 +3929,103 @@ const styles = StyleSheet.create({
     fontSize: 11,
     color: '#6B7280',
     marginTop: 2,
+  },
+  draftBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    backgroundColor: '#FEF3C7',
+    borderWidth: 1,
+    borderColor: '#F59E0B',
+    borderRadius: 8,
+    padding: 10,
+    marginBottom: 12,
+  },
+  draftBannerTitle: {
+    fontSize: 12,
+    fontWeight: '800',
+    color: '#92400E',
+  },
+  draftBannerSub: {
+    fontSize: 11,
+    color: '#78350F',
+    marginTop: 2,
+  },
+  draftStartFreshBtn: {
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1,
+    borderColor: '#D97706',
+    borderRadius: 6,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+  },
+  draftStartFreshText: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: '#92400E',
+  },
+  handoffNoticeBanner: {
+    backgroundColor: '#EFF6FF',
+    borderWidth: 1,
+    borderColor: '#93C5FD',
+    borderRadius: 8,
+    padding: 10,
+    marginBottom: 12,
+  },
+  handoffNoticeTitle: {
+    fontSize: 12,
+    fontWeight: '800',
+    color: '#1E3A8A',
+  },
+  handoffNoticeSub: {
+    fontSize: 11,
+    color: '#1D4ED8',
+    marginTop: 2,
+  },
+  pdfDownloadSmallBtn: {
+    backgroundColor: colors.primary,
+    borderRadius: 6,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  pdfDownloadSmallBtnText: {
+    color: '#FFFFFF',
+    fontSize: 11.5,
+    fontWeight: '700',
+  },
+  pdfDownloadActionButton: {
+    backgroundColor: '#1E3A8A',
+    borderRadius: 8,
+    paddingVertical: 12,
+    paddingHorizontal: 14,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: 8,
+  },
+  pdfDownloadActionText: {
+    color: '#FFFFFF',
+    fontSize: 13.5,
+    fontWeight: '800',
+  },
+  pdfFeedbackBanner: {
+    borderRadius: 8,
+    padding: 10,
+    marginTop: 12,
+    borderWidth: 1,
+  },
+  pdfFeedbackSuccess: {
+    backgroundColor: '#DCFCE7',
+    borderColor: '#86EFAC',
+  },
+  pdfFeedbackError: {
+    backgroundColor: '#FEE2E2',
+    borderColor: '#FCA5A5',
+  },
+  pdfFeedbackText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: colors.text,
   },
 });

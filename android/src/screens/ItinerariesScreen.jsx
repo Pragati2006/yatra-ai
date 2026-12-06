@@ -37,9 +37,17 @@ import {
   getAuthMe,
   subscribeAuthInvalidation,
   generateGuestItinerary,
+  generateAuthenticatedItinerary,
   getGuestItinerarySession,
   setGuestItinerarySession,
+  recordPolicyConsent,
 } from '../services/api';
+import {
+  AI_DISCLOSURE_VERSION,
+  DEFAULT_PRIVACY_BUNDLE,
+  hasAcceptedCurrentAiDisclosure,
+  setMobileAiDisclosureAck,
+} from '../utils/privacyConfig';
 import {
   validateGuestItineraryForm,
   buildGuestItineraryRequest,
@@ -94,6 +102,9 @@ export default function ItinerariesScreen({ navigation }) {
   const [generatingGuest, setGeneratingGuest] = useState(false);
   const [guestFieldErrors, setGuestFieldErrors] = useState({});
   const [guestError, setGuestError] = useState(null);
+  const [aiDisclosureVisible, setAiDisclosureVisible] = useState(false);
+  const [aiAckChecked, setAiAckChecked] = useState(false);
+  const [pendingAiGenerate, setPendingAiGenerate] = useState(null);
   const isMountedRef = useRef(true);
 
   useEffect(() => {
@@ -195,7 +206,7 @@ export default function ItinerariesScreen({ navigation }) {
     });
   };
 
-  const handleGenerateGuest = async (overrideParams = null) => {
+  const handleGenerateGuest = async (overrideParams = null, { bypassAiAck = false } = {}) => {
     if (generatingGuest) return;
     setGuestError(null);
 
@@ -216,6 +227,16 @@ export default function ItinerariesScreen({ navigation }) {
       }
       setGuestFieldErrors({});
       params = buildGuestItineraryRequest(validation.normalized);
+    }
+
+    if (params?.use_ai && !bypassAiAck) {
+      const acked = await hasAcceptedCurrentAiDisclosure();
+      if (!acked) {
+        setPendingAiGenerate({ kind: 'guest', params });
+        setAiAckChecked(false);
+        setAiDisclosureVisible(true);
+        return;
+      }
     }
 
     setGeneratingGuest(true);
@@ -264,41 +285,38 @@ export default function ItinerariesScreen({ navigation }) {
       return;
     }
 
-    const days = Array.from({ length: dur }, (_, idx) => {
-      const dNum = idx + 1;
-      return {
-        day_number: dNum,
-        title:
-          dNum === 1
-            ? 'Arrival at Katra & Yatra Registration'
-            : dNum === 2
-            ? 'Sacred Trek & Mata Vaishno Devi Darshan'
-            : dNum === dur
-            ? 'Morning Prasad & Departure'
-            : `Day ${dNum} Local Pilgrimage Excursion`,
-        activities:
-          dNum === 2
-            ? [
-                { time: '06:00 AM', duration: '5 hrs', activity: 'Sacred Bhawan trek via Ardhkuwari Cave', place: 'Ardhkuwari Cave', notes: '' },
-                { time: '02:00 PM', duration: '2 hrs', activity: 'Bhawan Darshan & Bhairavnath Temple', place: 'Bhairavnath Temple', notes: '' },
-              ]
-            : [{ time: '09:30 AM', duration: '2 hrs', activity: `Day ${dNum} scheduled pilgrimage program`, notes: '' }],
-      };
-    });
-
     setCreatingTrip(true);
     try {
-      const res = await upsertItinerary({
+      const genParams = {
         title: cleanTitle,
-        itinerary: {
+        destination: guestDest.trim() || 'Shri Mata Vaishno Devi Shrine',
+        origin: guestOrigin.trim() || 'New Delhi',
+        start_date: cleanStart,
+        duration_days: Math.min(30, dur),
+        travellers_count: pax,
+        pace: guestPace || 'balanced',
+        ...(guestBudget && Number(guestBudget) >= 1000 ? { budget: Number(guestBudget) } : {}),
+        save: true,
+      };
+      let res = null;
+      if (typeof generateAuthenticatedItinerary === 'function') {
+        try {
+          res = await generateAuthenticatedItinerary(genParams);
+        } catch (genErr) {
+          if (genErr?.status !== 404) throw genErr;
+        }
+      }
+      if (!res?.itinerary) {
+        const guestRes = await generateGuestItinerary(genParams);
+        const generated = normalizeGeneratedItineraryResponse(guestRes);
+        res = await upsertItinerary({
           title: cleanTitle,
-          destination: 'Shri Mata Vaishno Devi Shrine',
-          start_date: cleanStart,
-          duration_days: dur,
-          travellers_count: pax,
-          days,
-        },
-      });
+          itinerary: {
+            ...generated,
+            title: cleanTitle,
+          },
+        });
+      }
       if (!isMountedRef.current) return;
       setCreateVisible(false);
       await loadData();
@@ -805,6 +823,80 @@ export default function ItinerariesScreen({ navigation }) {
             </ScrollView>
           </View>
         </KeyboardAvoidingView>
+      </Modal>
+
+      {/* External AI (Groq) Disclosure Modal (AUD-015) */}
+      <Modal
+        visible={aiDisclosureVisible}
+        transparent
+        animationType="fade"
+        onRequestClose={() => {
+          setAiDisclosureVisible(false);
+          setPendingAiGenerate(null);
+          setAiAckChecked(false);
+        }}
+      >
+        <View style={{ flex: 1, backgroundColor: 'rgba(20, 6, 10, 0.65)', justifyContent: 'center', padding: 18 }}>
+          <View style={{ backgroundColor: '#FFFFFF', borderRadius: 16, padding: 18, borderWidth: 1.5, borderColor: '#E5D2AD' }}>
+            <Text style={{ fontSize: 16, fontWeight: '800', color: colors.royalPlum || '#54152D', marginBottom: 6 }}>
+              {DEFAULT_PRIVACY_BUNDLE.ai_disclosure.title}
+            </Text>
+            <Text style={{ fontSize: 12.5, color: '#2A2020', lineHeight: 18, marginBottom: 8 }}>
+              {DEFAULT_PRIVACY_BUNDLE.ai_disclosure.summary}
+            </Text>
+            <TouchableOpacity
+              onPress={() => setAiAckChecked((v) => !v)}
+              activeOpacity={0.75}
+              style={{ flexDirection: 'row', alignItems: 'flex-start', gap: 10, backgroundColor: '#F8F4EC', borderRadius: 10, borderWidth: 1, borderColor: '#E5D2AD', padding: 10, marginTop: 8, marginBottom: 12 }}
+            >
+              <View style={{ width: 20, height: 20, borderRadius: 5, borderWidth: 1.5, borderColor: aiAckChecked ? (colors.royalPlum || '#54152D') : '#9C8A7A', backgroundColor: aiAckChecked ? (colors.royalPlum || '#54152D') : '#FFFFFF', alignItems: 'center', justifyContent: 'center', marginTop: 2 }}>
+                {aiAckChecked && <Text style={{ color: '#FFFFFF', fontSize: 12, fontWeight: '800' }}>✓</Text>}
+              </View>
+              <Text style={{ flex: 1, fontSize: 11.5, color: '#4A3B32', lineHeight: 17 }}>
+                {DEFAULT_PRIVACY_BUNDLE.ai_disclosure.acknowledgment_label}
+              </Text>
+            </TouchableOpacity>
+            <View style={{ flexDirection: 'row', justifyContent: 'flex-end', gap: 10 }}>
+              <TouchableOpacity
+                onPress={() => {
+                  setAiDisclosureVisible(false);
+                  setPendingAiGenerate(null);
+                  setAiAckChecked(false);
+                }}
+                style={{ paddingVertical: 8, paddingHorizontal: 12, borderRadius: 8, borderWidth: 1, borderColor: '#D1D5DB' }}
+              >
+                <Text style={{ fontWeight: '700', color: '#374151', fontSize: 12.5 }}>Cancel</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                disabled={!aiAckChecked}
+                onPress={async () => {
+                  let consentToken = null;
+                  try {
+                    const cRes = await recordPolicyConsent({
+                      ai_disclosure_accepted: true,
+                      ai_disclosure_version: AI_DISCLOSURE_VERSION,
+                      scope: 'external_ai_groq',
+                    });
+                    consentToken = cRes?.consent?.ai_consent_token || null;
+                  } catch {
+                    // backend validates consent token when live
+                  }
+                  await setMobileAiDisclosureAck(AI_DISCLOSURE_VERSION, consentToken);
+                  const nextAction = pendingAiGenerate;
+                  setAiDisclosureVisible(false);
+                  setPendingAiGenerate(null);
+                  setAiAckChecked(false);
+                  if (nextAction?.kind === 'guest' && nextAction.params) {
+                    await handleGenerateGuest(nextAction.params, { bypassAiAck: true });
+                  }
+                }}
+                style={{ paddingVertical: 8, paddingHorizontal: 14, borderRadius: 8, backgroundColor: aiAckChecked ? (colors.royalPlum || '#54152D') : '#D1D5DB' }}
+              >
+                <Text style={{ fontWeight: '800', color: '#FFFFFF', fontSize: 12.5 }}>Accept &amp; Continue</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
       </Modal>
     </View>
   );

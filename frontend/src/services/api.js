@@ -1,4 +1,11 @@
 import axios from 'axios';
+import { clearWebBookingDraft } from '../utils/bookingDraftStorage.js';
+import {
+  AI_DISCLOSURE_VERSION,
+  clearGuestAiConsentRecord,
+  getLocalAiConsentToken,
+  setLocalAiDisclosureAck,
+} from '../utils/privacyConfig.js';
 
 // Standard production backend shared across Web and Android
 export const DEFAULT_PRODUCTION_BACKEND = 'https://yatra-ai-smap.onrender.com';
@@ -9,37 +16,79 @@ export const normalizeApiUrl = (url) => {
   return url.trim().replace(/\/+$/, '');
 };
 
+export const DEFAULT_PRODUCTION_BACKEND_HOST = 'yatra-ai-smap.onrender.com';
+
 /**
  * Validates whether a hostname satisfies the host security policy:
- * - Development: allows localhost, 127.0.0.1, [::1], and approved tunnels.
- * - Production: allows configured production host, or verified *.trycloudflare.com tunnels.
- * - Strictly rejects arbitrary domains (e.g. attacker.example, arbitrary CDNs, spoofed domains).
+ * - Production (`isProd === true` and `!isDev`): ONLY approves the pinned production backend
+ *   (`yatra-ai-smap.onrender.com`) and explicit build-time `allowedHosts`. Rejects wildcard
+ *   `*.onrender.com`, `*.trycloudflare.com`, `*.hf.space`, loopback, trailing dots, and suffix lookalikes.
+ * - Development (`isDev === true` and `!isProd`): allows localhost, 127.0.0.1, [::1], explicit
+ *   `allowedHosts`, and verified dev tunnel/preview patterns.
  */
-export const isApprovedHost = (hostname, { isDev = false, _isProd = false, allowedHosts = [] } = {}) => {
+export const isApprovedHost = (hostname, { isDev = false, isProd = false, isStaging = false, allowedHosts = [] } = {}) => {
   if (!hostname || typeof hostname !== 'string') return false;
-  const lower = hostname.toLowerCase();
+  const trimmed = hostname.trim();
+  if (!trimmed || trimmed.endsWith('.') || trimmed.includes(':') && !trimmed.startsWith('[')) {
+    return false;
+  }
+  const lower = trimmed.toLowerCase();
+  if (lower.includes('*') || lower.includes('@') || /\s/.test(lower)) {
+    return false;
+  }
 
-  // Development mode allows local loopback addresses
-  if (isDev) {
-    if (lower === 'localhost' || lower === '127.0.0.1' || lower === '::1' || lower === '[::1]') {
-      return true;
+  // Exact explicit allowed hosts (never wildcard entries)
+  const explicitSet = new Set();
+  for (const host of allowedHosts) {
+    if (host && typeof host === 'string' && !host.includes('*')) {
+      const normalizedHost = host.trim().toLowerCase();
+      if (!normalizedHost.endsWith('.') && !normalizedHost.includes('@') && !/\s/.test(normalizedHost)) {
+        explicitSet.add(normalizedHost);
+      }
     }
   }
 
-  // Check explicit allowed hosts list (e.g. build-time VITE_API_URL host)
-  for (const host of allowedHosts) {
-    if (host && lower === host.toLowerCase()) return true;
+  if (isStaging) {
+    // Staging builds strictly isolate away from localhost/private networks and never fall back to production host
+    if (
+      lower === 'localhost' ||
+      lower === '127.0.0.1' ||
+      lower === '::1' ||
+      lower === '[::1]' ||
+      lower === '10.0.2.2' ||
+      lower === DEFAULT_PRODUCTION_BACKEND_HOST
+    ) {
+      return false;
+    }
+    return explicitSet.has(lower);
   }
 
-  // Cloudflare Quick Tunnel official pattern:
-  // Must be a valid subdomain ending strictly in .trycloudflare.com
-  // Rejects: trycloudflare.com (no subdomain), trycloudflare.com.attacker.com, attacker-trycloudflare.com
+  if (isProd || !isDev) {
+    // Reject loopback/private names in production even if accidentally passed in allowedHosts
+    if (lower === 'localhost' || lower === '127.0.0.1' || lower === '::1' || lower === '[::1]' || lower === '10.0.2.2') {
+      return false;
+    }
+    if (lower === DEFAULT_PRODUCTION_BACKEND_HOST) {
+      return true;
+    }
+    return explicitSet.has(lower);
+  }
+
+  // Development mode allows local loopback addresses & explicit dev hosts/tunnels
+  if (lower === 'localhost' || lower === '127.0.0.1' || lower === '::1' || lower === '[::1]') {
+    return true;
+  }
+
+  if (explicitSet.has(lower)) {
+    return true;
+  }
+
+  // Approved dev-only preview/tunnel patterns (never trusted in production)
   const quickTunnelRegex = /^[a-z0-9][a-z0-9-]{1,62}\.trycloudflare\.com$/;
   if (quickTunnelRegex.test(lower)) {
     return true;
   }
 
-  // Approved Cloud PaaS patterns (Render & Hugging Face Spaces):
   const renderRegex = /^[a-z0-9][a-z0-9-]{1,62}\.onrender\.com$/;
   if (renderRegex.test(lower)) {
     return true;
@@ -53,8 +102,9 @@ export const isApprovedHost = (hostname, { isDev = false, _isProd = false, allow
   return false;
 };
 
-export const resolveApiConfig = (rawUrl, { isDev = false, isProd = false, allowedHosts = [] } = {}) => {
+export const resolveApiConfig = (rawUrl, { isDev = false, isProd = false, isStaging = false, allowedHosts = [] } = {}) => {
   const normalized = normalizeApiUrl(rawUrl);
+  const isStrictDeployed = isProd || isStaging;
 
   // 1. Explicit URL supplied
   if (normalized) {
@@ -86,29 +136,41 @@ export const resolveApiConfig = (rawUrl, { isDev = false, isProd = false, allowe
       };
     }
 
-    // In production, reject insecure HTTP URLs
-    if (isProd && parsed.protocol !== 'https:') {
+    // In production or staging, reject insecure HTTP URLs
+    if (isStrictDeployed && parsed.protocol !== 'https:') {
       return {
         baseUrl: '',
         isMisconfigured: true,
-        errorMessage: `Insecure backend URL rejected in production: "${rawUrl}". Production builds require a secure HTTPS URL.`,
+        errorMessage: isStaging
+          ? `Insecure backend URL rejected in staging: "${rawUrl}". Staging builds require a secure HTTPS URL.`
+          : `Insecure backend URL rejected in production: "${rawUrl}". Production builds require a secure HTTPS URL.`,
       };
     }
 
-    // Reject arbitrary untrusted external hosts
-    if (isProd && !isApprovedHost(parsed.hostname, { isDev, isProd, allowedHosts })) {
+    // In production or staging, reject unexpected non-443 ports and arbitrary unapproved PaaS/external hosts
+    if (isStrictDeployed && parsed.port && parsed.port !== '443') {
       return {
         baseUrl: '',
         isMisconfigured: true,
-        errorMessage: `Untrusted backend origin rejected: "${parsed.hostname}". Allowed origins are configured production hosts or verified *.trycloudflare.com tunnels.`,
+        errorMessage: `Untrusted port "${parsed.port}" rejected for ${isStaging ? 'staging' : 'production'} backend URL: "${rawUrl}".`,
       };
     }
 
-    if (isDev && !isApprovedHost(parsed.hostname, { isDev, isProd, allowedHosts })) {
+    if (isStrictDeployed && !isApprovedHost(parsed.hostname, { isDev, isProd, isStaging, allowedHosts })) {
       return {
         baseUrl: '',
         isMisconfigured: true,
-        errorMessage: `Untrusted development backend origin: "${parsed.hostname}". Allowed origins are localhost, 127.0.0.1, or verified *.trycloudflare.com tunnels.`,
+        errorMessage: isStaging
+          ? `Untrusted or forbidden staging backend origin rejected: "${parsed.hostname}". Staging builds permit only an explicit staging backend host (production fallback forbidden).`
+          : `Untrusted backend origin rejected: "${parsed.hostname}". Production builds permit only the pinned official backend host (${DEFAULT_PRODUCTION_BACKEND_HOST}).`,
+      };
+    }
+
+    if (isDev && !isStrictDeployed && !isApprovedHost(parsed.hostname, { isDev, isProd, isStaging, allowedHosts })) {
+      return {
+        baseUrl: '',
+        isMisconfigured: true,
+        errorMessage: `Untrusted development backend origin rejected: "${parsed.hostname}". Allowed origins are localhost, 127.0.0.1, or approved development tunnels.`,
       };
     }
 
@@ -122,7 +184,16 @@ export const resolveApiConfig = (rawUrl, { isDev = false, isProd = false, allowe
     };
   }
 
-  // 2. Development default fallback
+  // 2. Staging fail-closed: NEVER silently fall back to production or localhost
+  if (isStaging) {
+    return {
+      baseUrl: '',
+      isMisconfigured: true,
+      errorMessage: 'Staging configuration error: explicit HTTPS VITE_API_URL is required in staging builds (production fallback forbidden).',
+    };
+  }
+
+  // 3. Development default fallback
   if (isDev) {
     return {
       baseUrl: 'http://127.0.0.1:8000',
@@ -131,7 +202,7 @@ export const resolveApiConfig = (rawUrl, { isDev = false, isProd = false, allowe
     };
   }
 
-  // 3. Production default fallback (shared with Android)
+  // 4. Production default fallback (shared with Android)
   return {
     baseUrl: DEFAULT_PRODUCTION_BACKEND,
     isMisconfigured: false,
@@ -145,8 +216,40 @@ export const resolveApiConfig = (rawUrl, { isDev = false, isProd = false, allowe
  * NEVER activates or persists candidate automatically.
  * Automatically cleans untrusted/malicious params from the URL bar to prevent phishing.
  */
+export const getBuildTimeProdHosts = ({ isStaging: stagingMode = isStaging } = {}) => {
+  const hosts = [];
+  const addHost = (raw) => {
+    if (!raw || typeof raw !== 'string') return;
+    try {
+      const u = new URL(raw.trim());
+      if (u.protocol === 'https:' && u.hostname) hosts.push(u.hostname.toLowerCase());
+    } catch {
+      // ignore invalid URL
+    }
+  };
+  if (!stagingMode) {
+    addHost(DEFAULT_PRODUCTION_BACKEND);
+  }
+  if (typeof import.meta !== 'undefined' && import.meta.env?.VITE_API_URL) {
+    addHost(import.meta.env.VITE_API_URL);
+  }
+  return Array.from(new Set(hosts));
+};
+
 export const getPendingProposedUrl = () => {
   if (typeof window === 'undefined' || !window.location || !window.location.search) {
+    return null;
+  }
+  // In production builds, reject arbitrary ?backend= / ?api= URL overrides
+  if (isProduction) {
+    try {
+      const params = new URLSearchParams(window.location.search);
+      if (params.get('backend') || params.get('api')) {
+        dismissPendingProposedUrl();
+      }
+    } catch {
+      // ignore
+    }
     return null;
   }
   try {
@@ -157,6 +260,7 @@ export const getPendingProposedUrl = () => {
     const config = resolveApiConfig(candidate, {
       isDev: isDevelopment,
       isProd: isProduction,
+      allowedHosts: getBuildTimeProdHosts(),
     });
 
     if (config.isMisconfigured) {
@@ -195,33 +299,59 @@ export const confirmProposedUrl = (url) => {
 };
 
 export const getRuntimeApiUrl = () => {
-  if (typeof window !== 'undefined') {
-    // 1. Check window global override (e.g. config.js or injected script)
+  const buildEnvUrl =
+    typeof import.meta !== 'undefined' && import.meta.env ? import.meta.env.VITE_API_URL : '';
+
+  // In production builds, ignore untrusted window/sessionStorage runtime overrides
+  // unless they resolve to an approved build-time production host.
+  if (typeof window !== 'undefined' && !isProduction) {
+    // 1. Check window global override (e.g. dev config.js)
     if (window.__YATRA_API_URL__) {
       return window.__YATRA_API_URL__;
     }
 
-    // 2. Check explicitly confirmed sessionStorage
+    // 2. Check explicitly confirmed sessionStorage in development
     try {
       const stored = sessionStorage.getItem('yatra_runtime_api_url');
       if (stored) return stored;
     } catch {
       // ignore
     }
+  } else if (typeof window !== 'undefined' && isProduction) {
+    try {
+      const stored = sessionStorage.getItem('yatra_runtime_api_url');
+      if (stored) {
+        const parsed = new URL(stored);
+        if (getBuildTimeProdHosts().includes(parsed.hostname.toLowerCase())) {
+          return stored;
+        }
+        sessionStorage.removeItem('yatra_runtime_api_url');
+      }
+    } catch {
+      // ignore
+    }
   }
 
   // 3. Fall back to Vite build-time environment variable
-  return typeof import.meta !== 'undefined' && import.meta.env ? import.meta.env.VITE_API_URL : '';
+  return buildEnvUrl;
 };
 
 export const setRuntimeApiUrl = (url) => {
   if (typeof window !== 'undefined') {
+    if (isProduction) {
+      console.warn('[Security] Runtime API backend override is disabled in production builds.');
+      return false;
+    }
     // Switching or resetting backends MUST clear any active authentication tokens
     // to strictly prevent cross-origin token leakage across distinct backends
     setAuthToken(null);
 
     if (url) {
-      const config = resolveApiConfig(url, { isDev: isDevelopment, isProd: isProduction });
+      const config = resolveApiConfig(url, {
+        isDev: isDevelopment,
+        isProd: isProduction,
+        allowedHosts: getBuildTimeProdHosts(),
+      });
       if (config.isMisconfigured) {
         console.error(`[Security] Cannot activate invalid or unapproved backend URL: ${config.errorMessage}`);
         return false;
@@ -236,13 +366,21 @@ export const setRuntimeApiUrl = (url) => {
   return false;
 };
 
-const rawApiUrl = getRuntimeApiUrl();
 export const isDevelopment = Boolean(typeof import.meta !== 'undefined' && import.meta.env && (import.meta.env.DEV || import.meta.env.MODE === 'development'));
-export const isProduction = Boolean(typeof import.meta !== 'undefined' && import.meta.env && import.meta.env.PROD);
+export const isStaging = Boolean(
+  typeof import.meta !== 'undefined' &&
+    import.meta.env &&
+    (String(import.meta.env.MODE || '').toLowerCase() === 'staging' ||
+      String(import.meta.env.VITE_APP_ENV || '').toLowerCase() === 'staging')
+);
+export const isProduction = Boolean(typeof import.meta !== 'undefined' && import.meta.env && import.meta.env.PROD && !isStaging);
+const rawApiUrl = getRuntimeApiUrl();
 
 const { baseUrl: resolvedBaseUrl, isMisconfigured: isApiMisconfigured, errorMessage: configErrorMessage } = resolveApiConfig(rawApiUrl, {
   isDev: isDevelopment,
   isProd: isProduction,
+  isStaging,
+  allowedHosts: getBuildTimeProdHosts({ isStaging }),
 });
 
 if (isApiMisconfigured) {
@@ -257,10 +395,142 @@ const client = axios.create({
   baseURL: resolvedBaseUrl || undefined,
   headers: {
     'Content-Type': 'application/json',
+    'X-Requested-With': 'XMLHttpRequest',
   },
   withCredentials: true,
   timeout: 45000, // 45s for LLM / tool chains
 });
+
+// Guest session capability store (tab-scoped sessionStorage; never logged or put in URLs)
+const GUEST_TOKENS_STORAGE_KEY = 'yatra_guest_session_tokens';
+const memoryGuestTokens = new Map();
+
+const readGuestTokenMap = () => {
+  const merged = {};
+  if (typeof window !== 'undefined' && window.sessionStorage) {
+    try {
+      const raw = window.sessionStorage.getItem(GUEST_TOKENS_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          Object.assign(merged, parsed);
+        }
+      }
+    } catch {
+      // ignore sessionStorage parse errors
+    }
+  }
+  for (const [sid, tok] of memoryGuestTokens.entries()) {
+    merged[sid] = tok;
+  }
+  return merged;
+};
+
+const ACTIVE_GUEST_SID_STORAGE_KEY = 'yatra_active_guest_sid_v1';
+let activeGuestSessionId = null;
+
+const getActiveGuestSessionId = () => {
+  if (activeGuestSessionId) return activeGuestSessionId;
+  if (typeof window !== 'undefined' && window.sessionStorage) {
+    try {
+      const s = window.sessionStorage.getItem(ACTIVE_GUEST_SID_STORAGE_KEY);
+      if (s && s.trim()) {
+        activeGuestSessionId = s.trim();
+        return activeGuestSessionId;
+      }
+    } catch {
+      // ignore
+    }
+  }
+  return null;
+};
+
+const setActiveGuestSessionId = (sid) => {
+  activeGuestSessionId = sid ? String(sid).trim() : null;
+  if (typeof window !== 'undefined' && window.sessionStorage) {
+    try {
+      if (activeGuestSessionId) {
+        window.sessionStorage.setItem(ACTIVE_GUEST_SID_STORAGE_KEY, activeGuestSessionId);
+      } else {
+        window.sessionStorage.removeItem(ACTIVE_GUEST_SID_STORAGE_KEY);
+      }
+    } catch {
+      // ignore
+    }
+  }
+};
+
+export const ensureGuestSession = async (preferredSessionId = null) => {
+  const candidate = (preferredSessionId || getActiveGuestSessionId() || '').trim();
+  if (candidate) {
+    const existingTok = getGuestSessionToken(candidate);
+    if (existingTok) {
+      setActiveGuestSessionId(candidate);
+      return { session_id: candidate, guest_session_token: existingTok };
+    }
+  }
+  const response = await client.post(
+    '/api/auth/guest-session',
+    candidate ? { session_id: candidate } : {}
+  );
+  const sid = response.data?.session_id;
+  const tok = response.data?.guest_session_token;
+  if (sid && tok) {
+    setGuestSessionToken(sid, tok);
+    setActiveGuestSessionId(sid);
+  }
+  return { session_id: sid || candidate || null, guest_session_token: tok || null };
+};
+
+export const getGuestSessionToken = (sessionId) => {
+  if (!sessionId) return null;
+  const sid = String(sessionId).trim();
+  if (!sid) return null;
+  const map = readGuestTokenMap();
+  return map[sid] || null;
+};
+
+export const setGuestSessionToken = (sessionId, token) => {
+  if (!sessionId || !token) return;
+  const sid = String(sessionId).trim();
+  const tok = String(token).trim();
+  if (!sid || !tok) return;
+  memoryGuestTokens.set(sid, tok);
+  if (typeof window !== 'undefined' && window.sessionStorage) {
+    try {
+      const map = readGuestTokenMap();
+      map[sid] = tok;
+      window.sessionStorage.setItem(GUEST_TOKENS_STORAGE_KEY, JSON.stringify(map));
+    } catch {
+      // ignore storage limits
+    }
+  }
+};
+
+export const clearGuestSessionToken = (sessionId = null) => {
+  if (!sessionId) {
+    memoryGuestTokens.clear();
+    if (typeof window !== 'undefined' && window.sessionStorage) {
+      try {
+        window.sessionStorage.removeItem(GUEST_TOKENS_STORAGE_KEY);
+      } catch {
+        // ignore
+      }
+    }
+    return;
+  }
+  const sid = String(sessionId).trim();
+  memoryGuestTokens.delete(sid);
+  if (typeof window !== 'undefined' && window.sessionStorage) {
+    try {
+      const map = readGuestTokenMap();
+      delete map[sid];
+      window.sessionStorage.setItem(GUEST_TOKENS_STORAGE_KEY, JSON.stringify(map));
+    } catch {
+      // ignore
+    }
+  }
+};
 
 // Guard against unconfigured production API calls and foreign origin credential dispatch
 client.interceptors.request.use((config) => {
@@ -282,24 +552,79 @@ client.interceptors.request.use((config) => {
     }
   }
 
+  // Attach guest session capability token header for matching session_id when available
+  let resolvedGuestSid = config.data?.session_id || config.params?.session_id || config.headers?.['X-Guest-Session-Id'] || null;
+  if (config.headers && !config.headers['X-Guest-Session-Token']) {
+    if (!resolvedGuestSid && typeof config.url === 'string') {
+      const histMatch = config.url.match(/\/api\/chat\/history\/([^/?#]+)/);
+      if (histMatch && histMatch[1]) {
+        try {
+          resolvedGuestSid = decodeURIComponent(histMatch[1]);
+        } catch {
+          resolvedGuestSid = histMatch[1];
+        }
+      } else if (config.url.includes('/api/itineraries/guest/')) {
+        resolvedGuestSid = getActiveGuestSessionId();
+      } else {
+        const qIdx = config.url.indexOf('?');
+        if (qIdx !== -1) {
+          try {
+            resolvedGuestSid = new URLSearchParams(config.url.slice(qIdx + 1)).get('session_id');
+          } catch {
+            // ignore
+          }
+        }
+      }
+    }
+    const guestTok = resolvedGuestSid ? getGuestSessionToken(resolvedGuestSid) : null;
+    if (guestTok) {
+      config.headers['X-Guest-Session-Token'] = guestTok;
+      if (!config.headers['X-Guest-Session-Id']) {
+        config.headers['X-Guest-Session-Id'] = resolvedGuestSid;
+      }
+    }
+  }
+
+  if (config.headers && !config.headers['X-AI-Consent-Token']) {
+    const scopeKey = currentToken ? 'auth' : (resolvedGuestSid ? `guest:${resolvedGuestSid}` : null);
+    const aiTok = getLocalAiConsentToken(scopeKey);
+    if (aiTok) {
+      config.headers['X-AI-Consent-Token'] = aiTok;
+    }
+  }
+
   return config;
 });
 
-// Manage session token for cross-origin and cookie-partitioned requests
-const TOKEN_KEY = 'yatra_auth_token';
-let currentToken = typeof window !== 'undefined' ? localStorage.getItem(TOKEN_KEY) : null;
-if (currentToken) {
-  client.defaults.headers.common['Authorization'] = `Bearer ${currentToken}`;
+// Manage session token strictly in memory (+ HttpOnly cookie on backend); NEVER store in localStorage (AUD-016)
+const LEGACY_TOKEN_KEY = 'yatra_auth_token';
+let currentToken = null;
+if (typeof window !== 'undefined' && window.localStorage) {
+  try {
+    // Actively purge any legacy localStorage auth token left by earlier builds
+    window.localStorage.removeItem(LEGACY_TOKEN_KEY);
+  } catch {
+    // ignore storage errors
+  }
 }
 
 export const setAuthToken = (token) => {
-  currentToken = token;
-  if (token) {
-    if (typeof window !== 'undefined') localStorage.setItem(TOKEN_KEY, token);
-    client.defaults.headers.common['Authorization'] = `Bearer ${token}`;
+  currentToken = token || null;
+  clearGuestAiConsentRecord();
+  if (typeof window !== 'undefined' && window.localStorage) {
+    try {
+      window.localStorage.removeItem(LEGACY_TOKEN_KEY);
+    } catch {
+      // ignore
+    }
+  }
+  if (currentToken) {
+    client.defaults.headers.common['Authorization'] = `Bearer ${currentToken}`;
   } else {
-    if (typeof window !== 'undefined') localStorage.removeItem(TOKEN_KEY);
     delete client.defaults.headers.common['Authorization'];
+    clearWebBookingDraft(null, { clearAllScopes: true });
+    clearGuestSessionToken();
+    setActiveGuestSessionId(null);
   }
 };
 
@@ -332,15 +657,27 @@ export const streamChat = async (messageData, { onStart, onToken, onDone, onErro
   const headers = {
     'Content-Type': 'application/json',
     'Accept': 'text/event-stream',
+    'X-Requested-With': 'XMLHttpRequest',
   };
   if (token) {
     headers['Authorization'] = `Bearer ${token}`;
+  }
+  const guestTok = payload.session_id ? getGuestSessionToken(payload.session_id) : null;
+  if (guestTok) {
+    headers['X-Guest-Session-Token'] = guestTok;
+    headers['X-Guest-Session-Id'] = payload.session_id;
+  }
+  const consentScope = token ? 'auth' : (payload.session_id ? `guest:${payload.session_id}` : null);
+  const aiTok = getLocalAiConsentToken(consentScope);
+  if (aiTok) {
+    headers['X-AI-Consent-Token'] = aiTok;
   }
 
   try {
     const response = await fetch(`${baseUrl}/api/chat/stream`, {
       method: 'POST',
       headers,
+      credentials: 'include',
       body: JSON.stringify(payload),
       signal,
     });
@@ -373,6 +710,9 @@ export const streamChat = async (messageData, { onStart, onToken, onDone, onErro
             if (onToken) onToken(event.content);
           } else if (event.type === 'done') {
             finalResponse = event.response;
+            if (finalResponse?.session_id && finalResponse?.guest_session_token) {
+              setGuestSessionToken(finalResponse.session_id, finalResponse.guest_session_token);
+            }
             if (onDone) onDone(event.response);
           }
         } catch {
@@ -403,12 +743,17 @@ export const sendChat = async (messageData) => {
       };
 
   const response = await client.post('/api/chat', payload);
+  if (response.data?.session_id && response.data?.guest_session_token) {
+    setGuestSessionToken(response.data.session_id, response.data.guest_session_token);
+  }
   return response.data;
 };
 
 export const getChatHistory = async (sessionId) => {
   if (!sessionId) return { session_id: null, messages: [] };
-  const response = await client.get(`/api/chat/history/${encodeURIComponent(sessionId)}`);
+  const guestTok = getGuestSessionToken(sessionId);
+  const headers = guestTok ? { 'X-Guest-Session-Token': guestTok } : undefined;
+  const response = await client.get(`/api/chat/history/${encodeURIComponent(sessionId)}`, { headers });
   return response.data;
 };
 
@@ -563,7 +908,12 @@ export const startRPAWorkflow = async (workflowData) => {
 };
 
 export const getRPAWorkflowStatus = async (workflowId, sessionId) => {
-  const response = await client.get(`/api/yatra/rpa/workflow/${encodeURIComponent(workflowId)}?session_id=${encodeURIComponent(sessionId)}`);
+  const guestTok = sessionId ? getGuestSessionToken(sessionId) : null;
+  const headers = guestTok ? { 'X-Guest-Session-Token': guestTok } : undefined;
+  const response = await client.get(
+    `/api/yatra/rpa/workflow/${encodeURIComponent(workflowId)}?session_id=${encodeURIComponent(sessionId)}`,
+    { headers }
+  );
   return response.data;
 };
 
@@ -599,11 +949,89 @@ export const requestOtp = async (email) => {
   return response.data;
 };
 
-export const verifyOtp = async (email, otpCode) => {
-  const response = await client.post('/api/auth/verify-otp', { email, otp_code: otpCode });
+export const verifyOtp = async (email, otpCode, consentMeta = {}) => {
+  const payload = { email, otp_code: otpCode };
+  if (consentMeta.declaredAge !== undefined && consentMeta.declaredAge !== null) {
+    payload.declared_age = consentMeta.declaredAge;
+  }
+  if (consentMeta.isAdultConfirmed !== undefined) {
+    payload.is_adult_confirmed = consentMeta.isAdultConfirmed;
+  }
+  if (consentMeta.policyAccepted !== undefined) {
+    payload.policy_accepted = consentMeta.policyAccepted;
+  }
+  if (consentMeta.policyVersion) {
+    payload.policy_version = consentMeta.policyVersion;
+  }
+  if (consentMeta.termsVersion) {
+    payload.terms_version = consentMeta.termsVersion;
+  }
+  const response = await client.post('/api/auth/verify-otp', payload);
   if (response.data && response.data.session_token) {
     setAuthToken(response.data.session_token);
   }
+  return response.data;
+};
+
+export const fetchPrivacyPolicy = async () => {
+  const headers = {};
+  if (!currentToken) {
+    const guestSid = getActiveGuestSessionId();
+    const guestTok = guestSid ? getGuestSessionToken(guestSid) : null;
+    if (guestSid && guestTok) {
+      headers['X-Guest-Session-Id'] = guestSid;
+      headers['X-Guest-Session-Token'] = guestTok;
+    }
+  }
+  const response = await client.get('/api/auth/privacy-policy', { headers });
+  return response.data;
+};
+
+export const recordPolicyConsent = async (consentPayload = {}) => {
+  const payload = { ...consentPayload };
+  const reqHeaders = {};
+  if (!currentToken && payload.ai_disclosure_accepted) {
+    try {
+      const preferredSid =
+        payload.session_id ||
+        (payload.subject_key && payload.subject_key !== 'guest' ? payload.subject_key : null);
+      const guestSess = await ensureGuestSession(preferredSid);
+      if (guestSess?.session_id) {
+        payload.session_id = guestSess.session_id;
+        reqHeaders['X-Guest-Session-Id'] = guestSess.session_id;
+      }
+      if (guestSess?.guest_session_token) {
+        reqHeaders['X-Guest-Session-Token'] = guestSess.guest_session_token;
+      }
+    } catch {
+      // ignore if offline; server enforces session-bound consent when reachable
+    }
+  }
+  const response = await client.post('/api/auth/consent', payload, { headers: reqHeaders });
+  const saved = response.data?.consent;
+  if (saved?.ai_consent_token) {
+    const resolvedSid = saved.session_id || payload.session_id || null;
+    const scopeKey = currentToken ? 'auth' : (resolvedSid ? `guest:${resolvedSid}` : null);
+    setLocalAiDisclosureAck(
+      saved.ai_disclosure_version || AI_DISCLOSURE_VERSION,
+      saved.ai_consent_token,
+      { scopeKey }
+    );
+  }
+  return response.data;
+};
+
+export const deleteUserAccount = async ({
+  confirmDeletion = true,
+  confirmationPhrase = 'DELETE MY ACCOUNT',
+} = {}) => {
+  const response = await client.delete('/api/auth/account', {
+    data: {
+      confirm_deletion: confirmDeletion,
+      confirmation_phrase: confirmationPhrase,
+    },
+  });
+  setAuthToken(null);
   return response.data;
 };
 
@@ -681,10 +1109,36 @@ export const undoItineraryEdit = async (itineraryId, expectedRevision = null) =>
   return response.data;
 };
 
-export const createItineraryInvite = async (itineraryId, { role = 'VIEWER', expiresInHours = 72 } = {}) => {
+export const createItineraryInvite = async (
+  itineraryId,
+  { role = 'VIEWER', expiresInHours = 72, accessMode = 'COLLAB_INVITE' } = {}
+) => {
   const response = await client.post(`/api/itineraries/${encodeURIComponent(itineraryId)}/shares`, {
     role,
     expires_in_hours: expiresInHours,
+    access_mode: accessMode,
+  });
+  return response.data;
+};
+
+export const fetchPublicSharedItinerary = async (token) => {
+  if (isApiMisconfigured) {
+    throw new Error(configErrorMessage || 'Backend API is misconfigured.');
+  }
+  const cleanToken = String(token || '').trim();
+  if (!cleanToken) {
+    const err = new Error('Share token is required.');
+    err.status = 400;
+    throw err;
+  }
+  const baseUrl = resolvedBaseUrl ? resolvedBaseUrl.replace(/\/+$/, '') : '';
+  const response = await axios.get(`${baseUrl}/api/itineraries/shared/${encodeURIComponent(cleanToken)}`, {
+    headers: {
+      'Accept': 'application/json',
+      'X-Requested-With': 'XMLHttpRequest',
+    },
+    withCredentials: false,
+    timeout: 25000,
   });
   return response.data;
 };
@@ -726,6 +1180,11 @@ export const generateGuestItinerary = async (params) => {
   return response.data;
 };
 
+export const generateAuthenticatedItinerary = async (params) => {
+  const response = await client.post('/api/itineraries/generate', params);
+  return response.data;
+};
+
 export const previewGuestItineraryEdit = async (itineraryData, editPayload) => {
   const response = await client.post('/api/itineraries/guest/edit/preview', {
     itinerary: itineraryData,
@@ -734,10 +1193,29 @@ export const previewGuestItineraryEdit = async (itineraryData, editPayload) => {
   return response.data;
 };
 
+const CONVERSATION_SENSITIVE_KEY_PATTERN =
+  /(token|guest_session_token|session_token|password|passwd|otp|secret|authorization|cookie|session_key|email|phone|mobile|aadhaar|pan)/i;
+
+const sanitizeGuestConversationData = (value) => {
+  if (Array.isArray(value)) {
+    return value.map((item) => sanitizeGuestConversationData(item));
+  }
+  if (!value || typeof value !== 'object') {
+    return value;
+  }
+  const clean = {};
+  for (const [k, v] of Object.entries(value)) {
+    if (CONVERSATION_SENSITIVE_KEY_PATTERN.test(String(k))) continue;
+    clean[k] = sanitizeGuestConversationData(v);
+  }
+  return clean;
+};
+
 export const getLocalGuestConversations = () => {
   try {
     const raw = localStorage.getItem('yatra_guest_conversations');
-    return raw ? JSON.parse(raw) : [];
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed.map((c) => sanitizeGuestConversationData(c)) : [];
   } catch {
     return [];
   }
@@ -748,17 +1226,18 @@ export const saveLocalGuestConversation = (conv) => {
     if (!conv || !conv.conversation_id) return null;
     const list = getLocalGuestConversations();
     const idx = list.findIndex((c) => c.conversation_id === conv.conversation_id);
+    const cleaned = sanitizeGuestConversationData(conv);
     const updated = {
-      ...conv,
+      ...cleaned,
       updated_at: new Date().toISOString(),
-      created_at: conv.created_at || (idx >= 0 ? list[idx].created_at : new Date().toISOString()),
+      created_at: cleaned.created_at || (idx >= 0 ? list[idx].created_at : new Date().toISOString()),
     };
     if (idx >= 0) {
       list[idx] = updated;
     } else {
       list.unshift(updated);
     }
-    localStorage.setItem('yatra_guest_conversations', JSON.stringify(list));
+    localStorage.setItem('yatra_guest_conversations', JSON.stringify(list.slice(0, 20)));
     return updated;
   } catch {
     return null;
@@ -851,6 +1330,9 @@ export const fetchBookingPdf = async (bookingId) => {
   }
   const cleanId = encodeURIComponent(String(bookingId).trim());
   const response = await client.get(`/api/yatra/booking/${cleanId}/pdf`, {
+    headers: {
+      'X-Requested-With': 'XMLHttpRequest',
+    },
     responseType: 'blob',
     timeout: 15000,
   });
@@ -877,6 +1359,9 @@ export default {
   checkHealth,
   requestOtp,
   verifyOtp,
+  fetchPrivacyPolicy,
+  recordPolicyConsent,
+  deleteUserAccount,
   getAuthMe,
   logout,
   saveItinerary,
@@ -896,6 +1381,7 @@ export default {
   revokeItineraryInvite,
   acceptItineraryInvite,
   generateGuestItinerary,
+  generateAuthenticatedItinerary,
   previewGuestItineraryEdit,
   saveConversation,
   getSavedConversations,

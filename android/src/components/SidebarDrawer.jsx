@@ -31,6 +31,7 @@ import {
   MountainIcon,
   CloudSunIcon,
   SettingsIcon,
+  ShieldIcon,
   SlidersIcon,
   UserIcon,
   LogOutIcon,
@@ -732,6 +733,26 @@ export default function SidebarDrawer({
                 )}
               </TouchableOpacity>
 
+              {/* 10c. Privacy Policy, Terms & Grievance Desk */}
+              <TouchableOpacity
+                style={[
+                  styles.navItem,
+                  { flexDirection: rowDirection },
+                  activeRoute === 'PrivacyPolicy' && styles.navItemActive,
+                ]}
+                onPress={() => {
+                  onClose();
+                  if (onNavigate) onNavigate('PrivacyPolicy');
+                }}
+                activeOpacity={0.7}
+                accessibilityLabel="Privacy Policy and Terms"
+              >
+                <View style={styles.navIconWrapper}>
+                  <ShieldIcon size={18} color={colors.royalPlum} strokeWidth={2} />
+                </View>
+                <Text style={styles.navItemLabel}>Privacy &amp; Terms</Text>
+              </TouchableOpacity>
+
               {/* 11. Devotee Profile / Sign In */}
               <TouchableOpacity
                 style={[
@@ -752,13 +773,19 @@ export default function SidebarDrawer({
                 </View>
                 <View style={styles.labelCol}>
                   {shortLang === 'en' ? (
-                    <Text style={styles.navItemLabel}>Devotee Profile / Sign In</Text>
+                    <Text style={styles.navItemLabel}>
+                      {user ? 'Devotee Profile' : 'Devotee Profile / Sign In'}
+                    </Text>
                   ) : (
-                    <Text style={styles.navItemLabel}>{t('nav.guestProfile', 'Devotee Profile / Sign In')}</Text>
+                    <Text style={styles.navItemLabel}>
+                      {user
+                        ? t('nav.devoteeProfile', 'Devotee Profile')
+                        : t('nav.guestProfile', 'Devotee Profile / Sign In')}
+                    </Text>
                   )}
                   {user ? (
                     <Text style={styles.userSubtitle} numberOfLines={1}>
-                      {user.name || user.email || user.phone || 'Devotee Account'}
+                      {user.name && user.email ? `${user.name} (${user.email})` : (user.name || user.email || user.phone || 'Devotee Account')}
                     </Text>
                   ) : null}
                 </View>

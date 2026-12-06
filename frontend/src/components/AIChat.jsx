@@ -1,6 +1,22 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { MessageSquare, AlertTriangle, Sparkles } from 'lucide-react';
-import { sendChat, streamChat, getChatHistory, saveConversation, saveLocalGuestConversation } from '../services/api';
+import {
+  sendChat,
+  streamChat,
+  getChatHistory,
+  ensureGuestSession,
+  getGuestSessionToken,
+  clearGuestSessionToken,
+  saveConversation,
+  saveLocalGuestConversation,
+  recordPolicyConsent,
+} from '../services/api';
+import {
+  AI_DISCLOSURE_VERSION,
+  DEFAULT_PRIVACY_BUNDLE,
+  hasAcceptedCurrentAiDisclosure,
+  setLocalAiDisclosureAck,
+} from '../utils/privacyConfig';
 import { useLanguage } from '../i18n/LanguageContext';
 import { stopWebSpeech } from '../utils/tts';
 import WelcomeScreen from './chat/WelcomeScreen';
@@ -32,6 +48,9 @@ export default function AIChat({
   onRequestSaveAuth = null,
 }) {
   const { chatLanguagePref, t } = useLanguage();
+  const [showAiDisclosureModal, setShowAiDisclosureModal] = useState(false);
+  const [pendingAiPrompt, setPendingAiPrompt] = useState(null);
+  const [aiDisclosureChecked, setAiDisclosureChecked] = useState(false);
   const [messages, setMessages] = useState(() => {
     try {
       const targetSessionId = sharedSessionId || sessionStorage.getItem('yatra_session_id');
@@ -147,6 +166,9 @@ export default function AIChat({
   useEffect(() => {
     const targetSessionId = sharedSessionId || chatState.session_id;
     if (!targetSessionId) return;
+    if (!user && !getGuestSessionToken(targetSessionId)) {
+      return;
+    }
     if (historyLoadedSessionRef.current === targetSessionId) return;
     if (isFetchingHistoryRef.current) return;
 
@@ -243,6 +265,12 @@ export default function AIChat({
         isFetchingHistoryRef.current = false;
         if (activeFetchRequestIdRef.current !== fetchId) return;
         if (currentSessionIdRef.current !== targetSessionId) return;
+        const status = err?.response?.status;
+        if (status === 401 || status === 403) {
+          clearGuestSessionToken(targetSessionId);
+          setHistoryError(false);
+          return;
+        }
         console.warn('Failed to fetch chat history:', err);
         setHistoryError(true);
       });
@@ -391,10 +419,22 @@ export default function AIChat({
     }
   }, [messages, loading]);
 
-  const handleSend = async (textToSend) => {
+  const handleSend = async (textToSend, { bypassAiAck = false, overrideSessionId = null } = {}) => {
     if (isSubmittingRef.current) return;
     const text = (textToSend || '').trim();
     if (!text || loading) return;
+
+    const effectiveSid = overrideSessionId || chatState.session_id;
+    const expectedScope = user?.user_id
+      ? 'auth'
+      : effectiveSid
+      ? `guest:${effectiveSid}`
+      : 'guest:__uninitialized__';
+    if (!bypassAiAck && !hasAcceptedCurrentAiDisclosure(expectedScope)) {
+      setPendingAiPrompt(text);
+      setShowAiDisclosureModal(true);
+      return;
+    }
 
     stopWebSpeech();
     isSubmittingRef.current = true;
@@ -422,13 +462,13 @@ export default function AIChat({
         data = await streamChat(
           {
             message: text,
-            session_id: chatState.session_id,
+            session_id: effectiveSid,
             current_request: chatState.current_request,
             current_itinerary: chatState.current_itinerary,
             last_tourism_place: chatState.last_tourism_place,
             last_itinerary_context: chatState.last_itinerary_context,
             pending_options: chatState.pending_options,
-            conversation_language: chatLanguagePref && chatLanguagePref !== 'auto' ? chatLanguagePref : null,
+            conversation_language: chatLanguagePref || 'auto',
           },
           {
             onToken: (chunk) => {
@@ -885,6 +925,155 @@ export default function AIChat({
       <div style={{ flexShrink: 0, background: 'linear-gradient(to top, var(--bg-main) 70%, transparent 100%)' }}>
         <MessageComposer onSend={handleSend} loading={loading || isSubmitting} />
       </div>
+
+      {/* AUD-015: External AI (Groq) Transparency & Consent Disclosure Modal */}
+      {showAiDisclosureModal && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          data-testid="ai-disclosure-modal"
+          style={{
+            position: 'fixed',
+            inset: 0,
+            zIndex: 1050,
+            background: 'rgba(30, 8, 12, 0.6)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: '1rem',
+          }}
+        >
+          <div
+            style={{
+              background: '#FFFFFF',
+              borderRadius: '16px',
+              border: '1.5px solid var(--gold-border, #E5D2AD)',
+              maxWidth: '500px',
+              width: '100%',
+              padding: '1.25rem 1.4rem',
+              color: '#2A2020',
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '0.6rem' }}>
+              <AlertTriangle size={20} color="#B45309" />
+              <h3 style={{ margin: 0, fontSize: '1.05rem', fontWeight: 800, color: '#58111A' }}>
+                {DEFAULT_PRIVACY_BUNDLE.ai_disclosure.title}
+              </h3>
+            </div>
+            <p style={{ fontSize: '0.84rem', lineHeight: 1.5, marginTop: 0 }}>
+              {DEFAULT_PRIVACY_BUNDLE.ai_disclosure.summary}
+            </p>
+            <ul style={{ fontSize: '0.8rem', paddingLeft: '1.15rem', marginBottom: '0.85rem' }}>
+              {DEFAULT_PRIVACY_BUNDLE.ai_disclosure.what_is_sent.map((item, idx) => (
+                <li key={idx} style={{ marginBottom: '4px' }}>{item}</li>
+              ))}
+              {DEFAULT_PRIVACY_BUNDLE.ai_disclosure.user_guidance.map((item, idx) => (
+                <li key={`g-${idx}`} style={{ marginBottom: '4px' }}>{item}</li>
+              ))}
+            </ul>
+            <label
+              htmlFor="aiDisclosureCheck"
+              style={{
+                display: 'flex',
+                alignItems: 'flex-start',
+                gap: '8px',
+                background: '#F8F4EC',
+                border: '1px solid #E5D2AD',
+                borderRadius: '10px',
+                padding: '0.65rem',
+                fontSize: '0.79rem',
+                marginBottom: '1rem',
+                cursor: 'pointer',
+              }}
+            >
+              <input
+                id="aiDisclosureCheck"
+                data-testid="ai-disclosure-checkbox"
+                type="checkbox"
+                checked={aiDisclosureChecked}
+                onChange={(e) => setAiDisclosureChecked(e.target.checked)}
+                style={{ marginTop: '2px', width: '16px', height: '16px', flexShrink: 0 }}
+              />
+              <span>{DEFAULT_PRIVACY_BUNDLE.ai_disclosure.acknowledgment_label}</span>
+            </label>
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px' }}>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowAiDisclosureModal(false);
+                  setPendingAiPrompt(null);
+                  setAiDisclosureChecked(false);
+                }}
+                style={{
+                  background: '#FFFFFF',
+                  border: '1px solid #D1D5DB',
+                  borderRadius: '8px',
+                  padding: '6px 14px',
+                  fontWeight: 700,
+                  cursor: 'pointer',
+                }}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                data-testid="ai-disclosure-accept-btn"
+                disabled={!aiDisclosureChecked}
+                onClick={async () => {
+                  let consentToken = null;
+                  let boundSid = chatState?.session_id || null;
+                  if (!user) {
+                    try {
+                      const gs = await ensureGuestSession(boundSid);
+                      if (gs?.session_id) {
+                        boundSid = gs.session_id;
+                        setChatState((prev) => ({ ...prev, session_id: gs.session_id }));
+                      }
+                    } catch {
+                      // ignore offline session init failures
+                    }
+                  }
+                  try {
+                    const consentRes = await recordPolicyConsent({
+                      ai_disclosure_accepted: true,
+                      ai_disclosure_version: AI_DISCLOSURE_VERSION,
+                      session_id: !user ? boundSid : undefined,
+                      scope: 'external_ai_groq',
+                    });
+                    consentToken = consentRes?.consent?.ai_consent_token || null;
+                    if (!user && consentRes?.consent?.session_id) {
+                      boundSid = consentRes.consent.session_id;
+                    }
+                  } catch {
+                    // local ack still stored cleanly if backend offline; server enforces when live
+                  }
+                  setLocalAiDisclosureAck(AI_DISCLOSURE_VERSION, consentToken, {
+                    scopeKey: user ? 'auth' : (boundSid ? `guest:${boundSid}` : null),
+                  });
+                  const promptToDispatch = pendingAiPrompt;
+                  setShowAiDisclosureModal(false);
+                  setPendingAiPrompt(null);
+                  setAiDisclosureChecked(false);
+                  if (promptToDispatch) {
+                    handleSend(promptToDispatch, { bypassAiAck: true, overrideSessionId: boundSid });
+                  }
+                }}
+                style={{
+                  background: aiDisclosureChecked ? '#58111A' : '#D1D5DB',
+                  color: '#FFFFFF',
+                  border: 'none',
+                  borderRadius: '8px',
+                  padding: '6px 16px',
+                  fontWeight: 800,
+                  cursor: aiDisclosureChecked ? 'pointer' : 'not-allowed',
+                }}
+              >
+                Accept &amp; Send Prompt
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

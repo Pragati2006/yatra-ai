@@ -2,12 +2,13 @@ import logging
 from datetime import datetime, timezone
 from typing import Any
 from fastapi import APIRouter, Request, HTTPException, Response
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 import agents.coordinator as coordinator
+import agents.session_store as session_store
 from agents.auth_service import auth_service
 from agents.itinerary_agent import validate_duration, validate_pax
-from backend.routes.auth import extract_session_token, is_dev_test_mode_enabled
+from backend.routes.auth import extract_session_token, is_dev_test_mode_enabled, verify_csrf_protection
 
 
 def _is_test_harness_bypass_allowed(
@@ -43,6 +44,86 @@ from utils.logger import log_event
 from utils.masking import mask_name, mask_otp, mask_sensitive_data
 from utils.pdf_generator import generate_pdf_pass_bytes
 
+
+def _authorize_workflow_caller(
+    session_id: str,
+    http_request: Request = None,
+    *,
+    session_rec: dict | None = None,
+    user_name: str = "",
+    allow_guest_capability: bool = True,
+    require_auth_when_prod_unowned: bool = False,
+) -> tuple[dict | None, bool, bool]:
+    """
+    Centralizes authentication, CSRF, ownership, and guest-capability checks
+    across booking authorization and RPA workflow routes.
+    Returns (authenticated_user, guest_capability_valid, is_test_session).
+    Raises HTTPException(401/403) when unauthorized.
+    """
+    if http_request is not None and http_request.method in ("POST", "PUT", "PATCH", "DELETE"):
+        verify_csrf_protection(http_request)
+
+    user = None
+    if http_request is not None:
+        token = extract_session_token(http_request)
+        if token:
+            user = auth_service.get_user_by_session_token(token)
+
+    rec = session_rec if session_rec is not None else (session_store.get_session(session_id) if session_id else None)
+    session_user_id = rec.get("user_id") if rec else None
+
+    if session_user_id:
+        if not user:
+            raise HTTPException(
+                status_code=401,
+                detail="Authentication required to access this session workflow. Please sign in.",
+            )
+        if user.get("user_id") != session_user_id:
+            log_event(
+                logger,
+                logging.WARNING,
+                "API_WORKFLOW_CROSS_USER_BLOCK",
+                f"User {user.get('user_id')} attempted to access workflow/session owned by {session_user_id}",
+                error_category="SECURITY_VIOLATION",
+                details={"session_id": session_id, "caller_user_id": user.get("user_id")},
+            )
+            raise HTTPException(
+                status_code=403,
+                detail="Access denied: workflow belongs to another user.",
+            )
+        return user, False, False
+
+    guest_header = (
+        http_request.headers.get("X-Guest-Session-Token")
+        if http_request is not None
+        else None
+    )
+    guest_ok = bool(
+        allow_guest_capability
+        and session_id
+        and guest_header
+        and session_store.verify_guest_session_token(session_id, guest_header)
+    )
+    is_test_session = _is_test_harness_bypass_allowed(
+        http_request,
+        session_id=session_id,
+        user_name=user_name,
+    )
+
+    if user:
+        return user, guest_ok, is_test_session
+
+    if guest_ok:
+        return None, True, is_test_session
+
+    if is_test_session and not require_auth_when_prod_unowned:
+        return None, False, True
+
+    raise HTTPException(
+        status_code=401,
+        detail="Authentication or valid guest session authorization required.",
+    )
+
 logger = logging.getLogger(__name__)
 
 router = APIRouter(
@@ -52,22 +133,34 @@ router = APIRouter(
 
 
 class YatraRequest(BaseModel):
-    message: str
-    session_id: str | None = None
+    message: str = Field(..., min_length=1, max_length=16000)
+    session_id: str | None = Field(default=None, max_length=256)
     current_request: dict | None = None
-    current_itinerary: list | None = None
+    current_itinerary: list | None = Field(default=None, max_length=60)
     last_itinerary_context: dict | None = None
-    pending_options: list | None = None
+    pending_options: list | None = Field(default=None, max_length=100)
 
 
 class HotelRequest(BaseModel):
-    check_in_date: str
-    category: str | None = None
-    min_rooms: int = 1
+    check_in_date: str = Field(..., min_length=1, max_length=64)
+    category: str | None = Field(default=None, max_length=64)
+    min_rooms: int = Field(default=1, ge=1, le=50)
 
 
 @router.post("/")
-def yatra(request: YatraRequest):
+def yatra(request: YatraRequest, http_request: Request = None):
+    if http_request is not None:
+        verify_csrf_protection(http_request)
+    from backend.main import finalize_chat_session_access, verify_chat_session_access
+
+    current_user = verify_chat_session_access(request.session_id, http_request)
+    auth_service.verify_http_ai_disclosure_consent(
+        http_request,
+        user=current_user,
+        session_id=request.session_id,
+    )
+    calling_user_id = current_user.get("user_id") if current_user else None
+
     result = coordinator.route_message(
         user_text=request.message,
         session_id=request.session_id,
@@ -75,12 +168,20 @@ def yatra(request: YatraRequest):
         current_itinerary=request.current_itinerary,
         last_itinerary_context=request.last_itinerary_context,
         pending_options=request.pending_options,
+        user_id=calling_user_id,
+    )
+    finalize_chat_session_access(
+        result,
+        requested_session_id=request.session_id,
+        current_user=current_user,
     )
     return result
 
 
 @router.post("/accommodation")
-def accommodation(request: HotelRequest):
+def accommodation(request: HotelRequest, http_request: Request = None):
+    if http_request is not None:
+        verify_csrf_protection(http_request)
     try:
         from services.accommodation_catalog import get_catalog_load_error
         load_err = get_catalog_load_error()
@@ -125,11 +226,13 @@ def accommodation(request: HotelRequest):
         "count": len(hotels),
     }
 class SightseeingRequest(BaseModel):
-    category: str | None = None
+    category: str | None = Field(default=None, max_length=64)
 
 
 @router.post("/sightseeing")
-def sightseeing(request: SightseeingRequest):
+def sightseeing(request: SightseeingRequest, http_request: Request = None):
+    if http_request is not None:
+        verify_csrf_protection(http_request)
     places = coordinator.get_sightseeing_places(
         category=request.category
     )
@@ -143,15 +246,17 @@ def sightseeing(request: SightseeingRequest):
 class ItineraryRequest(BaseModel):
     option: dict | None = None
     hotel: dict | None = None
-    hotel_nights: int = 0
-    sightseeing_places: list[str] = []
+    hotel_nights: int = Field(default=0, ge=0, le=60)
+    sightseeing_places: list[str] = Field(default=[], max_length=100)
     request: dict | None = None
     duration_days: Any = None
     pax: Any = None
 
 
 @router.post("/itinerary")
-def itinerary(request: ItineraryRequest):
+def itinerary(request: ItineraryRequest, http_request: Request = None):
+    if http_request is not None:
+        verify_csrf_protection(http_request)
     opt = request.option or {}
     req = dict(request.request or {})
     if request.duration_days is not None and "duration_days" not in req:
@@ -185,33 +290,38 @@ import agents.session_store as session_store
 class ConfirmBookingRequest(BaseModel):
     option: dict
     pax: Any = None
-    user_name: str
+    user_name: str = Field(..., min_length=1, max_length=200)
     hotel: dict | None = None
-    hotel_nights: int = 0
-    sightseeing_places: list[str] = []
+    hotel_nights: int = Field(default=0, ge=0, le=60)
+    sightseeing_places: list[str] = Field(default=[], max_length=100)
     human_authorized: bool = False
-    session_id: str | None = None
-    plan_version: int | None = None
-    pilgrims: list[dict] | None = None
+    session_id: str | None = Field(default=None, max_length=256)
+    plan_version: int | None = Field(default=None, ge=1, le=1_000_000)
+    pilgrims: list[dict] | None = Field(default=None, max_length=50)
     primary_contact: dict | None = None
     hotel_selected: bool | None = None
     transport_selected: bool | None = None
     own_vehicle: bool | None = None
-    start_date: str | None = None
-    return_date: str | None = None
-    duration: int | None = None
-    budget: float | None = None
-    accessibility_needs: list[str] | None = None
+    start_date: str | None = Field(default=None, max_length=32)
+    return_date: str | None = Field(default=None, max_length=32)
+    duration: int | None = Field(default=None, ge=1, le=60)
+    budget: float | None = Field(default=None, ge=0.0, le=100_000_000.0)
+    origin: str | None = Field(default=None, max_length=200)
+    destination: str | None = Field(default=None, max_length=200)
+    ascent_mode: str | None = Field(default=None, max_length=64)
+    itemized: dict | None = None
+    accessibility_needs: list[str] | None = Field(default=None, max_length=30)
+    minor_guardian_acknowledged: bool | None = None
 
 
 class AuthorizePlanRequest(BaseModel):
-    session_id: str
-    plan_version: int
-    user_confirmation: str = "Confirm booking"
+    session_id: str = Field(..., min_length=1, max_length=128)
+    plan_version: int = Field(..., ge=1, le=1_000_000)
+    user_confirmation: str = Field(default="Confirm booking", min_length=1, max_length=200)
 
 
 @router.post("/authorize")
-def authorize_plan(request: AuthorizePlanRequest):
+def authorize_plan(request: AuthorizePlanRequest, http_request: Request = None):
     """Explicitly records human authorization on the server-side session state for a specific plan revision."""
     if not request.session_id:
         return {
@@ -225,6 +335,13 @@ def authorize_plan(request: AuthorizePlanRequest):
             "status": "authorization_required",
             "message": "Session not found or expired. Authorization failed closed."
         }
+
+    caller_user, _, _ = _authorize_workflow_caller(
+        request.session_id,
+        http_request,
+        session_rec=session,
+        allow_guest_capability=True,
+    )
 
     lock = session_store.get_session_lock(request.session_id)
     with lock:
@@ -267,6 +384,7 @@ def authorize_plan(request: AuthorizePlanRequest):
                     "plan_version": curr_version,
                     "authorized_for_version": curr_version,
                     "authorized_at": now_iso,
+                    "authorized_by_user_id": caller_user.get("user_id") if caller_user else None,
                     "revoked_reason": None,
                     "confirmed_via": "explicit_user_authorization",
                 }
@@ -292,39 +410,20 @@ def confirm_booking(request: ConfirmBookingRequest, http_request: Request = None
     else:
         validated_pax = 1
 
-    # 0b. Strict individual pilgrim details validation
-    if request.pilgrims is not None:
-        if not isinstance(request.pilgrims, list):
-            raise HTTPException(status_code=400, detail="Pilgrims must be a list of individual devotee records.")
-        if len(request.pilgrims) != validated_pax:
-            raise HTTPException(
-                status_code=400,
-                detail=f"Pilgrim records count ({len(request.pilgrims)}) does not match the selected pilgrim count ({validated_pax}). Each pilgrim must have an individual record."
-            )
-        for idx, p in enumerate(request.pilgrims):
-            if not isinstance(p, dict):
-                raise HTTPException(status_code=400, detail=f"Invalid record structure for Pilgrim #{idx+1}.")
-            p_name = str(p.get("full_name") or "").strip()
-            if not p_name:
-                raise HTTPException(
-                    status_code=400,
-                    detail=f"Missing full name for Pilgrim #{idx+1}. A separate full name is required for every pilgrim."
-                )
-            p_age_raw = p.get("age")
-            if p_age_raw is None or str(p_age_raw).strip() == "":
-                raise HTTPException(
-                    status_code=400,
-                    detail=f"Missing age for Pilgrim #{idx+1} ('{p_name}'). Age is required for every pilgrim."
-                )
-            try:
-                p_age = int(str(p_age_raw).strip())
-                if p_age <= 0 or p_age > 125:
-                    raise ValueError
-            except Exception:
-                raise HTTPException(
-                    status_code=400,
-                    detail=f"Invalid age ('{p_age_raw}') for Pilgrim #{idx+1} ('{p_name}'). Age must be a positive whole number between 1 and 125."
-                )
+    # 0b. Strict individual pilgrim details & minor/guardian eligibility validation
+    from agents.privacy_service import validate_booking_pilgrims_eligibility
+    try:
+        age_check = validate_booking_pilgrims_eligibility(
+            request.pilgrims,
+            minor_guardian_acknowledged=request.minor_guardian_acknowledged,
+            require_pilgrims=True,
+            expected_pax_count=validated_pax,
+        )
+        request.pilgrims = age_check["sanitized_pilgrims"]
+    except PermissionError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
 
     # 1. Require session_id - cannot bypass authorization by omitting session_id
     if not request.session_id:
@@ -381,21 +480,15 @@ def confirm_booking(request: ConfirmBookingRequest, http_request: Request = None
                 "message": f"Server-side human authorization has not been granted for Revision #{curr_version}. An API flag cannot authorize a booking."
             }
 
-        # 6b. Compulsory Authentication Check (Part 2 & Part 3)
-        user = None
-        if http_request is not None:
-            token = extract_session_token(http_request)
-            if token:
-                user = auth_service.get_user_by_session_token(token)
-
-        session_user_id = fresh_session.get("user_id") if fresh_session else None
-        effective_user_id = user["user_id"] if user else session_user_id
-
-        is_test_session = _is_test_harness_bypass_allowed(
+        # 6b. Compulsory Authentication & Ownership Check (Part 2 & Part 3)
+        user, guest_ok, is_test_session = _authorize_workflow_caller(
+            request.session_id,
             http_request,
-            session_id=request.session_id,
+            session_rec=fresh_session,
             user_name=request.user_name,
+            allow_guest_capability=False,
         )
+        effective_user_id = user["user_id"] if user else None
 
         if not effective_user_id and not is_test_session:
             raise HTTPException(
@@ -461,10 +554,14 @@ def confirm_booking(request: ConfirmBookingRequest, http_request: Request = None
                         "start_date": request.start_date,
                         "return_date": request.return_date,
                         "duration": request.duration,
+                        "origin": request.origin or fresh_session.get("origin") or "",
+                        "destination": request.destination or fresh_session.get("destination") or "Katra (Shri Mata Vaishno Devi)",
                         "receipt": {
                             "booking_id": booking_id,
                             "user_name": request.user_name,
                             "pax_count": validated_pax,
+                            "origin": request.origin or fresh_session.get("origin") or "",
+                            "destination": request.destination or fresh_session.get("destination") or "Katra (Shri Mata Vaishno Devi)",
                             "pilgrims": request.pilgrims or [],
                             "primary_contact": request.primary_contact or {"name": request.user_name},
                             "hotel_selected": request.hotel_selected,
@@ -472,14 +569,17 @@ def confirm_booking(request: ConfirmBookingRequest, http_request: Request = None
                             "own_vehicle": request.own_vehicle,
                             "start_date": request.start_date,
                             "return_date": request.return_date,
+                            "durationDays": request.duration,
+                            "ascentMode": {"name": request.ascent_mode} if request.ascent_mode else None,
+                            "itemized": request.itemized or {},
                             "slot_date": (request.option.get("slot") or {}).get("slot_date") or request.option.get("slot_date") or request.start_date or "2026-10-20",
                             "category": (request.option.get("slot") or {}).get("category") or request.option.get("category") or "Normal Darshan",
                             "total_price": float(request.option.get("total_price") or 0.0),
                             "confirmed_at": datetime.now(timezone.utc).isoformat(),
-                            "portal_label": "LOCAL MOCK PORTAL / DEMO",
-                            "title": "Simulated Yatra Booking Confirmation",
-                            "pass_type": "Demo Pilgrim Pass (Local Simulation)",
-                            "disclaimer": "NOT AN OFFICIAL SHRINE BOARD BOOKING",
+                            "portal_label": "LOCAL MOCK PORTAL / DEMO SIMULATION",
+                            "title": "Simulated Yatra Itinerary Reference",
+                            "pass_type": "Demo Simulation Reference (Not Valid For Entry)",
+                            "disclaimer": "NOT AN OFFICIAL SHRINE BOARD BOOKING — DOES NOT GUARANTEE SERVICE OR ENTRY",
                         },
                     },
                 )
@@ -519,19 +619,19 @@ def confirm_booking(request: ConfirmBookingRequest, http_request: Request = None
 
 
 class RPARequest(BaseModel):
-    user_name: str
-    pax_count: int
-    transport_text: str
-    slot_text: str
-    total_price: float
+    user_name: str = Field(..., min_length=1, max_length=200)
+    pax_count: int = Field(..., ge=1, le=50)
+    transport_text: str = Field(..., min_length=1, max_length=500)
+    slot_text: str = Field(..., min_length=1, max_length=500)
+    total_price: float = Field(..., ge=0.0, le=10_000_000.0)
     headless: bool = True
-    session_id: str | None = None
-    plan_version: int | None = None
+    session_id: str | None = Field(default=None, max_length=256)
+    plan_version: int | None = Field(default=None, ge=1, le=1_000_000)
     human_authorized: bool = False
 
 
 @router.post("/rpa")
-def run_rpa(request: RPARequest):
+def run_rpa(request: RPARequest, http_request: Request = None):
     # 1. Require session_id - cannot bypass authorization by omitting session_id
     if not request.session_id:
         return {
@@ -546,6 +646,14 @@ def run_rpa(request: RPARequest):
             "status": "authorization_required",
             "message": "Session not found or expired. RPA execution failed closed."
         }
+
+    _authorize_workflow_caller(
+        request.session_id,
+        http_request,
+        session_rec=session,
+        user_name=request.user_name,
+        allow_guest_capability=True,
+    )
 
     # 3. Thread-safe lock per session
     lock = session_store.get_session_lock(request.session_id)
@@ -615,14 +723,16 @@ def run_rpa(request: RPARequest):
 
 
 class RPAAvailabilityRequest(BaseModel):
-    date: str | None = "2026-10-20"
-    category: str | None = None
+    date: str | None = Field(default="2026-10-20", max_length=32)
+    category: str | None = Field(default=None, max_length=64)
     headless: bool = True
-    max_attempts: int = 3
+    max_attempts: int = Field(default=3, ge=1, le=10)
 
 
 @router.post("/rpa/availability")
-def check_rpa_availability(request: RPAAvailabilityRequest):
+def check_rpa_availability(request: RPAAvailabilityRequest, http_request: Request = None):
+    if http_request is not None:
+        verify_csrf_protection(http_request)
     """
     Week 5 & 6 RPA Task: Automated Darshan Slot Availability Checking & Data Extraction with Error Handling.
     Navigates the local mock portal availability calendar using Playwright, validates DOM state,
@@ -651,31 +761,31 @@ def check_rpa_availability(request: RPAAvailabilityRequest):
 # ==============================================================================
 
 class StartWorkflowRequest(BaseModel):
-    session_id: str
-    user_name: str = "Guest-Pilgrim"
-    pax_count: int = 1
-    transport_text: str = "Train (Vande Bharat Express)"
-    slot_text: str = "Morning Aarti & Darshan (06:00)"
-    total_price: float = 0.0
-    checkpoint_mode: str | None = None  # "OTP" or "CAPTCHA"
+    session_id: str = Field(..., min_length=1, max_length=128)
+    user_name: str = Field(default="Guest-Pilgrim", min_length=1, max_length=200)
+    pax_count: int = Field(default=1, ge=1, le=50)
+    transport_text: str = Field(default="Train (Vande Bharat Express)", min_length=1, max_length=500)
+    slot_text: str = Field(default="Morning Aarti & Darshan (06:00)", min_length=1, max_length=500)
+    total_price: float = Field(default=0.0, ge=0.0, le=10_000_000.0)
+    checkpoint_mode: str | None = Field(default=None, max_length=32)  # "OTP" or "CAPTCHA"
     headless: bool = True
-    plan_version: int | None = None
+    plan_version: int | None = Field(default=None, ge=1, le=1_000_000)
     human_authorized: bool = False
 
 
 class ResumeWorkflowRequest(BaseModel):
-    session_id: str
-    workflow_id: str
+    session_id: str = Field(..., min_length=1, max_length=128)
+    workflow_id: str = Field(..., min_length=1, max_length=128)
     user_confirmed_action: bool = True
-    manual_input_value: str | None = None
+    manual_input_value: str | None = Field(default=None, max_length=256)
     simulate_manual_clearance: bool = False
     headless: bool = True
 
 
 class CancelWorkflowRequest(BaseModel):
-    session_id: str
-    workflow_id: str
-    reason: str = "Cancelled by user"
+    session_id: str = Field(..., min_length=1, max_length=128)
+    workflow_id: str = Field(..., min_length=1, max_length=128)
+    reason: str = Field(default="Cancelled by user", max_length=500)
 
 
 @router.post("/rpa/workflow/start")
@@ -716,10 +826,10 @@ def start_user_controlled_workflow_route(request: StartWorkflowRequest, http_req
                 "message": f"Plan has been updated to Revision #{curr_version}. Authorization for Revision #{request.plan_version} is no longer valid.",
             }
 
-        # Server-side authorization check:
+        # Server-side authorization check (client human_authorized flag can NEVER bypass):
         auth = state.get("authorization", {})
         server_authorized = bool(auth.get("granted")) and (state.get("authorized_plan_version") == curr_version)
-        if not server_authorized and not request.human_authorized:
+        if not server_authorized:
             log_event(
                 logging.WARNING,
                 "api.yatra",
@@ -733,30 +843,29 @@ def start_user_controlled_workflow_route(request: StartWorkflowRequest, http_req
                 "message": f"Server-side human authorization has not been granted for Revision #{curr_version}. Workflow initiation blocked.",
             }
 
-        # Compulsory Authentication Check (Part 2 & Part 3)
-        user = None
-        if http_request is not None:
-            token = extract_session_token(http_request)
-            if token:
-                user = auth_service.get_user_by_session_token(token)
-
-        session_user_id = fresh_session.get("user_id") if fresh_session else None
-        effective_user_id = user["user_id"] if user else session_user_id
-
-        is_test_session = _is_test_harness_bypass_allowed(
-            http_request,
-            session_id=request.session_id,
-        )
-
-        if not effective_user_id and not is_test_session:
-            log_event(
-                logger,
-                logging.WARNING,
-                "API_WORKFLOW_START_UNAUTHENTICATED",
-                f"Workflow initiation blocked: authentication required before booking for session {request.session_id}",
-                error_category="AUTHENTICATION_REQUIRED",
-                details={"session_id": request.session_id},
+        # Compulsory Authentication, Ownership & Guest Capability Check
+        try:
+            user, guest_ok, is_test_session = _authorize_workflow_caller(
+                request.session_id,
+                http_request,
+                session_rec=fresh_session,
+                user_name=request.user_name,
+                allow_guest_capability=True,
             )
+        except HTTPException as exc:
+            if exc.status_code == 401:
+                log_event(
+                    logger,
+                    logging.WARNING,
+                    "API_WORKFLOW_START_UNAUTHENTICATED",
+                    f"Workflow initiation blocked: authentication required before booking for session {request.session_id}",
+                    error_category="AUTHENTICATION_REQUIRED",
+                    details={"session_id": request.session_id},
+                )
+            raise
+
+        effective_user_id = user["user_id"] if user else None
+        if not effective_user_id and not guest_ok and not is_test_session:
             raise HTTPException(
                 status_code=401,
                 detail="Authentication required before initiating Yatra booking. Please sign in.",
@@ -851,16 +960,27 @@ def start_user_controlled_workflow_route(request: StartWorkflowRequest, http_req
 
 
 @router.get("/rpa/workflow/{workflow_id}")
-def get_workflow_status_route(workflow_id: str, session_id: str):
+def get_workflow_status_route(workflow_id: str, session_id: str, http_request: Request = None):
     """
     Week 8: Retrieves current status of a user-controlled workflow.
-    Strictly enforces cross-session isolation: rejects requests from different sessions.
+    Strictly enforces caller authentication, ownership, or verified guest session capability.
     """
     if not session_id or not workflow_id:
         return {
             "status": "error",
             "message": "session_id and workflow_id are both required.",
         }
+
+    session_rec = session_store.get_session(session_id)
+    if not session_rec:
+        raise HTTPException(status_code=404, detail="Workflow session not found or expired.")
+
+    _authorize_workflow_caller(
+        session_id,
+        http_request,
+        session_rec=session_rec,
+        allow_guest_capability=True,
+    )
 
     wf = coordinator.get_user_controlled_workflow_status(
         session_id=session_id,
@@ -900,40 +1020,17 @@ def resume_workflow_route(request: ResumeWorkflowRequest, http_request: Request 
             "workflow_id": request.workflow_id,
         }
 
-    # Cross-User Security & Authentication Check
-    user = None
-    if http_request is not None:
-        token = extract_session_token(http_request)
-        if token:
-            user = auth_service.get_user_by_session_token(token)
-
     session_rec = session_store.get_session(request.session_id)
-    session_user_id = session_rec.get("user_id") if session_rec else None
+    if not session_rec:
+        raise HTTPException(status_code=404, detail="Workflow session not found or expired.")
 
-    is_test_session = _is_test_harness_bypass_allowed(
+    # Cross-User Security, Authentication & Guest Capability Check
+    user, _, _ = _authorize_workflow_caller(
+        request.session_id,
         http_request,
-        session_id=request.session_id,
+        session_rec=session_rec,
+        allow_guest_capability=True,
     )
-
-    if session_user_id and user and user.get("user_id") != session_user_id:
-        log_event(
-            logger,
-            logging.WARNING,
-            "API_WORKFLOW_RESUME_CROSS_USER_BLOCK",
-            f"User {user.get('user_id')} attempted to resume workflow belonging to user {session_user_id}",
-            error_category="SECURITY_VIOLATION",
-            details={"session_id": request.session_id, "user_id": user.get("user_id")},
-        )
-        raise HTTPException(
-            status_code=403,
-            detail="Access denied: Cannot resume a workflow belonging to another user.",
-        )
-
-    if not session_user_id and not user and not is_test_session:
-        raise HTTPException(
-            status_code=401,
-            detail="Authentication required to resume booking workflow. Please sign in.",
-        )
 
     log_event(
         logging.INFO,
@@ -1056,10 +1153,10 @@ def resume_workflow_route(request: ResumeWorkflowRequest, http_request: Request 
                             "hotel_name": b_hotel_name,
                             "total_price": b_total_price,
                             "confirmed_at": datetime.now(timezone.utc).isoformat(),
-                            "portal_label": "LOCAL MOCK PORTAL / DEMO",
-                            "title": "Simulated Yatra Booking Confirmation",
-                            "pass_type": "Demo Pilgrim Pass (Local Simulation)",
-                            "disclaimer": "NOT AN OFFICIAL SHRINE BOARD BOOKING",
+                            "portal_label": "LOCAL MOCK PORTAL / DEMO SIMULATION",
+                            "title": "Simulated Yatra Itinerary Reference",
+                            "pass_type": "Demo Simulation Reference (Not Valid For Entry)",
+                            "disclaimer": "NOT AN OFFICIAL SHRINE BOARD BOOKING — DOES NOT GUARANTEE SERVICE OR ENTRY",
                         },
                     },
                 )
@@ -1075,23 +1172,29 @@ def download_booking_pdf_endpoint(booking_id: str, request: Request):
     """
     Generates and returns an authentic, downloadable PDF pass for a confirmed booking.
     Strictly verifies authenticated user ownership (or test harness mode).
-    Labels document clearly:
-    'DEMO — LOCAL MOCK PORTAL — NOT AN OFFICIAL SHRINE BOARD BOOKING'
+    Validates booking_id and builds injection-safe Content-Disposition (AUD-013).
     """
+    from utils.http_security import build_safe_content_disposition, validate_booking_id
+
+    try:
+        safe_booking_id = validate_booking_id(booking_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
     token = extract_session_token(request)
     user = auth_service.get_user_by_session_token(token) if token else None
 
     booking = None
     if user:
-        booking = auth_service.get_user_booking(user_id=user["user_id"], booking_id=booking_id)
+        booking = auth_service.get_user_booking(user_id=user["user_id"], booking_id=safe_booking_id)
 
     is_test = _is_test_harness_bypass_allowed(
         request,
-        booking_id=booking_id,
+        booking_id=safe_booking_id,
     )
     if not booking and is_test:
         booking = {
-            "booking_id": booking_id,
+            "booking_id": safe_booking_id,
             "user_name": "Test Pilgrim",
             "pax_count": 2,
             "slot_date": "2026-10-20",
@@ -1115,26 +1218,39 @@ def download_booking_pdf_endpoint(booking_id: str, request: Request):
         )
 
     pdf_bytes = generate_pdf_pass_bytes(booking)
+    content_disp = build_safe_content_disposition("Pilgrim_Pass", safe_booking_id, "pdf")
     return Response(
         content=pdf_bytes,
         media_type="application/pdf",
         headers={
-            "Content-Disposition": f'attachment; filename="Pilgrim_Pass_{booking_id}.pdf"'
+            "Content-Disposition": content_disp,
+            "Cache-Control": "no-store",
         },
     )
 
 
 @router.post("/rpa/workflow/cancel")
-def cancel_workflow_route(request: CancelWorkflowRequest):
+def cancel_workflow_route(request: CancelWorkflowRequest, http_request: Request = None):
     """
     Week 8: Safely cancels a paused user-controlled workflow.
-    Enforces cross-session security. Cancelled workflows cannot be resumed.
+    Enforces caller authentication, ownership, or verified guest session capability.
     """
     if not request.session_id or not request.workflow_id:
         return {
             "status": "error",
             "message": "session_id and workflow_id are both required to cancel workflow.",
         }
+
+    session_rec = session_store.get_session(request.session_id)
+    if not session_rec:
+        raise HTTPException(status_code=404, detail="Workflow session not found or expired.")
+
+    _authorize_workflow_caller(
+        request.session_id,
+        http_request,
+        session_rec=session_rec,
+        allow_guest_capability=True,
+    )
 
     log_event(
         logging.INFO,

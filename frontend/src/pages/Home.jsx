@@ -1,12 +1,38 @@
-import React, { useState, useEffect } from 'react';
-import { Compass, ArrowRight, MessageSquare, Clock, BookOpen, CreditCard, Bell, CloudSun, Helicopter, X, MapPin, Play } from 'lucide-react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
+import {
+  Compass, ArrowRight, MessageSquare, Clock, BookOpen, CreditCard, Bell, CloudSun,
+  Helicopter, X, MapPin, Play, ChevronLeft, ChevronRight,
+} from 'lucide-react';
 import TravelSearch from '../components/TravelSearch';
 import AIChat from '../components/AIChat';
 import { getSightseeing } from '../services/api';
+import {
+  buildDestinationPhotoList,
+  filterWorkingPhotos,
+  clampPhotoIndex,
+  getStepPhotoIndex,
+  formatPhotoCounter,
+} from '../utils/destinationGallery';
 
 export default function Home({ onStartBooking, onExplorePlaceQuery, onViewAllDestinations = null }) {
   const [featuredPlaces, setFeaturedPlaces] = useState([]);
   const [selectedPlaceModal, setSelectedPlaceModal] = useState(null);
+  const [modalPhotoIdx, setModalPhotoIdx] = useState(0);
+  const [modalFailedUrls, setModalFailedUrls] = useState([]);
+  const modalSwipeXRef = useRef(null);
+
+  const modalAllPhotos = useMemo(() => buildDestinationPhotoList(selectedPlaceModal), [selectedPlaceModal]);
+  const modalValidPhotos = useMemo(
+    () => filterWorkingPhotos(modalAllPhotos, modalFailedUrls),
+    [modalAllPhotos, modalFailedUrls]
+  );
+  const modalSafeIdx = clampPhotoIndex(modalPhotoIdx, modalValidPhotos.length);
+  const modalActivePhoto = modalValidPhotos[modalSafeIdx] || null;
+
+  useEffect(() => {
+    setModalPhotoIdx(0);
+    setModalFailedUrls([]);
+  }, [selectedPlaceModal?.id, selectedPlaceModal?.name]);
 
   useEffect(() => {
     // Load top destinations for featured section
@@ -312,12 +338,109 @@ export default function Home({ onStartBooking, onExplorePlaceQuery, onViewAllDes
               </button>
             </div>
 
-            {selectedPlaceModal.image && (
-              <img
-                src={'/' + selectedPlaceModal.image}
-                alt={selectedPlaceModal.name}
-                style={{ width: '100%', height: '220px', objectFit: 'cover', borderRadius: '12px', marginBottom: '14px' }}
-              />
+            {modalActivePhoto && (
+              <div
+                onTouchStart={(e) => { modalSwipeXRef.current = e.touches?.[0]?.clientX ?? null; }}
+                onTouchEnd={(e) => {
+                  const endX = e.changedTouches?.[0]?.clientX;
+                  if (modalSwipeXRef.current != null && endX != null && modalValidPhotos.length > 1) {
+                    const dx = endX - modalSwipeXRef.current;
+                    if (Math.abs(dx) >= 40) {
+                      setModalPhotoIdx((idx) => getStepPhotoIndex(idx, dx < 0 ? 1 : -1, modalValidPhotos.length));
+                    }
+                  }
+                  modalSwipeXRef.current = null;
+                }}
+                style={{
+                  position: 'relative',
+                  width: '100%',
+                  height: '240px',
+                  background: '#1A0E10',
+                  borderRadius: '12px',
+                  overflow: 'hidden',
+                  marginBottom: '14px',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                }}
+              >
+                <img
+                  key={modalActivePhoto.url}
+                  src={modalActivePhoto.url}
+                  alt={selectedPlaceModal.name}
+                  onError={() => setModalFailedUrls((prev) => (prev.includes(modalActivePhoto.url) ? prev : [...prev, modalActivePhoto.url]))}
+                  style={{ width: '100%', height: '100%', objectFit: 'contain' }}
+                />
+
+                {modalValidPhotos.length > 1 && (
+                  <>
+                    <span
+                      data-testid="home-modal-photo-counter"
+                      style={{
+                        position: 'absolute',
+                        top: '10px',
+                        left: '10px',
+                        background: 'rgba(0,0,0,0.68)',
+                        color: '#F4E5BE',
+                        borderRadius: '999px',
+                        padding: '3px 10px',
+                        fontSize: '0.72rem',
+                        fontWeight: 700,
+                      }}
+                    >
+                      {formatPhotoCounter(modalSafeIdx, modalValidPhotos.length)}
+                    </span>
+                    <button
+                      type="button"
+                      aria-label="Previous photo"
+                      data-testid="home-modal-prev-photo"
+                      onClick={() => setModalPhotoIdx((idx) => getStepPhotoIndex(idx, -1, modalValidPhotos.length))}
+                      style={{
+                        position: 'absolute',
+                        left: '10px',
+                        top: '50%',
+                        transform: 'translateY(-50%)',
+                        width: '34px',
+                        height: '34px',
+                        borderRadius: '50%',
+                        border: 'none',
+                        background: 'rgba(0,0,0,0.62)',
+                        color: '#FFF',
+                        cursor: 'pointer',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                      }}
+                    >
+                      <ChevronLeft size={18} />
+                    </button>
+                    <button
+                      type="button"
+                      aria-label="Next photo"
+                      data-testid="home-modal-next-photo"
+                      onClick={() => setModalPhotoIdx((idx) => getStepPhotoIndex(idx, 1, modalValidPhotos.length))}
+                      style={{
+                        position: 'absolute',
+                        right: '10px',
+                        top: '50%',
+                        transform: 'translateY(-50%)',
+                        width: '34px',
+                        height: '34px',
+                        borderRadius: '50%',
+                        border: 'none',
+                        background: 'rgba(0,0,0,0.62)',
+                        color: '#FFF',
+                        cursor: 'pointer',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                      }}
+                    >
+                      <ChevronRight size={18} />
+                    </button>
+                  </>
+                )}
+              </div>
             )}
 
             <div style={{ display: 'flex', gap: '8px', marginBottom: '12px' }}>

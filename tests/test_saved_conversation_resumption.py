@@ -37,8 +37,11 @@ from backend.routes.auth import (
 
 class MockRequest:
     """Lightweight mock request providing Starlette-compatible headers and cookies."""
-    def __init__(self, token=None, method="GET"):
+    def __init__(self, token=None, method="GET", extra_headers=None):
         hdr_dict = {"authorization": f"Bearer {token}"} if token else {}
+        if extra_headers:
+            for k, v in extra_headers.items():
+                hdr_dict[str(k).lower()] = str(v)
         self.headers = Headers(hdr_dict)
         self.cookies = {}
         self.method = method
@@ -242,11 +245,16 @@ class TestSavedConversationResumption(unittest.TestCase):
         from backend.routes.auth import transfer_conversation_endpoint, TransferConversationRequest
 
         guest_sid = f"guest_sess_{uuid.uuid4().hex[:6]}"
-        session_store.create_session(guest_sid)
+        g_rec = session_store.create_session(guest_sid)
+        g_tok = g_rec.get("guest_session_token")
         session_store.add_message(guest_sid, "user", "Are battery cars available?")
         session_store.add_message(guest_sid, "assistant", "Yes, between Ardhkuwari and Bhawan.")
 
-        transfer_req = MockRequest(token=self.token_a, method="POST")
+        transfer_req = MockRequest(
+            token=self.token_a,
+            method="POST",
+            extra_headers={"X-Guest-Session-Token": g_tok} if g_tok else None,
+        )
         transfer_payload = TransferConversationRequest(
             session_id=guest_sid,
             title="Guest Battery Car Consultation",

@@ -1,5 +1,15 @@
-import React, { useState } from 'react';
-import { Landmark, Check, Plus, MapPin, Clock, Ticket, BookOpen, Car, Navigation, Globe, MessageSquare, Camera, ExternalLink, X, Maximize2 } from 'lucide-react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
+import {
+  Landmark, Check, Plus, MapPin, Clock, Ticket, BookOpen, Car, Navigation,
+  Globe, MessageSquare, Camera, ExternalLink, X, Maximize2, ChevronLeft, ChevronRight, Loader2,
+} from 'lucide-react';
+import {
+  buildDestinationPhotoList,
+  filterWorkingPhotos,
+  clampPhotoIndex,
+  getStepPhotoIndex,
+  formatPhotoCounter,
+} from '../utils/destinationGallery';
 
 const TRAVEL_NOTES = {
   'On the trek route': 'Trek on foot; battery car, pony & ropeway available along the route.',
@@ -16,7 +26,10 @@ const TRAVEL_NOTES = {
 export default function SightseeingCard({ place, isSelected, onToggleSelect, onExplorePlace = null }) {
   const [showDetails, setShowDetails] = useState(false);
   const [showLightbox, setShowLightbox] = useState(false);
-  const [imageFailed, setImageFailed] = useState(false);
+  const [failedUrls, setFailedUrls] = useState([]);
+  const [activePhotoIdx, setActivePhotoIdx] = useState(0);
+  const [imgLoading, setImgLoading] = useState(false);
+  const swipeStartXRef = useRef(null);
 
   if (!place) return null;
 
@@ -24,34 +37,86 @@ export default function SightseeingCard({ place, isSelected, onToggleSelect, onE
   const travelRequirement = TRAVEL_NOTES[place.category] || null;
   const isReligious = place.category_type === 'religious_site' || (!place.category_type && !['Nature', 'Hill station', 'Hill station / adventure', 'Kashmir', 'nature_destination', 'historical_site', 'tourist_attraction', 'trekking_destination'].includes(place.category));
 
-  // Resolve primary image URL: prefers verified external HTTPS image_url, then gallery, then local encoded image
-  const gallery = place.image_gallery || [];
   const formatLocalPath = (img) => {
     if (!img) return null;
     if (img.startsWith('http')) return img;
     const clean = img.startsWith('/') ? img.slice(1) : img;
     return '/' + encodeURI(clean);
   };
-  const primaryImage = place.image_url
-    ? place.image_url
-    : (gallery[0]?.thumbnail_url || gallery[0]?.image_url || formatLocalPath(place.image) || null);
-  const fallbackImage = (gallery[1]?.thumbnail_url || gallery[1]?.image_url || formatLocalPath(place.image) || null);
+  const allPhotos = useMemo(() => buildDestinationPhotoList(place, formatLocalPath), [place]);
+  const validPhotos = useMemo(() => filterWorkingPhotos(allPhotos, failedUrls), [allPhotos, failedUrls]);
+  const safeIdx = clampPhotoIndex(activePhotoIdx, validPhotos.length);
+  const activePhoto = validPhotos[safeIdx] || null;
+  const previewPhoto = validPhotos[0] || null;
+  const fallbackImage = validPhotos[1]?.url || null;
+  const previewSrc = previewPhoto?.thumbnailUrl || previewPhoto?.url || fallbackImage || null;
+  const imageFailed = validPhotos.length === 0;
 
-  const [activeImg, setActiveImg] = useState(primaryImage);
+  useEffect(() => {
+    setFailedUrls([]);
+    setActivePhotoIdx(0);
+    setImgLoading(false);
+  }, [place?.id, place?.name]);
 
-  React.useEffect(() => {
-    setActiveImg(primaryImage);
-    setImageFailed(false);
-  }, [primaryImage]);
+  const markUrlFailed = (badUrl) => {
+    if (!badUrl) return;
+    setFailedUrls((prev) => (prev.includes(badUrl) ? prev : [...prev, badUrl]));
+    setImgLoading(false);
+  };
+  const handleImageError = () => markUrlFailed(previewPhoto?.url);
 
-  const handleImageError = () => {
-    if (fallbackImage && activeImg !== fallbackImage) {
-      setActiveImg(fallbackImage);
-    } else {
-      setImageFailed(true);
+  const handleOpenLightbox = () => {
+    if (!previewSrc || imageFailed) return;
+    setActivePhotoIdx(0);
+    setImgLoading(false);
+    setShowLightbox(true);
+  };
+
+  const handlePrevPhoto = (e) => {
+    if (e) e.stopPropagation();
+    if (validPhotos.length <= 1) return;
+    setImgLoading(true);
+    setActivePhotoIdx((idx) => getStepPhotoIndex(idx, -1, validPhotos.length));
+  };
+
+  const handleNextPhoto = (e) => {
+    if (e) e.stopPropagation();
+    if (validPhotos.length <= 1) return;
+    setImgLoading(true);
+    setActivePhotoIdx((idx) => getStepPhotoIndex(idx, 1, validPhotos.length));
+  };
+
+  useEffect(() => {
+    if (!showLightbox) return undefined;
+    const onKeyDown = (ev) => {
+      if (ev.key === 'Escape') setShowLightbox(false);
+      else if (ev.key === 'ArrowLeft' && validPhotos.length > 1) {
+        setImgLoading(true);
+        setActivePhotoIdx((idx) => getStepPhotoIndex(idx, -1, validPhotos.length));
+      } else if (ev.key === 'ArrowRight' && validPhotos.length > 1) {
+        setImgLoading(true);
+        setActivePhotoIdx((idx) => getStepPhotoIndex(idx, 1, validPhotos.length));
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [showLightbox, validPhotos.length]);
+
+  const handleSwipeStart = (clientX) => {
+    swipeStartXRef.current = clientX;
+  };
+  const handleSwipeEnd = (clientX) => {
+    if (swipeStartXRef.current == null || validPhotos.length <= 1) {
+      swipeStartXRef.current = null;
+      return;
+    }
+    const deltaX = clientX - swipeStartXRef.current;
+    swipeStartXRef.current = null;
+    if (Math.abs(deltaX) >= 40) {
+      setImgLoading(true);
+      setActivePhotoIdx((idx) => getStepPhotoIndex(idx, deltaX < 0 ? 1 : -1, validPhotos.length));
     }
   };
-  const primaryPhotoMeta = gallery[0] || null;
 
   return (
     <div
@@ -80,13 +145,13 @@ export default function SightseeingCard({ place, isSelected, onToggleSelect, onE
           borderRadius: '12px',
           overflow: 'hidden',
           marginBottom: '12px',
-          cursor: activeImg && !imageFailed ? 'pointer' : 'default',
+          cursor: previewSrc && !imageFailed ? 'pointer' : 'default',
         }}
-        onClick={() => activeImg && !imageFailed && setShowLightbox(true)}
+        onClick={handleOpenLightbox}
       >
-        {activeImg && !imageFailed ? (
+        {previewSrc && !imageFailed ? (
           <img
-            src={activeImg}
+            src={previewSrc}
             alt={place.name}
             loading="lazy"
             onError={handleImageError}
@@ -109,8 +174,9 @@ export default function SightseeingCard({ place, isSelected, onToggleSelect, onE
         )}
 
         {/* Gallery count indicator badge */}
-        {gallery.length > 1 && !imageFailed && (
+        {validPhotos.length > 1 && !imageFailed && (
           <div
+            data-testid={`photo-count-badge-${cardId}`}
             style={{
               position: 'absolute',
               bottom: '8px',
@@ -128,7 +194,7 @@ export default function SightseeingCard({ place, isSelected, onToggleSelect, onE
             }}
           >
             <Camera size={11} color="#D4AF37" />
-            <span>{gallery.length} photos</span>
+            <span>{validPhotos.length} photos</span>
           </div>
         )}
 
@@ -140,7 +206,6 @@ export default function SightseeingCard({ place, isSelected, onToggleSelect, onE
             onToggleSelect && onToggleSelect();
           }}
           data-testid={`toggle-place-${cardId}`}
-          onClick={onToggleSelect}
           style={{
             position: 'absolute',
             top: '8px',
@@ -487,8 +552,8 @@ export default function SightseeingCard({ place, isSelected, onToggleSelect, onE
         </div>
       </div>
 
-      {/* Lightbox Modal */}
-      {showLightbox && (activeImg || primaryImage) && (
+      {/* Swipeable Lightbox Gallery Modal */}
+      {showLightbox && activePhoto && (
         <div
           data-testid={`place-lightbox-${cardId}`}
           onClick={(e) => {
@@ -525,6 +590,27 @@ export default function SightseeingCard({ place, isSelected, onToggleSelect, onE
               flexDirection: 'column',
             }}
           >
+            {/* Top position pill + close button */}
+            {validPhotos.length > 0 && (
+              <div
+                data-testid="lightbox-counter"
+                style={{
+                  position: 'absolute',
+                  top: '12px',
+                  left: '14px',
+                  background: 'rgba(0, 0, 0, 0.68)',
+                  color: '#F4E5BE',
+                  borderRadius: '999px',
+                  padding: '4px 11px',
+                  fontSize: '0.76rem',
+                  fontWeight: 700,
+                  zIndex: 10,
+                }}
+              >
+                {formatPhotoCounter(safeIdx, validPhotos.length)}
+              </div>
+            )}
+
             <button
               type="button"
               data-testid="lightbox-close-btn"
@@ -550,26 +636,148 @@ export default function SightseeingCard({ place, isSelected, onToggleSelect, onE
             </button>
 
             <div
+              data-testid="lightbox-swipe-stage"
+              onTouchStart={(e) => e.touches?.[0] && handleSwipeStart(e.touches[0].clientX)}
+              onTouchEnd={(e) => e.changedTouches?.[0] && handleSwipeEnd(e.changedTouches[0].clientX)}
+              onPointerDown={(e) => handleSwipeStart(e.clientX)}
+              onPointerUp={(e) => handleSwipeEnd(e.clientX)}
               style={{
+                position: 'relative',
                 width: '100%',
-                maxHeight: '68vh',
+                minHeight: '320px',
+                maxHeight: '66vh',
                 background: '#1A0E10',
                 display: 'flex',
                 alignItems: 'center',
                 justifyContent: 'center',
                 overflow: 'hidden',
+                userSelect: 'none',
+                touchAction: 'pan-y',
               }}
             >
+              {imgLoading && (
+                <div
+                  style={{
+                    position: 'absolute',
+                    inset: 0,
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    background: 'rgba(26, 14, 16, 0.55)',
+                    color: '#F4E5BE',
+                    zIndex: 4,
+                  }}
+                >
+                  <Loader2 size={24} className="spin" />
+                </div>
+              )}
+
               <img
-                src={activeImg || primaryImage}
-                alt={place.name}
+                key={activePhoto.url}
+                src={activePhoto.url}
+                alt={`${place.name} (${formatPhotoCounter(safeIdx, validPhotos.length)})`}
+                onLoad={() => setImgLoading(false)}
+                onError={() => markUrlFailed(activePhoto.url)}
                 style={{
                   maxWidth: '100%',
-                  maxHeight: '68vh',
+                  maxHeight: '66vh',
                   objectFit: 'contain',
                 }}
               />
+
+              {validPhotos.length > 1 && (
+                <>
+                  <button
+                    type="button"
+                    aria-label="Previous photo"
+                    data-testid="lightbox-prev-btn"
+                    onClick={handlePrevPhoto}
+                    style={{
+                      position: 'absolute',
+                      left: '12px',
+                      top: '50%',
+                      transform: 'translateY(-50%)',
+                      background: 'rgba(0, 0, 0, 0.65)',
+                      color: '#FFFFFF',
+                      border: '1px solid rgba(255,255,255,0.28)',
+                      borderRadius: '50%',
+                      width: '38px',
+                      height: '38px',
+                      cursor: 'pointer',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      zIndex: 8,
+                    }}
+                  >
+                    <ChevronLeft size={20} />
+                  </button>
+
+                  <button
+                    type="button"
+                    aria-label="Next photo"
+                    data-testid="lightbox-next-btn"
+                    onClick={handleNextPhoto}
+                    style={{
+                      position: 'absolute',
+                      right: '12px',
+                      top: '50%',
+                      transform: 'translateY(-50%)',
+                      background: 'rgba(0, 0, 0, 0.65)',
+                      color: '#FFFFFF',
+                      border: '1px solid rgba(255,255,255,0.28)',
+                      borderRadius: '50%',
+                      width: '38px',
+                      height: '38px',
+                      cursor: 'pointer',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      zIndex: 8,
+                    }}
+                  >
+                    <ChevronRight size={20} />
+                  </button>
+                </>
+              )}
             </div>
+
+            {validPhotos.length > 1 && (
+              <div
+                style={{
+                  display: 'flex',
+                  justifyContent: 'center',
+                  alignItems: 'center',
+                  gap: '6px',
+                  padding: '8px 12px',
+                  background: '#221417',
+                }}
+              >
+                {validPhotos.map((p, idx) => (
+                  <button
+                    key={p.url}
+                    type="button"
+                    aria-label={`View photo ${idx + 1}`}
+                    data-testid={`lightbox-dot-${idx}`}
+                    onClick={() => {
+                      if (idx !== safeIdx) {
+                        setImgLoading(true);
+                        setActivePhotoIdx(idx);
+                      }
+                    }}
+                    style={{
+                      width: idx === safeIdx ? '20px' : '8px',
+                      height: '8px',
+                      borderRadius: '999px',
+                      border: 'none',
+                      cursor: 'pointer',
+                      background: idx === safeIdx ? '#D4AF37' : 'rgba(255,255,255,0.38)',
+                      transition: 'all 0.18s ease',
+                    }}
+                  />
+                ))}
+              </div>
+            )}
 
             <div
               style={{
@@ -588,13 +796,13 @@ export default function SightseeingCard({ place, isSelected, onToggleSelect, onE
                   {place.name}
                 </h4>
                 <div style={{ fontSize: '0.76rem', color: '#6A5C5C' }}>
-                  {primaryPhotoMeta?.attribution || 'Verified Tourism Photograph'}
+                  {activePhoto.attribution || 'Verified Tourism Photograph'}
                 </div>
               </div>
 
-              {primaryPhotoMeta?.source_page_url && (
+              {activePhoto.sourcePageUrl && (
                 <a
-                  href={primaryPhotoMeta.source_page_url}
+                  href={activePhoto.sourcePageUrl}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="btn btn-secondary"

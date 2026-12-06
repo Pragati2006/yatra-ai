@@ -36,11 +36,13 @@ test('Phase 8.8.40 — Sidebar: All 12 exact readable text labels are rendered i
   ];
 
   for (const label of REQUIRED_12_LABELS) {
-    // Assert label is present in JSX text rendering
+    // Assert label is present in JSX text rendering (literal or localized fallback / auth ternary)
     const hasVisibleText =
       code.includes(`>${label}</Text>`) ||
       code.includes(`>${label}\n`) ||
-      code.includes(`>${label} `);
+      code.includes(`>${label} `) ||
+      code.includes(`: '${label}'`) ||
+      code.includes(`'${label}')}`);
     assert.ok(
       hasVisibleText,
       `Label "${label}" must be rendered as visible text, not hidden behind compact mode or icons`

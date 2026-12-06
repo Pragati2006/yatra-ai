@@ -1,0 +1,11 @@
+# Cloudflare Pages Security Headers Template for STAGING Builds Only
+# Replace <your-yatra-ai-staging-backend>.onrender.com with your explicit staging HTTPS origin.
+# NEVER copy the production Render backend host into staging and NEVER add wildcard PaaS origins.
+/*
+  X-Content-Type-Options: nosniff
+  X-Frame-Options: DENY
+  Referrer-Policy: strict-origin-when-cross-origin
+  Permissions-Policy: camera=(), geolocation=(), microphone=(self), payment=(), usb=()
+  Strict-Transport-Security: max-age=31536000; includeSubDomains
+  Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://upload.wikimedia.org https://*.wikimedia.org https://<your-yatra-ai-staging-backend>.onrender.com; connect-src 'self' https://<your-yatra-ai-staging-backend>.onrender.com; font-src 'self' data:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'
+

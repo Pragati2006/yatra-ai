@@ -10,7 +10,7 @@
     "ios": "expo start --ios",
     "web": "expo start --web",
     "lint": "oxlint",
-    "test": "node --test src/__tests__/api_service.test.mjs src/__tests__/auth_contract.test.mjs src/__tests__/ui_redesign_drawer.test.mjs src/__tests__/phase8_5_android_acceptance.test.mjs src/__tests__/phase8_7_3_usability_fixes.test.mjs src/__tests__/phase8_8_37_android_ux.test.mjs src/__tests__/phase8_8_40_sidebar_system_ui.test.mjs src/__tests__/phase8_8_41_unified_auth_booking.test.mjs src/__tests__/keyboard_composer_visibility.test.mjs src/__tests__/sidebar_drawer_visibility.test.mjs src/__tests__/phase8_8_47_itinerary_crash_resilience.test.mjs src/__tests__/destination_images_pipeline.test.mjs src/__tests__/android_destination_photographs_display.test.mjs src/__tests__/phase8_8_49_storage_data_loss_prevention.test.mjs src/__tests__/phase8_8_52b_android_parity.test.mjs src/__tests__/phase8_8_54a_flexible_booking.test.mjs src/__tests__/phase8_8_57_sidebar_photos_flights.test.mjs src/__tests__/phase8_8_58_itinerary_collab.test.mjs"
+    "test": "node --test src/__tests__/api_service.test.mjs src/__tests__/auth_contract.test.mjs src/__tests__/ui_redesign_drawer.test.mjs src/__tests__/phase8_5_android_acceptance.test.mjs src/__tests__/phase8_7_3_usability_fixes.test.mjs src/__tests__/phase8_8_37_android_ux.test.mjs src/__tests__/phase8_8_40_sidebar_system_ui.test.mjs src/__tests__/phase8_8_41_unified_auth_booking.test.mjs src/__tests__/keyboard_composer_visibility.test.mjs src/__tests__/sidebar_drawer_visibility.test.mjs src/__tests__/phase8_8_47_itinerary_crash_resilience.test.mjs src/__tests__/destination_images_pipeline.test.mjs src/__tests__/android_destination_photographs_display.test.mjs src/__tests__/phase8_8_49_storage_data_loss_prevention.test.mjs src/__tests__/phase8_8_52b_android_parity.test.mjs src/__tests__/phase8_8_54a_flexible_booking.test.mjs src/__tests__/phase8_8_57_sidebar_photos_flights.test.mjs src/__tests__/phase8_8_58_itinerary_collab.test.mjs src/__tests__/phase8_8_65_multilingual_ui.test.mjs src/__tests__/phase8_8_70_tts_quality.test.mjs src/__tests__/phase8_8_75_app_settings.test.mjs src/__tests__/phase8_8_81_fixes.test.mjs src/__tests__/phase8_8_87_booking_draft_privacy.test.mjs src/__tests__/phase8_8_90_itinerary_generator_ux_crash.test.mjs src/__tests__/phase8_8_92_sightseeing_editor.test.mjs src/__tests__/phase8_8_93_multilingual_and_gallery.test.mjs src/__tests__/phase8_8_94_booking_auth_drafts_pdf.test.mjs src/__tests__/phase8_8_95_integrated_cross_feature.test.mjs src/__tests__/phase8_8_97_p0_storage_and_guest_chat.test.mjs src/__tests__/phase8_8_98_privacy_consent_ai.test.mjs src/__tests__/phase8_8_99_security_hardening.test.mjs src/__tests__/phase8_8_101_consent_ai.test.mjs src/__tests__/phase8_8_103_consent_isolation.test.mjs src/__tests__/phase8_8_105_p2_hardening.test.mjs src/__tests__/phase8_8_107_staging_isolation.test.mjs src/__tests__/itinerary_public_sharing.test.mjs"
   },
   "dependencies": {
     "@react-native-async-storage/async-storage": "2.2.0",
@@ -18,9 +18,10 @@
     "@react-navigation/native": "^7.1.33",
     "@react-navigation/native-stack": "^7.3.34",
     "buffer": "^6.0.3",
-    "expo": "~58.0.25",
+    "expo": "~58.1.1",
     "expo-clipboard": "~58.0.4",
     "expo-constants": "~58.0.16",
+    "expo-file-system": "~58.0.16",
     "expo-secure-store": "~58.0.3",
     "expo-speech": "~58.0.4",
     "expo-status-bar": "~58.0.5",

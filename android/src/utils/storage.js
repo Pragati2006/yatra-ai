@@ -8,11 +8,17 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as SecureStore from 'expo-secure-store';
 
 const AUTH_TOKEN_KEY = 'yatra_secure_auth_token';
+const GUEST_SESSION_TOKENS_KEY = 'yatra_guest_session_tokens';
 const BACKEND_URL_KEY = 'yatra_configured_backend_url';
 const CHAT_HISTORY_KEY = 'yatra_local_chat_history';
 const GUEST_CONVERSATIONS_KEY = 'yatra_guest_conversations';
 const USER_PROFILE_KEY = 'yatra_user_profile';
 const BOOKING_DRAFT_KEY = 'yatra_booking_draft';
+
+// Restricted in-memory session token used ONLY when SecureStore is unavailable.
+// Never persisted to unencrypted AsyncStorage.
+let inMemoryAuthToken = null;
+const inMemoryGuestTokens = new Map();
 
 // Safe wrapper checking whether SecureStore is available
 const isSecureStoreAvailable = async () => {
@@ -23,48 +29,87 @@ const isSecureStoreAvailable = async () => {
   }
 };
 
+export const getTokenStorageStatus = async () => {
+  const available = await isSecureStoreAvailable();
+  return {
+    secureStoreAvailable: Boolean(available),
+    storageMode: available ? 'secure_store' : 'memory_only',
+    isPersistent: Boolean(available),
+    notice: available
+      ? null
+      : 'Encrypted device keystore (SecureStore) is unavailable. Bearer tokens are kept in memory for this session only and are never saved to unencrypted storage.',
+  };
+};
+
 /**
- * Stores session token securely in hardware keystore
+ * Stores session token securely in hardware keystore.
+ * Fails closed against unencrypted AsyncStorage persistence when SecureStore is unavailable.
  */
 export const saveAuthToken = async (token) => {
-  if (!token) return;
+  if (!token) {
+    return { persisted: false, secure: false, storageMode: 'none', notice: null };
+  }
   try {
+    try {
+      await AsyncStorage.removeItem(AUTH_TOKEN_KEY);
+    } catch {
+      // ignore cleanup error
+    }
     const available = await isSecureStoreAvailable();
     if (available) {
       await SecureStore.setItemAsync(AUTH_TOKEN_KEY, token, {
         keychainAccessible: SecureStore.AFTER_FIRST_UNLOCK,
       });
-    } else {
-      await AsyncStorage.setItem(AUTH_TOKEN_KEY, token);
+      inMemoryAuthToken = null;
+      return { persisted: true, secure: true, storageMode: 'secure_store', notice: null };
     }
+    inMemoryAuthToken = token;
+    console.warn('[Storage] SecureStore unavailable; keeping session token in memory only (not persisted).');
+    return {
+      persisted: false,
+      secure: false,
+      storageMode: 'memory_only',
+      notice: 'Encrypted keystore (SecureStore) is unavailable on this device. Your session stays active in memory only and will not persist after closing the app.',
+    };
   } catch (error) {
-    console.warn('[Storage] Could not write auth token securely:', error.message);
+    inMemoryAuthToken = token;
+    console.warn('[Storage] Could not write auth token to SecureStore; keeping in memory only:', error.message);
+    return {
+      persisted: false,
+      secure: false,
+      storageMode: 'memory_only',
+      notice: 'Encrypted keystore could not store your token persistently; session is active in memory only.',
+    };
   }
 };
 
 export const saveSecureAuthToken = saveAuthToken;
 
 /**
- * Retrieves session token from secure storage
+ * Retrieves session token from secure storage or restricted in-memory session.
+ * Never reads AUTH_TOKEN_KEY from unencrypted AsyncStorage.
  */
 export const getAuthToken = async () => {
   try {
     const available = await isSecureStoreAvailable();
     if (available) {
-      return await SecureStore.getItemAsync(AUTH_TOKEN_KEY);
+      const stored = await SecureStore.getItemAsync(AUTH_TOKEN_KEY);
+      if (stored) return stored;
+      return inMemoryAuthToken;
     }
-    return await AsyncStorage.getItem(AUTH_TOKEN_KEY);
+    return inMemoryAuthToken;
   } catch {
-    return null;
+    return inMemoryAuthToken;
   }
 };
 
 export const getSecureAuthToken = getAuthToken;
 
 /**
- * Clears session token safely
+ * Clears session token safely from SecureStore, memory, and any legacy AsyncStorage key.
  */
 export const clearAuthToken = async () => {
+  inMemoryAuthToken = null;
   try {
     const available = await isSecureStoreAvailable();
     if (available) {
@@ -77,6 +122,72 @@ export const clearAuthToken = async () => {
 };
 
 export const clearSecureAuthToken = clearAuthToken;
+
+/**
+ * Guest Session Capability Token Storage (for anonymous guest chat continuation/history)
+ */
+export const saveGuestSessionToken = async (sessionId, token) => {
+  if (!sessionId || !token) return;
+  const sid = String(sessionId).trim();
+  const tok = String(token).trim();
+  if (!sid || !tok) return;
+  inMemoryGuestTokens.set(sid, tok);
+  try {
+    const raw = await AsyncStorage.getItem(GUEST_SESSION_TOKENS_KEY);
+    const parsed = raw ? JSON.parse(raw) : {};
+    const next = parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? { ...parsed } : {};
+    next[sid] = tok;
+    await AsyncStorage.setItem(GUEST_SESSION_TOKENS_KEY, JSON.stringify(next));
+  } catch {
+    // keep in memory
+  }
+};
+
+export const getGuestSessionToken = async (sessionId) => {
+  if (!sessionId) return null;
+  const sid = String(sessionId).trim();
+  if (!sid) return null;
+  if (inMemoryGuestTokens.has(sid)) {
+    return inMemoryGuestTokens.get(sid);
+  }
+  try {
+    const raw = await AsyncStorage.getItem(GUEST_SESSION_TOKENS_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed) && parsed[sid]) {
+      inMemoryGuestTokens.set(sid, parsed[sid]);
+      return parsed[sid];
+    }
+  } catch {
+    // ignore
+  }
+  return null;
+};
+
+export const clearGuestSessionTokens = async (sessionId = null) => {
+  if (!sessionId) {
+    inMemoryGuestTokens.clear();
+    try {
+      await AsyncStorage.removeItem(GUEST_SESSION_TOKENS_KEY);
+    } catch {
+      // ignore
+    }
+    return;
+  }
+  const sid = String(sessionId).trim();
+  inMemoryGuestTokens.delete(sid);
+  try {
+    const raw = await AsyncStorage.getItem(GUEST_SESSION_TOKENS_KEY);
+    if (!raw) return;
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      delete parsed[sid];
+      await AsyncStorage.setItem(GUEST_SESSION_TOKENS_KEY, JSON.stringify(parsed));
+    }
+  } catch {
+    // ignore
+  }
+};
 
 /**
  * User Profile Persistence
@@ -369,32 +480,124 @@ export const saveLocalGuestConversation = async (conv) => {
   }
 };
 
-export const saveBookingDraft = async (draft) => {
+const SENSITIVE_DRAFT_KEYS = new Set([
+  'token',
+  'session_token',
+  'access_token',
+  'refresh_token',
+  'password',
+  'otp',
+  'otp_code',
+  'authorization',
+]);
+
+export const getScopedBookingDraftKey = (userId = null) => {
+  const cleanId = userId && typeof userId === 'string' ? userId.trim().replace(/[^a-zA-Z0-9_-]/g, '_') : '';
+  return cleanId ? `${BOOKING_DRAFT_KEY}_user_${cleanId}` : `${BOOKING_DRAFT_KEY}_guest`;
+};
+
+const getDraftOwnerScope = (userId = null) => {
+  const cleanId = userId && typeof userId === 'string' ? userId.trim() : '';
+  return cleanId ? `user:${cleanId}` : 'guest';
+};
+
+export const sanitizeBookingDraftPayload = (draft, userId = null) => {
+  if (!draft || typeof draft !== 'object' || Array.isArray(draft)) return null;
+  const clean = {};
+  for (const [k, v] of Object.entries(draft)) {
+    if (SENSITIVE_DRAFT_KEYS.has(String(k).toLowerCase())) continue;
+    clean[k] = v;
+  }
+  clean.ownerScope = getDraftOwnerScope(userId);
+  clean.version = 2;
+  clean.updatedAt = new Date().toISOString();
+  return clean;
+};
+
+export const saveBookingDraft = async (draft, userId = null) => {
+  const key = getScopedBookingDraftKey(userId);
   try {
     if (draft) {
-      await AsyncStorage.setItem(BOOKING_DRAFT_KEY, JSON.stringify(draft));
-    } else {
+      const sanitized = sanitizeBookingDraftPayload(draft, userId);
+      if (!sanitized) return;
+      await AsyncStorage.setItem(key, JSON.stringify(sanitized));
+      // Remove legacy un-scoped key so drafts are strictly isolated per account/guest
       await AsyncStorage.removeItem(BOOKING_DRAFT_KEY);
+    } else {
+      await AsyncStorage.removeItem(key);
     }
   } catch (e) {
     console.warn('[Storage] Could not save booking draft:', e.message);
   }
 };
 
-export const getBookingDraft = async () => {
+export const getBookingDraft = async (userId = null) => {
+  const key = getScopedBookingDraftKey(userId);
+  const expectedScope = getDraftOwnerScope(userId);
   try {
-    const raw = await AsyncStorage.getItem(BOOKING_DRAFT_KEY);
-    return raw ? JSON.parse(raw) : null;
+    let raw = await AsyncStorage.getItem(key);
+    let activeKey = key;
+    if (!raw && expectedScope === 'guest') {
+      raw = await AsyncStorage.getItem(BOOKING_DRAFT_KEY);
+      activeKey = BOOKING_DRAFT_KEY;
+    }
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      await AsyncStorage.removeItem(activeKey);
+      return null;
+    }
+    if (parsed.ownerScope && parsed.ownerScope !== expectedScope) {
+      // Cross-account privacy protection: refuse mismatched scope
+      return null;
+    }
+    return parsed;
   } catch {
+    try {
+      await AsyncStorage.removeItem(key);
+    } catch {
+      // ignore
+    }
     return null;
   }
 };
 
-export const clearBookingDraft = async () => {
+export const clearBookingDraft = async (userId = null, { clearAllScopes = false } = {}) => {
   try {
     await AsyncStorage.removeItem(BOOKING_DRAFT_KEY);
+    await AsyncStorage.removeItem(getScopedBookingDraftKey(userId));
+    if (clearAllScopes) {
+      await AsyncStorage.removeItem(`${BOOKING_DRAFT_KEY}_guest`);
+      if (typeof AsyncStorage.getAllKeys === 'function') {
+        const allKeys = await AsyncStorage.getAllKeys();
+        const draftKeys = (allKeys || []).filter((k) => k === BOOKING_DRAFT_KEY || k.startsWith(`${BOOKING_DRAFT_KEY}_`));
+        if (draftKeys.length > 0 && typeof AsyncStorage.multiRemove === 'function') {
+          await AsyncStorage.multiRemove(draftKeys);
+        } else {
+          for (const dk of draftKeys) {
+            await AsyncStorage.removeItem(dk);
+          }
+        }
+      }
+    }
   } catch {
     // ignore
+  }
+};
+
+export const adoptGuestBookingDraftForUser = async (userId) => {
+  if (!userId) return null;
+  try {
+    const existingUserDraft = await getBookingDraft(userId);
+    if (existingUserDraft) return existingUserDraft;
+    const guestDraft = await getBookingDraft(null);
+    if (!guestDraft) return null;
+    await saveBookingDraft(guestDraft, userId);
+    await AsyncStorage.removeItem(`${BOOKING_DRAFT_KEY}_guest`);
+    await AsyncStorage.removeItem(BOOKING_DRAFT_KEY);
+    return await getBookingDraft(userId);
+  } catch {
+    return null;
   }
 };
 
@@ -402,6 +605,7 @@ export const clearLocalGuestConversations = async () => {
   try {
     await AsyncStorage.removeItem(GUEST_CONVERSATIONS_KEY);
     await AsyncStorage.removeItem(CHAT_HISTORY_KEY);
+    await clearGuestSessionTokens();
   } catch {
     // ignore
   }
@@ -412,6 +616,7 @@ export const clearLocalGuestConversations = async () => {
  */
 export const clearAllStorage = async () => {
   await clearAuthToken();
+  await clearGuestSessionTokens();
   await removeStoredUser();
   await clearLocalChatMessages();
   await clearLocalGuestConversations();
@@ -430,6 +635,10 @@ export default {
   getSecureAuthToken,
   clearAuthToken,
   clearSecureAuthToken,
+  getTokenStorageStatus,
+  saveGuestSessionToken,
+  getGuestSessionToken,
+  clearGuestSessionTokens,
   getStoredUser,
   setStoredUser,
   removeStoredUser,

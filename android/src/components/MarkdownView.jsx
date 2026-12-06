@@ -1,6 +1,7 @@
 import React from 'react';
-import { View, Text, StyleSheet, Linking, ScrollView } from 'react-native';
+import { View, Text, StyleSheet, ScrollView } from 'react-native';
 import { colors } from '../theme/colors';
+import { isSafeExternalUrl, openExternalUrlSafely } from '../utils/externalLinks';
 import {
   isTableDelimiterRow,
   parseRowCells,
@@ -330,8 +331,7 @@ export function renderInlineSpans(text, defaultColor = colors.textPrimary, depth
       const linkMatch = part.match(/^\[([^\]]+)\]\(([^)]+)\)$/);
       if (linkMatch) {
         const rawUrl = (linkMatch[2] || '').trim();
-        const isSafe = /^(https?:|mailto:|tel:)/i.test(rawUrl);
-        if (!isSafe) {
+        if (!isSafeExternalUrl(rawUrl)) {
           return (
             <Text key={idx} style={{ color: defaultColor }}>
               {renderInlineSpans(linkMatch[1], defaultColor, depth + 1)}
@@ -342,7 +342,7 @@ export function renderInlineSpans(text, defaultColor = colors.textPrimary, depth
           <Text
             key={idx}
             style={styles.link}
-            onPress={() => Linking.openURL(rawUrl).catch(() => {})}
+            onPress={() => openExternalUrlSafely(rawUrl)}
           >
             {renderInlineSpans(linkMatch[1], colors.royalPlum || '#54152D', depth + 1)}
           </Text>
@@ -352,11 +352,18 @@ export function renderInlineSpans(text, defaultColor = colors.textPrimary, depth
       // 3. Raw URL https://... (preserving underscores and hashes)
       if (/^https?:\/\//i.test(part)) {
         const cleanUrl = restoreEscapes(part);
+        if (!isSafeExternalUrl(cleanUrl)) {
+          return (
+            <Text key={idx} style={{ color: defaultColor }}>
+              {cleanUrl}
+            </Text>
+          );
+        }
         return (
           <Text
             key={idx}
             style={styles.link}
-            onPress={() => Linking.openURL(cleanUrl).catch(() => {})}
+            onPress={() => openExternalUrlSafely(cleanUrl)}
           >
             {cleanUrl}
           </Text>

@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
-import { View, Text, StyleSheet, TouchableOpacity, Image, ScrollView, Linking, Modal, Alert } from 'react-native';
+import { View, Text, StyleSheet, TouchableOpacity, Image, ScrollView, Modal, Alert } from 'react-native';
 import * as Speech from 'expo-speech';
+import { openExternalUrlSafely } from '../utils/externalLinks';
 import { colors } from '../theme/colors';
 import MarkdownView from './MarkdownView';
 import ItineraryPreviewCard from './ItineraryPreviewCard';
@@ -276,7 +277,7 @@ function ChatBubble({ message, onNavigateToBooking, onActionPress, onViewFullIti
                     <TouchableOpacity
                       onPress={() => {
                         const url = activePhoto.license_url || activePhoto.source_page_url;
-                        if (url) Linking.openURL(url).catch(() => {});
+                        if (url) openExternalUrlSafely(url);
                       }}
                       activeOpacity={0.7}
                     >
