@@ -23,6 +23,19 @@
       ],
       "softwareKeyboardLayoutMode": "resize"
     },
+    "plugins": [
+      [
+        "expo-speech-recognition",
+        {
+          "microphonePermission": "Allow Yatra AI to access your microphone for in-app voice input in English, Hindi, Urdu, and Punjabi.",
+          "speechRecognitionPermission": "Allow Yatra AI to convert your spoken questions into editable chat text.",
+          "androidSpeechServicePackages": [
+            "com.google.android.googlequicksearchbox",
+            "com.google.android.as"
+          ]
+        }
+      ]
+    ],
     "web": {
       "favicon": "./assets/favicon.png"
     },
