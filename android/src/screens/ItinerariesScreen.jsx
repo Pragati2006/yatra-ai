@@ -77,6 +77,8 @@ export default function ItinerariesScreen({ navigation }) {
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState(null);
+  const [deletingId, setDeletingId] = useState(null);
+  const [statusNotice, setStatusNotice] = useState(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [roleFilter, setRoleFilter] = useState('ALL');
   const [inviteToken, setInviteToken] = useState('');
@@ -171,20 +173,29 @@ export default function ItinerariesScreen({ navigation }) {
   };
 
   const handleDelete = (item) => {
+    if (!item?.itinerary_id || deletingId) return;
     Alert.alert(
       'Delete Itinerary',
-      `Permanently delete "${item.title}"? Shared access will also be removed.`,
+      `Permanently delete "${item.title}"? Shared access will also be removed, while separate booking records remain intact.`,
       [
         { text: 'Cancel', style: 'cancel' },
         {
           text: 'Delete',
           style: 'destructive',
           onPress: async () => {
+            setDeletingId(item.itinerary_id);
+            setStatusNotice(null);
+            setError(null);
             try {
               await deleteItineraryById(item.itinerary_id);
-              loadData();
+              await loadData();
+              setStatusNotice(`Deleted "${item.title}". Separate booking records remain preserved.`);
             } catch (err) {
-              Alert.alert('Delete Failed', err?.message || 'Unable to delete itinerary.');
+              const errMsg = err?.message || 'Unable to delete itinerary.';
+              setError(errMsg);
+              Alert.alert('Delete Failed', errMsg);
+            } finally {
+              setDeletingId(null);
             }
           },
         },
@@ -609,6 +620,15 @@ export default function ItinerariesScreen({ navigation }) {
               </View>
             )}
 
+            {statusNotice && (
+              <View style={styles.statusBanner}>
+                <Text style={styles.statusBannerText}>{statusNotice}</Text>
+                <TouchableOpacity onPress={() => setStatusNotice(null)}>
+                  <Text style={styles.statusDismissText}>Dismiss</Text>
+                </TouchableOpacity>
+              </View>
+            )}
+
             {/* Search & Create Toolbar */}
             <View style={styles.toolbarRow}>
               <View style={styles.searchBox}>
@@ -712,7 +732,12 @@ export default function ItinerariesScreen({ navigation }) {
                       </TouchableOpacity>
                     )}
                     {item.can_delete && (
-                      <TouchableOpacity style={styles.deleteBtn} onPress={() => handleDelete(item)}>
+                      <TouchableOpacity
+                        style={[styles.deleteBtn, deletingId === item.itinerary_id && { opacity: 0.45 }]}
+                        disabled={deletingId === item.itinerary_id}
+                        onPress={() => handleDelete(item)}
+                        accessibilityLabel={`Delete itinerary ${item.title}`}
+                      >
                         <TrashIcon size={14} color="#991B1B" />
                       </TouchableOpacity>
                     )}
@@ -911,6 +936,9 @@ const styles = StyleSheet.create({
   errorBanner: { backgroundColor: '#FEE2E2', padding: 10, borderRadius: 10, marginBottom: 10, flexDirection: 'row', justifyContent: 'space-between' },
   errorText: { color: '#991B1B', fontWeight: '600', flex: 1 },
   retryText: { color: '#991B1B', fontWeight: '800', marginLeft: 8 },
+  statusBanner: { backgroundColor: '#ECFDF5', padding: 10, borderRadius: 10, marginBottom: 10, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
+  statusBannerText: { color: '#065F46', fontWeight: '600', flex: 1, fontSize: 12.5 },
+  statusDismissText: { color: '#065F46', fontWeight: '800', marginLeft: 8, fontSize: 12 },
   toolbarRow: { flexDirection: 'row', gap: 8, marginBottom: 10, alignItems: 'center' },
   searchBox: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 6, backgroundColor: '#FFFFFF', borderRadius: 10, borderWidth: 1, borderColor: '#E9DED6', paddingHorizontal: 10, height: 40 },
   searchInput: { flex: 1, fontSize: 13.5, color: '#30272A' },

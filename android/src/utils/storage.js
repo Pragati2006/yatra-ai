@@ -480,6 +480,23 @@ export const saveLocalGuestConversation = async (conv) => {
   }
 };
 
+export const deleteLocalGuestConversation = async (convId) => {
+  if (!convId) return false;
+  try {
+    const list = await getLocalGuestConversations();
+    const filtered = list.filter((c) => c.conversation_id !== convId && c.session_id !== convId);
+    await AsyncStorage.setItem(GUEST_CONVERSATIONS_KEY, JSON.stringify(filtered));
+    await clearGuestSessionTokens(convId);
+    if (filtered.length === 0 || convId === 'guest-local-session') {
+      await AsyncStorage.removeItem(CHAT_HISTORY_KEY);
+    }
+    return true;
+  } catch (e) {
+    console.warn('[Storage] Could not delete guest conversation:', e?.message);
+    return false;
+  }
+};
+
 const SENSITIVE_DRAFT_KEYS = new Set([
   'token',
   'session_token',

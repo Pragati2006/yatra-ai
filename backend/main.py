@@ -753,6 +753,74 @@ def chat_stream(request: ChatRequest, http_request: Request = None):
     )
 
 
+@app.delete("/api/chat/history/{session_id}")
+def delete_chat_history(session_id: str, http_request: Request):
+    """
+    Deletes an individual conversation session and its associated messages.
+    Enforces CSRF protection, strict identifier validation, and user/guest ownership checks.
+    Idempotent only when the server verifies the session is genuinely absent across both
+    active sessions and saved conversations for a caller presenting valid auth or guest capability shape.
+    Does not touch separate booking records or saved itineraries.
+    """
+    from backend.routes.auth import verify_csrf_protection, validate_resource_id, extract_session_token
+    verify_csrf_protection(http_request)
+    clean_sid = validate_resource_id(session_id, "session")
+
+    from agents.auth_service import auth_service
+    owner_uid = get_session_owner_id(clean_sid)
+    existing_session = session_store.get_session(clean_sid)
+
+    if owner_uid or existing_session is not None:
+        current_user = verify_chat_session_access(
+            clean_sid, http_request, allow_new_guest_session=False
+        )
+        if current_user:
+            deleted = auth_service.delete_saved_conversation(
+                user_id=current_user["user_id"],
+                conversation_id=clean_sid,
+            )
+        else:
+            deleted = session_store.delete_session(clean_sid)
+
+        if not deleted:
+            raise HTTPException(
+                status_code=404,
+                detail="Conversation not found or access denied.",
+            )
+
+        return {
+            "status": "success",
+            "already_absent": False,
+            "message": "Conversation deleted.",
+            "session_id": clean_sid,
+        }
+
+    # Session is genuinely absent from both active sessions and saved conversations.
+    # Require either a valid authenticated session or a well-formed guest capability token
+    # before acknowledging idempotent already-absent status (never permit anonymous/bad-bearer probes).
+    token = extract_session_token(http_request)
+    verified_user = auth_service.get_user_by_session_token(token) if token else None
+    guest_token = _extract_guest_token(http_request)
+    has_valid_guest_token_shape = bool(
+        guest_token
+        and len(guest_token) >= 16
+        and not any(ch.isspace() for ch in guest_token)
+    )
+
+    if not verified_user and (token or not has_valid_guest_token_shape):
+        raise HTTPException(
+            status_code=401,
+            detail="Authentication or valid guest session capability token required.",
+        )
+
+    return {
+        "status": "success",
+        "already_absent": True,
+        "message": "Conversation session is already absent.",
+        "session_id": clean_sid,
+    }
+
+
 @app.get("/api/chat/history/{session_id}")
 def get_chat_history(session_id: str, http_request: Request = None):
     """

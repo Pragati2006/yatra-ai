@@ -94,6 +94,18 @@ class ChatManager {
     this.notify();
   }
 
+  async handleConversationDeleted(conversationId) {
+    const cleanId = typeof conversationId === 'string' ? conversationId.trim() : '';
+    if (!cleanId || this.activeSessionId !== cleanId) return false;
+    this.startNewChat();
+    try {
+      await saveLocalChatMessages([INITIAL_WELCOME_MESSAGE]);
+    } catch {
+      // non-fatal local reset error
+    }
+    return true;
+  }
+
   setActiveSessionId(sessionId) {
     if (typeof sessionId === 'string' && sessionId.trim()) {
       this.activeSessionId = sessionId.trim();

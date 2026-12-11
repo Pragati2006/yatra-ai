@@ -17,6 +17,7 @@ Endpoints:
 """
 
 import os
+import re
 import logging
 from typing import Optional, List, Dict, Any
 from fastapi import APIRouter, Request, Response, Header, Cookie, HTTPException
@@ -39,6 +40,22 @@ router = APIRouter(
 )
 
 AUTH_COOKIE_NAME = "yatra_auth_session"
+_SAFE_RESOURCE_ID_REGEX = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$")
+
+
+def validate_resource_id(resource_id: str, label: str = "resource") -> str:
+    """Validates path resource identifiers against empty, malformed, or path-traversal values."""
+    if not isinstance(resource_id, str):
+        raise HTTPException(status_code=400, detail=f"Invalid {label} identifier.")
+    cleaned = resource_id.strip()
+    if (
+        not cleaned
+        or cleaned != resource_id
+        or ".." in cleaned
+        or not _SAFE_RESOURCE_ID_REGEX.fullmatch(cleaned)
+    ):
+        raise HTTPException(status_code=400, detail=f"Invalid {label} identifier.")
+    return cleaned
 
 
 def is_dev_test_mode_enabled() -> bool:
@@ -359,9 +376,10 @@ def verify_otp_endpoint(payload: VerifyOTPRequest, request: Request, response: R
             detail=res,
         )
 
-    # Set secure HttpOnly cookie
+    # Set secure HttpOnly cookie for browser sessions (omit for native mobile Bearer clients)
     token = res.get("session_token")
-    if token:
+    client_platform = (request.headers.get("X-Client-Platform") or "").strip().lower()
+    if token and client_platform != "android-react-native":
         is_sec = is_cookie_secure(request)
         response.set_cookie(
             key=AUTH_COOKIE_NAME,
@@ -500,9 +518,10 @@ def get_saved_itineraries_endpoint(request: Request):
 def delete_saved_itinerary_endpoint(itinerary_id: str, request: Request):
     """Deletes saved itinerary strictly verifying user ownership."""
     user = require_authenticated_user(request)
+    clean_id = validate_resource_id(itinerary_id, "itinerary")
     deleted = auth_service.delete_saved_itinerary(
         user_id=user["user_id"],
-        itinerary_id=itinerary_id,
+        itinerary_id=clean_id,
     )
     if not deleted:
         raise HTTPException(
@@ -512,7 +531,7 @@ def delete_saved_itinerary_endpoint(itinerary_id: str, request: Request):
     return {
         "status": "success",
         "message": "Saved itinerary deleted.",
-        "itinerary_id": itinerary_id,
+        "itinerary_id": clean_id,
     }
 
 
@@ -574,11 +593,12 @@ def get_saved_conversation_detail_endpoint(conversation_id: str, request: Reques
 @router.delete("/saved-conversations/{conversation_id}")
 @router.delete("/conversations/{conversation_id}")
 def delete_saved_conversation_endpoint(conversation_id: str, request: Request):
-    """Deletes saved conversation strictly verifying user ownership."""
+    """Deletes saved conversation and owned session messages strictly verifying user ownership."""
     user = require_authenticated_user(request)
+    clean_id = validate_resource_id(conversation_id, "conversation")
     deleted = auth_service.delete_saved_conversation(
         user_id=user["user_id"],
-        conversation_id=conversation_id,
+        conversation_id=clean_id,
     )
     if not deleted:
         raise HTTPException(
@@ -588,7 +608,7 @@ def delete_saved_conversation_endpoint(conversation_id: str, request: Request):
     return {
         "status": "success",
         "message": "Saved conversation deleted.",
-        "conversation_id": conversation_id,
+        "conversation_id": clean_id,
     }
 
 

@@ -15,6 +15,7 @@ import {
   Modal,
   StatusBar,
   Keyboard,
+  Alert,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { colors } from '../theme/colors';
@@ -36,9 +37,21 @@ import {
   UserIcon,
   LogOutIcon,
   CloseIcon,
+  TrashIcon,
 } from './Icons';
-import { fetchChatHistory, getCachedChatHistory, clearUserSessionCaches } from '../services/api';
-import { getLocalGuestConversations, getLocalChatMessages } from '../utils/storage';
+import {
+  fetchChatHistory,
+  getCachedChatHistory,
+  clearUserSessionCaches,
+  deleteSavedConversation,
+  deleteGuestChatHistory,
+} from '../services/api';
+import {
+  getLocalGuestConversations,
+  getLocalChatMessages,
+  deleteLocalGuestConversation,
+} from '../utils/storage';
+import chatManager from '../services/chatManager';
 import { useLanguage } from '../i18n/LanguageContext';
 
 export default function SidebarDrawer({
@@ -46,6 +59,7 @@ export default function SidebarDrawer({
   onClose,
   onNewChat,
   onSelectConversation,
+  onDeleteConversation = null,
   onNavigate,
   onOpenSettings,
   onOpenAppSettings,
@@ -68,6 +82,8 @@ export default function SidebarDrawer({
   const [searchQuery, setSearchQuery] = useState('');
   const [conversations, setConversations] = useState([]);
   const [loadingHistory, setLoadingHistory] = useState(false);
+  const [deletingConvId, setDeletingConvId] = useState(null);
+  const [historyNotice, setHistoryNotice] = useState(null);
   const [isRendered, setIsRendered] = useState(isOpen);
   const [isSearchFocused, setIsSearchFocused] = useState(false);
 
@@ -205,6 +221,53 @@ export default function SidebarDrawer({
     const title = (c.title || c.preview || '').toLowerCase();
     return title.includes(q);
   });
+
+  const handleDeleteConversation = (item, idx) => {
+    const cid = item?.conversation_id || item?.session_id || `hist-${idx}`;
+    if (!cid || deletingConvId) return;
+    const title = item?.title || item?.preview || 'Pilgrimage Consultation';
+    Alert.alert(
+      'Delete Conversation',
+      `Are you sure you want to permanently delete "${title}" and its associated messages?`,
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Delete',
+          style: 'destructive',
+          onPress: async () => {
+            setDeletingConvId(cid);
+            setHistoryNotice(null);
+            try {
+              if (user) {
+                await deleteSavedConversation(cid);
+              } else {
+                await deleteGuestChatHistory(cid);
+                const removedLocal = await deleteLocalGuestConversation(cid);
+                if (!removedLocal) {
+                  throw new Error('Could not remove local guest conversation.');
+                }
+              }
+              setConversations((prev) =>
+                prev.filter((c) => (c.conversation_id || c.session_id) !== cid)
+              );
+              if (typeof onDeleteConversation === 'function') {
+                await onDeleteConversation(cid);
+              } else {
+                await chatManager.handleConversationDeleted(cid);
+              }
+              setHistoryNotice({ type: 'success', text: `Deleted "${title}".` });
+            } catch (err) {
+              const errMsg = err?.message || 'Could not delete conversation.';
+              setHistoryNotice({ type: 'error', text: errMsg });
+              Alert.alert('Delete Failed', errMsg);
+            } finally {
+              setDeletingConvId(null);
+            }
+          },
+        },
+      ]
+    );
+  };
 
   if (!isRendered) {
     return null;
@@ -417,45 +480,81 @@ export default function SidebarDrawer({
                   filteredConversations.slice(0, 5).map((item, idx) => {
                     const cid = item.conversation_id || item.session_id || `hist-${idx}`;
                     const isActive = cid === currentSessionId;
+                    const isDeleting = deletingConvId === cid;
+                    const titleText = item.title || item.preview || 'Pilgrimage Consultation';
                     const dateStr = item.updated_at || item.created_at;
                     const formattedDate = dateStr
                       ? new Date(dateStr).toLocaleDateString([], { month: 'short', day: 'numeric' })
                       : '';
 
                     return (
-                      <TouchableOpacity
+                      <View
                         key={cid}
                         style={[styles.conversationItem, isActive && styles.conversationItemActive]}
-                        onPress={() => {
-                          onClose();
-                          if (onSelectConversation) onSelectConversation(item);
-                        }}
-                        activeOpacity={0.7}
-                        accessibilityLabel={`Resume conversation ${item.title || 'Consultation'}`}
                       >
-                        <MessageSquareIcon
-                          size={14}
-                          color={isActive ? colors.royalPlum : colors.textSecondary}
-                          strokeWidth={isActive ? 2.2 : 1.8}
-                        />
-                        <View style={styles.conversationInfo}>
-                          <Text
-                            style={[
-                              styles.conversationTitle,
-                              isActive && styles.conversationTitleActive,
-                            ]}
-                            numberOfLines={1}
-                          >
-                            {item.title || item.preview || 'Pilgrimage Consultation'}
-                          </Text>
-                          {formattedDate ? (
-                            <Text style={styles.conversationDate}>{formattedDate}</Text>
-                          ) : null}
-                        </View>
-                      </TouchableOpacity>
+                        <TouchableOpacity
+                          style={styles.conversationTapArea}
+                          onPress={() => {
+                            onClose();
+                            if (onSelectConversation) onSelectConversation(item);
+                          }}
+                          activeOpacity={0.7}
+                          accessibilityLabel={`Resume conversation ${titleText}`}
+                        >
+                          <MessageSquareIcon
+                            size={14}
+                            color={isActive ? colors.royalPlum : colors.textSecondary}
+                            strokeWidth={isActive ? 2.2 : 1.8}
+                          />
+                          <View style={styles.conversationInfo}>
+                            <Text
+                              style={[
+                                styles.conversationTitle,
+                                isActive && styles.conversationTitleActive,
+                              ]}
+                              numberOfLines={1}
+                            >
+                              {titleText}
+                            </Text>
+                            {formattedDate ? (
+                              <Text style={styles.conversationDate}>{formattedDate}</Text>
+                            ) : null}
+                          </View>
+                        </TouchableOpacity>
+                        <TouchableOpacity
+                          style={[styles.conversationDeleteBtn, isDeleting && { opacity: 0.45 }]}
+                          disabled={isDeleting}
+                          onPress={() => handleDeleteConversation(item, idx)}
+                          accessibilityLabel={`Delete conversation ${titleText}`}
+                          hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                        >
+                          <TrashIcon size={13} color={isDeleting ? colors.textMuted : '#991B1B'} />
+                        </TouchableOpacity>
+                      </View>
                     );
                   })
                 )}
+                {historyNotice ? (
+                  <View
+                    style={[
+                      styles.historyNoticeBanner,
+                      historyNotice.type === 'error'
+                        ? styles.historyNoticeError
+                        : styles.historyNoticeSuccess,
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        styles.historyNoticeText,
+                        historyNotice.type === 'error'
+                          ? styles.historyNoticeErrorText
+                          : styles.historyNoticeSuccessText,
+                      ]}
+                    >
+                      {historyNotice.text}
+                    </Text>
+                  </View>
+                ) : null}
               </View>
             </View>
 
@@ -1052,12 +1151,47 @@ const styles = StyleSheet.create({
   conversationItem: {
     flexDirection: 'row',
     alignItems: 'center',
-    paddingVertical: 8,
+    paddingVertical: 6,
     paddingHorizontal: 8,
     borderRadius: 8,
-    gap: 10,
+    gap: 6,
     marginBottom: 2,
     minHeight: 38,
+  },
+  conversationTapArea: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    minWidth: 0,
+  },
+  conversationDeleteBtn: {
+    padding: 4,
+    borderRadius: 6,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  historyNoticeBanner: {
+    marginTop: 6,
+    paddingVertical: 6,
+    paddingHorizontal: 8,
+    borderRadius: 6,
+  },
+  historyNoticeSuccess: {
+    backgroundColor: '#ECFDF5',
+  },
+  historyNoticeError: {
+    backgroundColor: '#FEE2E2',
+  },
+  historyNoticeText: {
+    fontSize: 11,
+    fontWeight: '600',
+  },
+  historyNoticeSuccessText: {
+    color: '#065F46',
+  },
+  historyNoticeErrorText: {
+    color: '#991B1B',
   },
   conversationItemActive: {
     backgroundColor: colors.softPlum,

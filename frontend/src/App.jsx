@@ -812,7 +812,7 @@ export default function App() {
           setIsHistoryOpen(false);
         }}
         onLogout={handleLogout}
-        activeSessionId={activeConversation?.conversation_id || null}
+        activeSessionId={activeConversation?.conversation_id || activeChatSessionId}
       />
 
       {/* Passwordless Email Auth Modal */}
@@ -887,6 +887,11 @@ export default function App() {
               handleStartBooking(normalizeBookingHandoffPayload(itineraryData));
             }}
             onLoadConversation={handleOpenConversation}
+            onConversationDeleted={(deletedId) => {
+              if ((activeConversation?.conversation_id || activeChatSessionId) === deletedId) {
+                handleStartFreshChat();
+              }
+            }}
           />
         </Suspense>
       )}

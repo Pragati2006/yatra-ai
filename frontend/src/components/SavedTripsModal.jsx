@@ -21,6 +21,7 @@ export default function SavedTripsModal({
   user,
   onLoadItinerary,
   onLoadConversation,
+  onConversationDeleted,
 }) {
   const { t } = useLanguage();
   const [activeTab, setActiveTab] = useState('bookings'); // 'profile' | 'conversations' | 'itineraries' | 'bookings'
@@ -31,6 +32,9 @@ export default function SavedTripsModal({
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
   const [transferMsg, setTransferMsg] = useState('');
+  const [statusNotice, setStatusNotice] = useState(null);
+  const [deletingItemKey, setDeletingItemKey] = useState(null);
+  const [pendingDeleteItem, setPendingDeleteItem] = useState(null);
   const [selectedPass, setSelectedPass] = useState(null);
 
   const guestSessionId = typeof window !== 'undefined' ? sessionStorage.getItem('yatra_session_id') : null;
@@ -73,14 +77,9 @@ export default function SavedTripsModal({
 
   if (!isOpen) return null;
 
-  const handleDeleteItinerary = async (id, title) => {
-    if (!window.confirm(`Delete saved trip "${title}"?`)) return;
-    try {
-      await deleteSavedItinerary(id);
-      setItineraries((prev) => prev.filter((item) => item.itinerary_id !== id));
-    } catch (err) {
-      alert(`Failed to delete itinerary: ${err.message || 'Error'}`);
-    }
+  const handleDeleteItinerary = (id, title) => {
+    if (!id || deletingItemKey) return;
+    setPendingDeleteItem({ type: 'itinerary', id, title: title || 'Saved Itinerary' });
   };
 
   const handleOpenConversation = async (conv) => {
@@ -102,17 +101,42 @@ export default function SavedTripsModal({
       }
       onClose();
     } catch (err) {
-      alert(`Failed to open conversation: ${err.message || 'Unknown error'}`);
+      setStatusNotice({ type: 'error', text: `Failed to open conversation: ${err.message || 'Unknown error'}` });
     }
   };
 
-  const handleDeleteConversation = async (id, title) => {
-    if (!window.confirm(`Delete saved chat "${title}"?`)) return;
+  const handleDeleteConversation = (id, title) => {
+    if (!id || deletingItemKey) return;
+    setPendingDeleteItem({ type: 'conversation', id, title: title || 'Saved Conversation' });
+  };
+
+  const handleConfirmPendingDelete = async () => {
+    if (!pendingDeleteItem || deletingItemKey) return;
+    const { type, id, title } = pendingDeleteItem;
+    const lockKey = `${type}:${id}`;
+    setDeletingItemKey(lockKey);
+    setStatusNotice(null);
     try {
-      await deleteSavedConversation(id);
-      setConversations((prev) => prev.filter((item) => item.conversation_id !== id));
+      if (type === 'itinerary') {
+        await deleteSavedItinerary(id);
+        setItineraries((prev) => prev.filter((item) => item.itinerary_id !== id));
+        setStatusNotice({ type: 'success', text: `Deleted itinerary "${title}". Separate booking records remain preserved.` });
+      } else {
+        await deleteSavedConversation(id);
+        setConversations((prev) => prev.filter((item) => item.conversation_id !== id));
+        if (onConversationDeleted) {
+          onConversationDeleted(id);
+        }
+        setStatusNotice({ type: 'success', text: `Deleted conversation "${title}".` });
+      }
+      setPendingDeleteItem(null);
     } catch (err) {
-      alert(`Failed to delete conversation: ${err.message || 'Error'}`);
+      setStatusNotice({
+        type: 'error',
+        text: err?.response?.data?.detail || err?.message || `Failed to delete ${type}.`,
+      });
+    } finally {
+      setDeletingItemKey(null);
     }
   };
 
@@ -285,6 +309,36 @@ export default function SavedTripsModal({
           {transferMsg && (
             <div style={{ background: '#F0FFF4', color: '#276749', padding: '0.75rem', borderRadius: '8px', fontSize: '0.85rem', marginBottom: '1rem', border: '1px solid #C6F6D5' }}>
               {transferMsg}
+            </div>
+          )}
+
+          {statusNotice && (
+            <div
+              role="status"
+              data-testid="saved-trips-status-notice"
+              style={{
+                background: statusNotice.type === 'error' ? '#FFF5F5' : '#F0FFF4',
+                color: statusNotice.type === 'error' ? '#C53030' : '#276749',
+                padding: '0.7rem 0.85rem',
+                borderRadius: '8px',
+                fontSize: '0.83rem',
+                marginBottom: '1rem',
+                border: `1px solid ${statusNotice.type === 'error' ? '#FEB2B2' : '#C6F6D5'}`,
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: '8px',
+              }}
+            >
+              <span>{statusNotice.text}</span>
+              <button
+                type="button"
+                onClick={() => setStatusNotice(null)}
+                aria-label="Dismiss notice"
+                style={{ background: 'transparent', border: 'none', color: 'inherit', cursor: 'pointer', fontWeight: 700 }}
+              >
+                ×
+              </button>
             </div>
           )}
 
@@ -629,6 +683,7 @@ export default function SavedTripsModal({
                             <button
                               type="button"
                               data-testid={`delete-saved-trip-btn-${itin.itinerary_id}`}
+                              disabled={deletingItemKey === `itinerary:${itin.itinerary_id}`}
                               onClick={() => handleDeleteItinerary(itin.itinerary_id, itin.title)}
                               style={{
                                 background: '#FFF5F5',
@@ -637,10 +692,11 @@ export default function SavedTripsModal({
                                 borderRadius: '6px',
                                 padding: '0.4rem 0.65rem',
                                 fontSize: '0.78rem',
-                                cursor: 'pointer',
+                                cursor: deletingItemKey === `itinerary:${itin.itinerary_id}` ? 'not-allowed' : 'pointer',
+                                opacity: deletingItemKey === `itinerary:${itin.itinerary_id}` ? 0.6 : 1,
                               }}
                             >
-                              Delete
+                              {deletingItemKey === `itinerary:${itin.itinerary_id}` ? 'Deleting...' : 'Delete'}
                             </button>
                           )}
                         </div>
@@ -781,6 +837,7 @@ export default function SavedTripsModal({
                           <button
                             type="button"
                             data-testid="delete-conversation-btn"
+                            disabled={deletingItemKey === `conversation:${conv.conversation_id}`}
                             onClick={(e) => {
                               e.stopPropagation();
                               handleDeleteConversation(conv.conversation_id, conv.title);
@@ -792,11 +849,12 @@ export default function SavedTripsModal({
                               borderRadius: '6px',
                               padding: '0.45rem 0.75rem',
                               fontSize: '0.78rem',
-                              cursor: 'pointer',
+                              cursor: deletingItemKey === `conversation:${conv.conversation_id}` ? 'not-allowed' : 'pointer',
+                              opacity: deletingItemKey === `conversation:${conv.conversation_id}` ? 0.6 : 1,
                             }}
                             title="Delete this saved conversation"
                           >
-                            Delete
+                            {deletingItemKey === `conversation:${conv.conversation_id}` ? 'Deleting...' : 'Delete'}
                           </button>
                         </div>
                       </div>
@@ -1029,6 +1087,84 @@ export default function SavedTripsModal({
                   <span>Print Demo Pass</span>
                 </button>
               </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {pendingDeleteItem && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          data-testid="saved-trips-delete-confirm-modal"
+          style={{
+            position: 'fixed',
+            inset: 0,
+            backgroundColor: 'rgba(30, 8, 12, 0.65)',
+            zIndex: 1150,
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: '1rem',
+          }}
+        >
+          <div
+            style={{
+              background: '#FFFFFF',
+              borderRadius: '14px',
+              maxWidth: '410px',
+              width: '100%',
+              padding: '1.25rem',
+              border: '1.5px solid #E5D2AD',
+              boxShadow: '0 20px 45px rgba(0,0,0,0.35)',
+            }}
+          >
+            <h3 style={{ margin: '0 0 8px', color: '#991B1B', fontSize: '1.05rem' }}>
+              Delete {pendingDeleteItem.type === 'itinerary' ? 'Saved Itinerary' : 'Conversation'}?
+            </h3>
+            <p style={{ margin: '0 0 1rem', fontSize: '0.86rem', color: '#4A3B32', lineHeight: 1.5 }}>
+              Permanently delete <strong>{pendingDeleteItem.title}</strong>?{' '}
+              {pendingDeleteItem.type === 'itinerary'
+                ? 'This removes the saved itinerary and collaborator shares without deleting separate booking records.'
+                : 'This permanently deletes this conversation and its messages.'}
+            </p>
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px' }}>
+              <button
+                type="button"
+                data-testid="saved-trips-cancel-delete-btn"
+                disabled={Boolean(deletingItemKey)}
+                onClick={() => setPendingDeleteItem(null)}
+                style={{
+                  background: '#FFFDF9',
+                  border: '1px solid #E5D2AD',
+                  borderRadius: '8px',
+                  padding: '0.45rem 0.9rem',
+                  fontSize: '0.82rem',
+                  fontWeight: 600,
+                  cursor: deletingItemKey ? 'not-allowed' : 'pointer',
+                }}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                data-testid="saved-trips-confirm-delete-btn"
+                disabled={Boolean(deletingItemKey)}
+                onClick={handleConfirmPendingDelete}
+                style={{
+                  background: '#991B1B',
+                  color: '#FFFFFF',
+                  border: 'none',
+                  borderRadius: '8px',
+                  padding: '0.45rem 0.95rem',
+                  fontSize: '0.82rem',
+                  fontWeight: 700,
+                  cursor: deletingItemKey ? 'not-allowed' : 'pointer',
+                  opacity: deletingItemKey ? 0.7 : 1,
+                }}
+              >
+                {deletingItemKey ? 'Deleting...' : 'Delete Permanently'}
+              </button>
             </div>
           </div>
         </div>

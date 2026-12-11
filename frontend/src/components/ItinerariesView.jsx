@@ -238,6 +238,8 @@ export default function ItinerariesView({
 
   // Delete confirmation modal
   const [deleteTarget, setDeleteTarget] = useState(null);
+  const [deletingItineraryId, setDeletingItineraryId] = useState(null);
+  const [statusNotice, setStatusNotice] = useState(null);
 
   // Create modal
   const [showCreateModal, setShowCreateModal] = useState(false);
@@ -546,22 +548,26 @@ export default function ItinerariesView({
   };
 
   const handleConfirmDelete = async () => {
-    if (!deleteTarget) return;
-    setLoading(true);
+    if (!deleteTarget || deletingItineraryId) return;
+    const targetId = deleteTarget.itinerary_id;
+    const targetTitle = deleteTarget.title || 'Itinerary';
+    setDeletingItineraryId(targetId);
     setError(null);
+    setStatusNotice(null);
     try {
-      await deleteItineraryById(deleteTarget.itinerary_id);
-      if (selectedId === deleteTarget.itinerary_id) {
+      await deleteItineraryById(targetId);
+      if (selectedId === targetId) {
         setSelectedId(null);
         setSelectedDetail(null);
       }
       setDeleteTarget(null);
       await loadList();
+      setStatusNotice(`Deleted "${targetTitle}". Separate booking records remain preserved.`);
     } catch (err) {
       setError(err?.response?.data?.detail || 'Failed to delete itinerary.');
       setDeleteTarget(null);
     } finally {
-      setLoading(false);
+      setDeletingItineraryId(null);
     }
   };
 
@@ -1724,6 +1730,13 @@ export default function ItinerariesView({
         </div>
       )}
 
+      {statusNotice && (
+        <div data-testid="itineraries-status-banner" style={{ background: '#ECFDF5', border: '1px solid #A7F3D0', color: '#065F46', padding: '0.75rem 1rem', borderRadius: '12px', marginBottom: '1rem', fontWeight: 600, fontSize: '0.85rem', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
+          <span>{statusNotice}</span>
+          <button type="button" onClick={() => setStatusNotice(null)} aria-label="Dismiss" style={{ background: 'none', border: 'none', color: 'inherit', cursor: 'pointer', fontWeight: 800 }}>×</button>
+        </div>
+      )}
+
       {!user ? (
         <div style={{ display: 'flex', flexDirection: 'column', gap: '1.1rem' }}>
           {/* Guest Itinerary Generator (No Login Required) */}
@@ -2082,8 +2095,11 @@ export default function ItinerariesView({
                       <button
                         type="button"
                         data-testid={`delete-itinerary-btn-${item.itinerary_id}`}
-                        onClick={() => setDeleteTarget(item)}
-                        style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', padding: '0.42rem 0.6rem', borderRadius: '8px', background: '#FEE2E2', color: '#991B1B', border: 'none', fontWeight: 700, fontSize: '0.78rem', cursor: 'pointer' }}
+                        disabled={deletingItineraryId === item.itinerary_id}
+                        onClick={() => {
+                          if (!deletingItineraryId) setDeleteTarget(item);
+                        }}
+                        style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', padding: '0.42rem 0.6rem', borderRadius: '8px', background: '#FEE2E2', color: '#991B1B', border: 'none', fontWeight: 700, fontSize: '0.78rem', cursor: deletingItineraryId === item.itinerary_id ? 'not-allowed' : 'pointer', opacity: deletingItineraryId === item.itinerary_id ? 0.6 : 1 }}
                       >
                         <Trash2 size={13} />
                       </button>
@@ -2105,11 +2121,11 @@ export default function ItinerariesView({
           <div style={{ background: '#FFFCF9', borderRadius: '16px', padding: '1.25rem', maxWidth: '400px', width: '100%', border: '1.5px solid #E9DED6' }}>
             <h3 style={{ margin: '0 0 6px', color: '#991B1B' }}>Delete Itinerary?</h3>
             <p style={{ margin: '0 0 1rem', fontSize: '0.86rem', color: '#5D4B4F' }}>
-              Are you sure you want to permanently delete <strong>{deleteTarget.title}</strong>? Shared collaborator access will also be removed.
+              Are you sure you want to permanently delete <strong>{deleteTarget.title}</strong>? Shared collaborator access will also be removed, while separate booking records remain intact.
             </p>
             <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px' }}>
-              <button type="button" onClick={() => setDeleteTarget(null)} style={{ padding: '0.45rem 0.9rem', borderRadius: '8px', border: '1px solid #E9DED6', background: '#FFF', fontWeight: 700, cursor: 'pointer' }}>Cancel</button>
-              <button type="button" data-testid="confirm-delete-itinerary-btn" onClick={handleConfirmDelete} style={{ padding: '0.45rem 0.9rem', borderRadius: '8px', border: 'none', background: '#991B1B', color: '#FFF', fontWeight: 800, cursor: 'pointer' }}>Delete</button>
+              <button type="button" disabled={Boolean(deletingItineraryId)} onClick={() => setDeleteTarget(null)} style={{ padding: '0.45rem 0.9rem', borderRadius: '8px', border: '1px solid #E9DED6', background: '#FFF', fontWeight: 700, cursor: deletingItineraryId ? 'not-allowed' : 'pointer' }}>Cancel</button>
+              <button type="button" data-testid="confirm-delete-itinerary-btn" disabled={Boolean(deletingItineraryId)} onClick={handleConfirmDelete} style={{ padding: '0.45rem 0.9rem', borderRadius: '8px', border: 'none', background: '#991B1B', color: '#FFF', fontWeight: 800, cursor: deletingItineraryId ? 'not-allowed' : 'pointer', opacity: deletingItineraryId ? 0.7 : 1 }}>{deletingItineraryId ? 'Deleting...' : 'Delete'}</button>
             </div>
           </div>
         </div>

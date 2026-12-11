@@ -1279,6 +1279,35 @@ export const getSavedConversation = async (conversationId) => {
   return response.data;
 };
 
+export const deleteGuestChatHistory = async (sessionId) => {
+  const sid = String(sessionId || '').trim();
+  if (!sid) {
+    throw new Error('Conversation session identifier is required.');
+  }
+  const guestTok = getGuestSessionToken(sid);
+  if (!guestTok) {
+    return { status: 'local_only', session_id: sid };
+  }
+  try {
+    const response = await client.delete(`/api/chat/history/${encodeURIComponent(sid)}`, {
+      headers: {
+        'X-Guest-Session-Token': guestTok,
+      },
+    });
+    const data = response.data || {};
+    if (data.status === 'success' || data.already_absent === true) {
+      clearGuestSessionToken(sid);
+    }
+    return data;
+  } catch (err) {
+    if (err?.response?.status === 404 && err?.response?.data?.already_absent === true) {
+      clearGuestSessionToken(sid);
+      return { status: 'success', already_absent: true, session_id: sid };
+    }
+    throw err;
+  }
+};
+
 export const deleteSavedConversation = async (conversationId) => {
   const response = await client.delete(`/api/auth/saved-conversation/${encodeURIComponent(conversationId)}`);
   return response.data;
@@ -1387,6 +1416,7 @@ export default {
   getSavedConversations,
   getSavedConversation,
   deleteSavedConversation,
+  deleteGuestChatHistory,
   getLocalGuestConversations,
   saveLocalGuestConversation,
   deleteLocalGuestConversation,

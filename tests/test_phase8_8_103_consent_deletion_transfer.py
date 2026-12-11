@@ -732,6 +732,117 @@ class TestPhase88103Remediation(unittest.TestCase):
         self.assertEqual(st_pub, 200)
         self.assertNotIn("no-store", (hdr_pub.get("cache-control") or ""))
 
+    def test_05_transfer_rollback_preserves_source_session_and_ordinary_delete_parity(self):
+        alice, _ = self._login("rollback.alice@example.com")
+
+        # Seed unrelated saved conversation, itinerary, and booking that must remain untouched
+        keep_sess = session_store.create_session("conv-unrelated-keep", user_id=alice["user_id"], db_path=self.sess_db)
+        session_store.add_message("conv-unrelated-keep", "user", "Unrelated question", db_path=self.sess_db)
+        self.iso_auth.save_conversation(
+            user_id=alice["user_id"],
+            conversation_id="conv-unrelated-keep",
+            title="Unrelated Saved Chat",
+            messages=[{"role": "user", "content": "Unrelated question"}],
+        )
+        self.iso_auth.save_itinerary(
+            user_id=alice["user_id"],
+            title="Unrelated Trip",
+            itinerary_data={"destination": "Katra", "duration_days": 2, "days": []},
+        )
+        self.iso_auth.save_booking(
+            user_id=alice["user_id"],
+            booking_data={
+                "booking_id": "BK-KEEP-103",
+                "user_name": "Alice",
+                "pax_count": 1,
+                "slot_date": "2026-12-28",
+                "slot_time": "08:00 AM",
+                "category": "General",
+                "status": "CONFIRMED",
+                "total_price": 500.0,
+                "pilgrims": [{"name": "Alice", "age": 29}],
+                "has_minors": False,
+                "minor_guardian_acknowledged": False,
+            },
+        )
+        self.assertIsNotNone(keep_sess)
+
+        # Exercise BOTH rollback compensation handlers:
+        #   (a) Generic Exception handler (update_session_user -> RuntimeError)
+        #   (b) sqlite3.IntegrityError handler (update_session_user -> sqlite3.IntegrityError)
+        for idx, exc_obj in enumerate(
+            [RuntimeError("db fail"), sqlite3.IntegrityError("constraint fail")], start=1
+        ):
+            g_sid = f"g-rollback-case-{idx}"
+            g_rec = session_store.create_session(g_sid, db_path=self.sess_db)
+            g_tok = g_rec["guest_session_token"]
+            session_store.add_message(g_sid, "user", f"Preserve message {idx}", db_path=self.sess_db)
+            session_store.add_message(g_sid, "assistant", f"Preserve reply {idx}", db_path=self.sess_db)
+
+            with patch.object(session_store, "update_session_user", side_effect=exc_obj):
+                with self.assertRaises((RuntimeError, PermissionError)):
+                    self.iso_auth.transfer_guest_conversation_to_user(
+                        alice["user_id"],
+                        g_sid,
+                        guest_token=g_tok,
+                        sessions_db_path=self.sess_db,
+                    )
+
+            # Temporary saved_conversations entry rolled back, while original source session & messages stay intact!
+            self.assertIsNone(self.iso_auth.get_saved_conversation(alice["user_id"], g_sid))
+            preserved_sess = session_store.get_session(g_sid, db_path=self.sess_db)
+            self.assertIsNotNone(preserved_sess)
+            self.assertEqual(preserved_sess.get("user_id"), alice["user_id"])
+            preserved_msgs = session_store.get_messages(g_sid, db_path=self.sess_db)
+            self.assertEqual(len(preserved_msgs), 2)
+            self.assertEqual(preserved_msgs[0]["content"], f"Preserve message {idx}")
+
+            # Retry after clearing failure succeeds cleanly with zero duplicate rows
+            retried = self.iso_auth.transfer_guest_conversation_to_user(
+                alice["user_id"],
+                g_sid,
+                guest_token=g_tok,
+                sessions_db_path=self.sess_db,
+            )
+            self.assertIsNotNone(retried)
+            self.assertEqual(retried["conversation_id"], g_sid)
+            with sqlite3.connect(self.auth_db) as conn:
+                cnt = conn.execute(
+                    "SELECT COUNT(*) FROM saved_conversations WHERE conversation_id = ? AND user_id = ?",
+                    (g_sid, alice["user_id"]),
+                ).fetchone()[0]
+                self.assertEqual(cnt, 1)
+
+        # Ordinary deletion (default delete_session_history=True) deletes saved conversation + session/messages
+        self.assertTrue(self.iso_auth.delete_saved_conversation(alice["user_id"], "g-rollback-case-1"))
+        self.assertIsNone(self.iso_auth.get_saved_conversation(alice["user_id"], "g-rollback-case-1"))
+        self.assertIsNone(session_store.get_session("g-rollback-case-1", db_path=self.sess_db))
+        self.assertEqual(session_store.get_messages("g-rollback-case-1", db_path=self.sess_db), [])
+
+        # Sibling/unrelated conversation, session, messages, itinerary, and booking remain intact
+        self.assertIsNotNone(self.iso_auth.get_saved_conversation(alice["user_id"], "conv-unrelated-keep"))
+        self.assertIsNotNone(session_store.get_session("conv-unrelated-keep", db_path=self.sess_db))
+        self.assertEqual(len(session_store.get_messages("conv-unrelated-keep", db_path=self.sess_db)), 1)
+        self.assertEqual(len(self.iso_auth.get_saved_itineraries(alice["user_id"])), 1)
+        self.assertEqual(len(self.iso_auth.get_user_bookings(alice["user_id"])), 1)
+
+        # MongoDB parity check (mocked): delete_session_history=False skips session_store.delete_session
+        mongo_svc = AuthService(db_path=self.auth_db)
+        mongo_svc.is_mongodb = lambda: True
+        with patch.object(mongo_store, "delete_saved_conversation", return_value=True) as mock_m_del, \
+             patch.object(session_store, "get_session", return_value={"session_id": "m-sid", "user_id": "u1"}), \
+             patch.object(session_store, "delete_session") as mock_s_del:
+            self.assertTrue(mongo_svc.delete_saved_conversation("u1", "m-sid", delete_session_history=False))
+            mock_m_del.assert_called_once_with("u1", "m-sid")
+            mock_s_del.assert_not_called()
+
+        with patch.object(mongo_store, "delete_saved_conversation", return_value=True) as mock_m_del2, \
+             patch.object(session_store, "get_session", return_value={"session_id": "m-sid", "user_id": "u1"}), \
+             patch.object(session_store, "delete_session", return_value=True) as mock_s_del2:
+            self.assertTrue(mongo_svc.delete_saved_conversation("u1", "m-sid"))
+            mock_m_del2.assert_called_once_with("u1", "m-sid")
+            mock_s_del2.assert_called_once_with("m-sid")
+
 
 if __name__ == "__main__":
     unittest.main()

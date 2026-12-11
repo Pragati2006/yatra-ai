@@ -399,6 +399,7 @@ async function request(endpoint, options = {}) {
     'Content-Type': 'application/json',
     'Accept': 'application/json',
     'X-Client-Platform': 'android-react-native',
+    'X-Requested-With': 'XMLHttpRequest',
     ...headers,
   };
 
@@ -448,6 +449,7 @@ async function request(endpoint, options = {}) {
   const fetchOptionsBase = {
     method,
     headers: requestHeaders,
+    credentials: 'omit',
   };
 
   if (body && (method === 'POST' || method === 'PUT' || method === 'PATCH' || method === 'DELETE')) {
@@ -1237,6 +1239,50 @@ export const saveConversation = async (title, messages, conversation_id = null, 
   });
 };
 
+export const deleteSavedConversation = async (conversationId) => {
+  const cid = String(conversationId || '').trim();
+  if (!cid) {
+    throw new Error('Conversation identifier is required.');
+  }
+  clearUserSessionCaches();
+  return request(`/api/auth/saved-conversation/${encodeURIComponent(cid)}`, {
+    method: 'DELETE',
+  });
+};
+
+export const deleteGuestChatHistory = async (sessionId) => {
+  const sid = String(sessionId || '').trim();
+  if (!sid) {
+    throw new Error('Conversation session identifier is required.');
+  }
+  const guestTok = typeof getGuestSessionToken === 'function' ? await getGuestSessionToken(sid) : null;
+  if (!guestTok) {
+    return { status: 'local_only', session_id: sid };
+  }
+  try {
+    const res = await request(`/api/chat/history/${encodeURIComponent(sid)}`, {
+      method: 'DELETE',
+      headers: {
+        'X-Guest-Session-Token': guestTok,
+      },
+    });
+    if (res?.status === 'success' || res?.already_absent === true) {
+      if (typeof clearGuestSessionTokens === 'function') {
+        await clearGuestSessionTokens(sid);
+      }
+    }
+    return res;
+  } catch (err) {
+    if (err?.status === 404 && err?.data?.already_absent === true) {
+      if (typeof clearGuestSessionTokens === 'function') {
+        await clearGuestSessionTokens(sid);
+      }
+      return { status: 'success', already_absent: true, session_id: sid };
+    }
+    throw err;
+  }
+};
+
 export const getSavedBookings = async () => {
   return request('/api/auth/saved-bookings');
 };
@@ -1264,9 +1310,12 @@ export const fetchBookingPdf = async (bookingId) => {
 
   const response = await fetch(url, {
     method: 'GET',
+    credentials: 'omit',
     headers: {
       Authorization: `Bearer ${token}`,
       Accept: 'application/pdf',
+      'X-Client-Platform': 'android-react-native',
+      'X-Requested-With': 'XMLHttpRequest',
     },
   });
 
@@ -1381,6 +1430,8 @@ export default {
   getSavedConversations,
   getSavedConversation,
   saveConversation,
+  deleteSavedConversation,
+  deleteGuestChatHistory,
   getSavedBookings,
   saveBooking,
   fetchBookingPdf,

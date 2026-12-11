@@ -2117,20 +2117,47 @@ class AuthService:
             conn.commit()
             return True
 
-    def delete_saved_conversation(self, user_id: str, conversation_id: str) -> bool:
-        """Deletes a saved conversation strictly verifying user ownership."""
+    def delete_saved_conversation(
+        self,
+        user_id: str,
+        conversation_id: str,
+        delete_session_history: bool = True,
+    ) -> bool:
+        """Deletes a saved conversation strictly verifying ownership, optionally removing owned session history."""
+        clean_uid = str(user_id or "").strip()
+        clean_cid = str(conversation_id or "").strip()
+        if not clean_uid or not clean_cid:
+            return False
+
         if self.is_mongodb():
             from agents import mongo_store
-            return mongo_store.delete_saved_conversation(user_id, conversation_id)
+            deleted = mongo_store.delete_saved_conversation(clean_uid, clean_cid)
+        else:
+            with sqlite3.connect(self.db_path, timeout=10.0) as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    "DELETE FROM saved_conversations WHERE conversation_id = ? AND user_id = ?",
+                    (clean_cid, clean_uid),
+                )
+                conn.commit()
+                deleted = cursor.rowcount > 0
 
-        with sqlite3.connect(self.db_path, timeout=10.0) as conn:
-            cursor = conn.cursor()
-            cursor.execute(
-                "DELETE FROM saved_conversations WHERE conversation_id = ? AND user_id = ?",
-                (conversation_id, user_id),
-            )
-            conn.commit()
-            return cursor.rowcount > 0
+        if not delete_session_history:
+            return deleted
+
+        # Also delete the associated active chat session + messages if strictly owned by this user
+        # (or unowned after verified saved-conversation deletion), never touching bookings/other users.
+        try:
+            from agents import session_store
+            sess = session_store.get_session(clean_cid)
+            sess_owner = sess.get("user_id") if isinstance(sess, dict) else None
+            if sess_owner == clean_uid or (deleted and not sess_owner):
+                if session_store.delete_session(clean_cid):
+                    deleted = True
+        except Exception as exc:
+            logger.debug("Optional session cleanup after conversation delete skipped: %s", exc)
+
+        return deleted
 
     # -------------------------------------------------------------------------
     # E. Account-Linked Mock Bookings
@@ -2571,14 +2598,14 @@ class AuthService:
             except sqlite3.IntegrityError as exc:
                 if not existed_before:
                     try:
-                        self.delete_saved_conversation(user_id, sid)
+                        self.delete_saved_conversation(user_id, sid, delete_session_history=False)
                     except Exception:
                         pass
                 raise PermissionError("Access denied: conversation already belongs to another user.") from exc
             except Exception:
                 if not existed_before:
                     try:
-                        self.delete_saved_conversation(user_id, sid)
+                        self.delete_saved_conversation(user_id, sid, delete_session_history=False)
                     except Exception:
                         pass
                 raise

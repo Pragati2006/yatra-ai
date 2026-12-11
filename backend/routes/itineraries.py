@@ -40,7 +40,7 @@ from agents.itinerary_editor import (
     generate_structured_itinerary_payload,
     preview_itinerary_edit,
 )
-from backend.routes.auth import require_authenticated_user
+from backend.routes.auth import require_authenticated_user, validate_resource_id
 
 logger = logging.getLogger(__name__)
 
@@ -427,14 +427,15 @@ def get_itinerary_detail(itinerary_id: str, request: Request):
 @router.delete("/{itinerary_id}")
 def delete_itinerary(itinerary_id: str, request: Request):
     user = require_authenticated_user(request)
+    clean_id = validate_resource_id(itinerary_id, "itinerary")
     try:
-        deleted = itinerary_collab_service.delete_itinerary(user["user_id"], itinerary_id)
+        deleted = itinerary_collab_service.delete_itinerary(user["user_id"], clean_id)
         if not deleted:
             raise HTTPException(status_code=404, detail="Itinerary not found.")
         return {
             "status": "success",
             "message": "Itinerary deleted.",
-            "itinerary_id": itinerary_id,
+            "itinerary_id": clean_id,
         }
     except (CollabServiceError, ItineraryEditValidationError) as exc:
         _raise_collab_http_error(exc)

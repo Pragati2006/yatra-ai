@@ -423,6 +423,12 @@ export default function ChatScreen({ navigation, route }) {
         onClose={() => setDrawerOpen(false)}
         onNewChat={handleStartNewChat}
         onSelectConversation={handleSelectConversation}
+        onDeleteConversation={async (deletedId) => {
+          if (sessionId === deletedId) {
+            stopAndroidSpeech({ speech: Speech });
+          }
+          await chatManager.handleConversationDeleted(deletedId);
+        }}
         onNavigate={(screen) => navigation.navigate(screen)}
         onOpenSettings={() => setModalVisible(true)}
         onOpenAppSettings={() => navigation.navigate('ApplicationSettings')}

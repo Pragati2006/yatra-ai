@@ -13,9 +13,19 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { colors } from '../theme/colors';
 import { spacing } from '../theme/spacing';
 import Header from '../components/Header';
-import { MessageSquareIcon, ClockIcon, PlusIcon } from '../components/Icons';
-import { fetchChatHistory } from '../services/api';
-import { getLocalChatMessages, getLocalGuestConversations } from '../utils/storage';
+import { MessageSquareIcon, ClockIcon, PlusIcon, TrashIcon } from '../components/Icons';
+import {
+  fetchChatHistory,
+  deleteSavedConversation,
+  deleteGuestChatHistory,
+} from '../services/api';
+import {
+  getLocalChatMessages,
+  getLocalGuestConversations,
+  deleteLocalGuestConversation,
+  getAuthToken,
+} from '../utils/storage';
+import chatManager from '../services/chatManager';
 import { useLanguage } from '../i18n/LanguageContext';
 
 export default function HistoryScreen({ navigation }) {
@@ -24,6 +34,8 @@ export default function HistoryScreen({ navigation }) {
   const [history, setHistory] = useState([]);
   const [loading, setLoading] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
+  const [deletingConvId, setDeletingConvId] = useState(null);
+  const [statusNotice, setStatusNotice] = useState(null);
 
   useEffect(() => {
     loadHistory();
@@ -106,56 +118,119 @@ export default function HistoryScreen({ navigation }) {
     });
   };
 
+  const handleDeleteConversation = (item) => {
+    const convId = item?.conversation_id || item?.session_id;
+    if (!convId || deletingConvId) return;
+    const title = item?.title || `Pilgrimage Session (${String(convId).slice(0, 8)})`;
+    Alert.alert(
+      'Delete Conversation',
+      `Are you sure you want to permanently delete "${title}" and its associated messages?`,
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Delete',
+          style: 'destructive',
+          onPress: async () => {
+            setDeletingConvId(convId);
+            setStatusNotice(null);
+            try {
+              const token = await getAuthToken();
+              if (token) {
+                await deleteSavedConversation(convId);
+              } else {
+                await deleteGuestChatHistory(convId);
+                const removedLocal = await deleteLocalGuestConversation(convId);
+                if (!removedLocal) {
+                  throw new Error('Could not remove local guest conversation.');
+                }
+              }
+              setHistory((prev) =>
+                prev.filter((c) => (c.conversation_id || c.session_id) !== convId)
+              );
+              await chatManager.handleConversationDeleted(convId);
+              setStatusNotice({ type: 'success', text: `Deleted "${title}".` });
+            } catch (err) {
+              const errMsg = err?.message || 'Unable to delete conversation.';
+              setStatusNotice({ type: 'error', text: errMsg });
+              Alert.alert('Delete Failed', errMsg);
+            } finally {
+              setDeletingConvId(null);
+            }
+          },
+        },
+      ]
+    );
+  };
+
+  const handleResumeConversation = (item) => {
+    const convId = item?.conversation_id || item?.session_id;
+    if (!convId || deletingConvId === convId) return;
+    Alert.alert(
+      'Resume Conversation',
+      `Load conversation: "${item.title || convId}"?`,
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Open',
+          onPress: () =>
+            navigation.navigate('MainTabs', {
+              screen: 'Assistant',
+              params: {
+                sessionId: convId,
+                messages: item.messages,
+                tripRequest: item.trip_request,
+                itinerary: item.itinerary,
+                loadedAt: Date.now(),
+              },
+            }),
+        },
+      ]
+    );
+  };
+
   const renderItem = ({ item }) => {
     const convId = item.conversation_id || item.session_id;
     const msgCount = item.message_count || (Array.isArray(item.messages) ? item.messages.length : 0);
     const dateVal = item.updated_at || item.created_at;
     const dateStr = dateVal ? new Date(dateVal).toLocaleDateString() : 'Recent';
+    const title = item.title || `Pilgrimage Session (${convId?.slice(0, 8)})`;
+    const isDeleting = deletingConvId === convId;
 
     return (
-      <TouchableOpacity
-        style={styles.historyCard}
-        onPress={() => {
-          Alert.alert(
-            'Resume Conversation',
-            `Load conversation: "${item.title || convId}"?`,
-            [
-              { text: 'Cancel', style: 'cancel' },
-              {
-                text: 'Open',
-                onPress: () =>
-                  navigation.navigate('MainTabs', {
-                    screen: 'Assistant',
-                    params: {
-                      sessionId: convId,
-                      messages: item.messages,
-                      tripRequest: item.trip_request,
-                      itinerary: item.itinerary,
-                      loadedAt: Date.now(),
-                    },
-                  }),
-              },
-            ]
-          );
-        }}
-        activeOpacity={0.7}
-      >
-        <View style={styles.cardHeader}>
-          <MessageSquareIcon size={16} color={colors.primary} />
-          <Text style={styles.cardTitle} numberOfLines={1}>
-            {item.title || `Pilgrimage Session (${convId?.slice(0, 8)})`}
+      <View style={[styles.historyCard, styles.historyCardRow]}>
+        <TouchableOpacity
+          style={styles.cardTapArea}
+          onPress={() => handleResumeConversation(item)}
+          disabled={isDeleting}
+          activeOpacity={0.7}
+          accessibilityLabel={`Resume conversation ${title}`}
+        >
+          <View style={styles.cardHeader}>
+            <MessageSquareIcon size={16} color={colors.primary} />
+            <Text style={styles.cardTitle} numberOfLines={1}>
+              {title}
+            </Text>
+          </View>
+          <Text style={styles.cardPreview} numberOfLines={2}>
+            {item.preview || 'Discussion on Vaishno Devi Yatra planning, routes, and timings.'}
           </Text>
-        </View>
-        <Text style={styles.cardPreview} numberOfLines={2}>
-          {item.preview || 'Discussion on Vaishno Devi Yatra planning, routes, and timings.'}
-        </Text>
-        <View style={styles.cardFooter}>
-          <Text style={styles.cardDate}>{dateStr}</Text>
-          <Text style={styles.cardBadge}>
-            {msgCount ? `${msgCount} messages` : 'Archived'}
-          </Text>
-        </View>
-      </TouchableOpacity>
+          <View style={styles.cardFooter}>
+            <Text style={styles.cardDate}>{dateStr}</Text>
+            <Text style={styles.cardBadge}>
+              {msgCount ? `${msgCount} messages` : 'Archived'}
+            </Text>
+          </View>
+        </TouchableOpacity>
+        <TouchableOpacity
+          style={[styles.deleteIconBtn, isDeleting && { opacity: 0.45 }]}
+          disabled={isDeleting}
+          onPress={() => handleDeleteConversation(item)}
+          accessibilityLabel={`Delete conversation ${title}`}
+          hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+        >
+          <TrashIcon size={15} color="#991B1B" />
+        </TouchableOpacity>
+      </View>
     );
   };
 
@@ -173,6 +248,23 @@ export default function HistoryScreen({ navigation }) {
           <PlusIcon size={14} color={colors.surface} />
           <Text style={[styles.newChatBtnText, { marginLeft: 6 }]}>{t('common.newChat', 'Start Fresh Yatra Consultation')}</Text>
         </TouchableOpacity>
+        {statusNotice ? (
+          <View
+            style={[
+              styles.noticeBanner,
+              statusNotice.type === 'error' ? styles.noticeError : styles.noticeSuccess,
+            ]}
+          >
+            <Text
+              style={[
+                styles.noticeText,
+                statusNotice.type === 'error' ? styles.noticeErrorText : styles.noticeSuccessText,
+              ]}
+            >
+              {statusNotice.text}
+            </Text>
+          </View>
+        ) : null}
       </View>
 
       {loading && !refreshing ? (
@@ -191,7 +283,7 @@ export default function HistoryScreen({ navigation }) {
       ) : (
         <FlatList
           data={history}
-          keyExtractor={(item, idx) => item.session_id || String(idx)}
+          keyExtractor={(item, idx) => item.conversation_id || item.session_id || String(idx)}
           renderItem={renderItem}
           contentContainerStyle={[
             styles.listContent,
@@ -247,10 +339,47 @@ const styles = StyleSheet.create({
     ...spacing.shadowSm,
     marginBottom: spacing.xs,
   },
+  historyCardRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+  },
+  cardTapArea: {
+    flex: 1,
+    minWidth: 0,
+  },
   cardHeader: {
     flexDirection: 'row',
     alignItems: 'center',
     marginBottom: 6,
+  },
+  deleteIconBtn: {
+    backgroundColor: '#FEE2E2',
+    paddingHorizontal: 8,
+    paddingVertical: 5,
+    borderRadius: 6,
+    marginLeft: 8,
+  },
+  noticeBanner: {
+    marginTop: 8,
+    paddingHorizontal: 10,
+    paddingVertical: 7,
+    borderRadius: 6,
+  },
+  noticeSuccess: {
+    backgroundColor: '#ECFDF5',
+  },
+  noticeError: {
+    backgroundColor: '#FEE2E2',
+  },
+  noticeText: {
+    fontSize: 12,
+    fontWeight: '600',
+  },
+  noticeSuccessText: {
+    color: '#065F46',
+  },
+  noticeErrorText: {
+    color: '#991B1B',
   },
   cardIcon: {
     fontSize: 16,

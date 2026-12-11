@@ -26,6 +26,7 @@ import {
   getSavedConversation,
   getLocalGuestConversations,
   deleteLocalGuestConversation,
+  deleteGuestChatHistory,
 } from '../../services/api';
 
 /**
@@ -53,6 +54,9 @@ export default function HistoryDrawer({
 }) {
   const { isRTL, shortLang, t } = useLanguage();
   const [conversations, setConversations] = useState([]);
+  const [deletingConvId, setDeletingConvId] = useState(null);
+  const [pendingDeleteConv, setPendingDeleteConv] = useState(null);
+  const [deleteNotice, setDeleteNotice] = useState(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
@@ -118,18 +122,45 @@ export default function HistoryDrawer({
     }
   };
 
-  const handleDelete = async (e, convId, title) => {
+  const handleDelete = (e, convId, title) => {
     e.stopPropagation();
-    if (!window.confirm(`Delete conversation "${title || 'Saved Journey'}"?`)) return;
+    if (!convId || deletingConvId) return;
+    setDeleteNotice(null);
+    setPendingDeleteConv({ convId, title: title || 'Saved Journey' });
+  };
+
+  const handleConfirmDelete = async () => {
+    if (!pendingDeleteConv || deletingConvId) return;
+    const { convId, title } = pendingDeleteConv;
+    setDeletingConvId(convId);
+    setDeleteNotice(null);
     try {
       if (user) {
         await deleteSavedConversation(convId);
       } else {
-        deleteLocalGuestConversation(convId);
+        await deleteGuestChatHistory(convId);
+        const removedLocally = deleteLocalGuestConversation(convId);
+        if (!removedLocally) {
+          throw new Error('Could not remove local guest conversation.');
+        }
       }
       setConversations((prev) => prev.filter((c) => c.conversation_id !== convId));
-    } catch {
-      alert('Could not delete conversation.');
+      setPendingDeleteConv(null);
+      setDeleteNotice({
+        type: 'success',
+        text: `Deleted "${title}".`,
+      });
+      if (activeSessionId && activeSessionId === convId && typeof onStartNewChat === 'function') {
+        onStartNewChat();
+      }
+    } catch (err) {
+      setPendingDeleteConv(null);
+      setDeleteNotice({
+        type: 'error',
+        text: err?.response?.data?.detail || err?.message || 'Could not delete conversation.',
+      });
+    } finally {
+      setDeletingConvId(null);
     }
   };
 
@@ -329,6 +360,36 @@ export default function HistoryDrawer({
               borderBottom: '1px solid var(--border-subtle, #F0E8E2)',
             }}
           >
+            {deleteNotice && (
+              <div
+                role="status"
+                data-testid="history-delete-notice"
+                style={{
+                  padding: '6px 9px',
+                  borderRadius: '8px',
+                  fontSize: '0.73rem',
+                  fontWeight: 600,
+                  background: deleteNotice.type === 'error' ? '#FEE2E2' : '#ECFDF5',
+                  color: deleteNotice.type === 'error' ? '#991B1B' : '#065F46',
+                  border: `1px solid ${deleteNotice.type === 'error' ? '#FCA5A5' : '#A7F3D0'}`,
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: '6px',
+                  marginBottom: '4px',
+                }}
+              >
+                <span>{deleteNotice.text}</span>
+                <button
+                  type="button"
+                  onClick={() => setDeleteNotice(null)}
+                  aria-label="Dismiss"
+                  style={{ background: 'none', border: 'none', color: 'inherit', cursor: 'pointer', fontWeight: 700 }}
+                >
+                  ×
+                </button>
+              </div>
+            )}
             {loading && (
               <div style={{ padding: '0.85rem', textAlign: 'center', color: 'var(--text-secondary)', fontSize: '0.78rem' }}>
                 Loading saved conversations...
@@ -407,20 +468,26 @@ export default function HistoryDrawer({
                         <button
                           type="button"
                           data-testid={`delete-history-${c.conversation_id}`}
+                          disabled={deletingConvId === c.conversation_id}
                           onClick={(e) => handleDelete(e, c.conversation_id, title)}
                           title="Delete conversation"
                           aria-label="Delete saved conversation"
                           style={{
                             background: 'none',
                             border: 'none',
-                            color: 'var(--text-muted, #A39994)',
-                            cursor: 'pointer',
+                            color: deletingConvId === c.conversation_id ? '#C75A60' : 'var(--text-muted, #A39994)',
+                            cursor: deletingConvId === c.conversation_id ? 'not-allowed' : 'pointer',
+                            opacity: deletingConvId === c.conversation_id ? 0.55 : 1,
                             padding: '2px',
                             display: 'flex',
                             alignItems: 'center',
                           }}
-                          onMouseEnter={(e) => (e.currentTarget.style.color = '#C75A60')}
-                          onMouseLeave={(e) => (e.currentTarget.style.color = 'var(--text-muted, #A39994)')}
+                          onMouseEnter={(e) => {
+                            if (deletingConvId !== c.conversation_id) e.currentTarget.style.color = '#C75A60';
+                          }}
+                          onMouseLeave={(e) => {
+                            if (deletingConvId !== c.conversation_id) e.currentTarget.style.color = 'var(--text-muted, #A39994)';
+                          }}
                         >
                           <Trash2 size={12} />
                         </button>
@@ -632,6 +699,82 @@ export default function HistoryDrawer({
           )}
         </div>
       </div>
+
+      {pendingDeleteConv && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          data-testid="delete-conversation-confirm-modal"
+          onClick={(e) => e.stopPropagation()}
+          style={{
+            position: 'fixed',
+            inset: 0,
+            background: 'rgba(42, 10, 24, 0.55)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: '1rem',
+            zIndex: 1300,
+          }}
+        >
+          <div
+            style={{
+              background: '#FFFCF9',
+              borderRadius: '14px',
+              padding: '1.15rem',
+              maxWidth: '370px',
+              width: '100%',
+              border: '1.5px solid #E9DED6',
+              boxShadow: '0 16px 36px rgba(0, 0, 0, 0.25)',
+            }}
+          >
+            <h4 style={{ margin: '0 0 6px', color: '#991B1B', fontSize: '0.98rem', fontWeight: 800 }}>
+              Delete Conversation?
+            </h4>
+            <p style={{ margin: '0 0 1rem', fontSize: '0.82rem', color: '#5D4B4F', lineHeight: 1.45 }}>
+              Are you sure you want to permanently delete <strong>{pendingDeleteConv.title}</strong> and its associated messages?
+            </p>
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px' }}>
+              <button
+                type="button"
+                data-testid="cancel-delete-conversation-btn"
+                disabled={Boolean(deletingConvId)}
+                onClick={() => setPendingDeleteConv(null)}
+                style={{
+                  padding: '0.42rem 0.85rem',
+                  borderRadius: '8px',
+                  border: '1px solid #E9DED6',
+                  background: '#FFFFFF',
+                  fontWeight: 700,
+                  fontSize: '0.78rem',
+                  cursor: deletingConvId ? 'not-allowed' : 'pointer',
+                }}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                data-testid="confirm-delete-conversation-btn"
+                disabled={Boolean(deletingConvId)}
+                onClick={handleConfirmDelete}
+                style={{
+                  padding: '0.42rem 0.85rem',
+                  borderRadius: '8px',
+                  border: 'none',
+                  background: '#991B1B',
+                  color: '#FFFFFF',
+                  fontWeight: 800,
+                  fontSize: '0.78rem',
+                  cursor: deletingConvId ? 'not-allowed' : 'pointer',
+                  opacity: deletingConvId ? 0.7 : 1,
+                }}
+              >
+                {deletingConvId ? 'Deleting...' : 'Delete'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
