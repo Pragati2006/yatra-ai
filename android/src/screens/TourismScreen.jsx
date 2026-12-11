@@ -233,7 +233,6 @@ export default function TourismScreen({ navigation }) {
             </View>
           }
         />
-      )}
     </View>
   );
 }
