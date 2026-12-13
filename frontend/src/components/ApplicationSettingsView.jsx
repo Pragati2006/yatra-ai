@@ -9,7 +9,8 @@ import {
   Square,
 } from 'lucide-react';
 import { useLanguage } from '../i18n/LanguageContext';
-import { SUPPORTED_UI_LANGUAGES, AI_CHAT_LANGUAGES, getShortLang } from '../i18n/translations';
+import { getShortLang } from '../i18n/translations';
+import LanguageSelector from './common/LanguageSelector';
 import {
   SPEECH_SPEED_OPTIONS,
   TTS_PREVIEW_SAMPLES,
@@ -193,70 +194,31 @@ export default function ApplicationSettingsView({ onReturnToAssistant }) {
         </div>
 
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '14px' }}>
-          <div>
-            <label
-              htmlFor="app-settings-ui-lang"
-              style={{ display: 'block', fontSize: '0.78rem', fontWeight: 700, color: 'var(--burgundy, #58111A)', marginBottom: '6px' }}
-            >
-              {t('settings.appLanguageLabel', 'Interface Language')}
-            </label>
-            <select
-              id="app-settings-ui-lang"
-              data-testid="app-settings-ui-lang-select"
-              value={appLanguage}
-              onChange={(e) => setAppLanguage(e.target.value)}
-              style={{
-                width: '100%',
-                padding: '8px 12px',
-                borderRadius: '8px',
-                border: '1.5px solid var(--gold-border, #E5D2AD)',
-                background: '#FFFFFF',
-                color: '#1A0407',
-                fontSize: '0.86rem',
-                fontWeight: 600,
-              }}
-            >
-              {SUPPORTED_UI_LANGUAGES.map((l) => (
-                <option key={l.code} value={l.code}>
-                  {l.nativeLabel}{l.nativeLabel !== l.label ? ` (${l.label})` : ''}
-                </option>
-              ))}
-            </select>
-          </div>
+          <LanguageSelector
+            id="app-settings-ui-lang"
+            testId="app-settings-ui-lang-select"
+            mode="ui"
+            variant="field"
+            value={appLanguage}
+            onChange={(val) => setAppLanguage(val)}
+            label={t('settings.appLanguageLabel', 'Interface Language')}
+            panelSubtitle="Controls navigation, buttons, and Urdu RTL layout across screens."
+            ariaLabel={t('settings.appLanguageLabel', 'Interface Language')}
+          />
 
-          <div>
-            <label
-              htmlFor="app-settings-ai-lang"
-              style={{ display: 'block', fontSize: '0.78rem', fontWeight: 700, color: 'var(--burgundy, #58111A)', marginBottom: '6px' }}
-            >
-              {t('settings.aiChatLanguageLabel', 'AI Conversation Language')}
-            </label>
-            <select
-              id="app-settings-ai-lang"
-              data-testid="app-settings-ai-lang-select"
-              value={chatLanguagePref}
-              onChange={(e) => setChatLanguagePref(e.target.value)}
-              style={{
-                width: '100%',
-                padding: '8px 12px',
-                borderRadius: '8px',
-                border: '1.5px solid var(--gold-border, #E5D2AD)',
-                background: '#FFFFFF',
-                color: '#1A0407',
-                fontSize: '0.86rem',
-                fontWeight: 600,
-              }}
-            >
-              {AI_CHAT_LANGUAGES.map((opt) => (
-                <option key={opt.code} value={opt.code}>
-                  {opt.label}
-                </option>
-              ))}
-            </select>
-            <p style={{ marginTop: '4px', fontSize: '0.72rem', color: 'var(--text-secondary, #796D69)' }}>
-              {t('settings.aiChatLanguageHelp', 'Auto-detect matches whichever language you type or speak, regardless of UI language.')}
-            </p>
-          </div>
+          <LanguageSelector
+            id="app-settings-ai-lang"
+            testId="app-settings-ai-lang-select"
+            mode="chat"
+            includeAuto={true}
+            variant="field"
+            value={chatLanguagePref}
+            onChange={(val) => setChatLanguagePref(val)}
+            label={t('settings.aiChatLanguageLabel', 'AI Conversation Language')}
+            panelSubtitle="Auto detects the language of your message without altering interface or voice settings."
+            helperText={t('settings.aiChatLanguageHelp', 'Auto-detect matches whichever language you type or speak, regardless of UI language.')}
+            ariaLabel={t('settings.aiChatLanguageLabel', 'AI Conversation Language')}
+          />
         </div>
       </section>
 
@@ -280,39 +242,21 @@ export default function ApplicationSettingsView({ onReturnToAssistant }) {
           </h2>
         </div>
 
-        <div>
-          <label
-            htmlFor="app-settings-voice-lang"
-            style={{ display: 'block', fontSize: '0.78rem', fontWeight: 700, color: 'var(--burgundy, #58111A)', marginBottom: '6px' }}
-          >
-            {t('settings.voiceDefaultLang', 'Default Speech Recognition Language')}
-          </label>
-          <select
+        <div style={{ maxWidth: '360px' }}>
+          <LanguageSelector
             id="app-settings-voice-lang"
-            data-testid="app-settings-voice-lang-select"
+            testId="app-settings-voice-lang-select"
+            mode="voice"
+            variant="field"
             value={voiceLanguage}
-            onChange={(e) => {
-              setVoiceLanguage(e.target.value);
-              setPreviewLang(e.target.value);
+            onChange={(val) => {
+              setVoiceLanguage(val);
+              setPreviewLang(val);
             }}
-            style={{
-              width: '100%',
-              maxWidth: '340px',
-              padding: '8px 12px',
-              borderRadius: '8px',
-              border: '1.5px solid var(--gold-border, #E5D2AD)',
-              background: '#FFFFFF',
-              color: '#1A0407',
-              fontSize: '0.86rem',
-              fontWeight: 600,
-            }}
-          >
-            {SUPPORTED_UI_LANGUAGES.map((l) => (
-              <option key={l.code} value={l.code}>
-                {l.voiceLabel}
-              </option>
-            ))}
-          </select>
+            label={t('settings.voiceDefaultLang', 'Default Speech Recognition Language')}
+            panelSubtitle="Speech input & narration language; independent of interface and AI reply settings."
+            ariaLabel={t('settings.voiceDefaultLang', 'Default Speech Recognition Language')}
+          />
         </div>
 
         <div>

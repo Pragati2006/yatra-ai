@@ -1877,87 +1877,24 @@ def check_weather_guidance(location: str = "Katra") -> dict:
 
 
 
-        "low_c": w_summary.get("low_c", 12),
-
-
-
-
-
-
-
-        "high_c": w_summary.get("high_c", 24),
-
-
-
-
-
-
-
+        "low_c": w_summary.get("low_c"),
+        "high_c": w_summary.get("high_c"),
         "temperature_c": w_summary.get("temperature_c"),
-
-
-
-
-
-
-
         "apparent_temperature_c": w_summary.get("apparent_temperature_c"),
-
-
-
-
-
-
-
-        "precipitation_mm": w_summary.get("precipitation_mm", 0.0),
-
-
-
-
-
-
-
-        "precipitation_probability_pct": w_summary.get("precipitation_probability_pct", 0),
-
-
-
-
-
-
-
-        "wind_speed_kmh": w_summary.get("wind_speed_kmh", 0.0),
-
-
-
-
-
-
-
+        "humidity_pct": w_summary.get("humidity_pct"),
+        "precipitation_mm": w_summary.get("precipitation_mm"),
+        "precipitation_probability_pct": w_summary.get("precipitation_probability_pct"),
+        "wind_speed_kmh": w_summary.get("wind_speed_kmh"),
+        "wind_speed_max_kmh": w_summary.get("wind_speed_max_kmh"),
+        "daily_forecast": w_summary.get("daily_forecast") or [],
         "latitude": w_summary.get("latitude", 32.99),
-
-
-
-
-
-
-
         "longitude": w_summary.get("longitude", 74.93),
-
-
-
-
-
-
-
         "elevation_m": w_summary.get("elevation_m", 750),
-
-
-
-
-
-
-
         "source": w_summary.get("source", "seasonal_average"),
+        "freshness_status": w_summary.get("freshness_status"),
+        "weather_type": w_summary.get("weather_type"),
+        "data_timestamp": w_summary.get("data_timestamp"),
+        "locations": w_summary.get("locations") or [],
 
 
 
@@ -13290,7 +13227,7 @@ def process_conversational_turn(
             _effective_sess_lang = None
     if _norm_client_pref is None and _persisted_explicit_lang is not None:
         _native_script = language_service.detect_text_script_language(user_text)
-        if _native_script in ("hi", "ur", "pa") and _native_script != _persisted_explicit_lang:
+        if _native_script in ("hi", "ur", "pa", "as", "ta", "te") and _native_script != _persisted_explicit_lang:
             _persisted_explicit_lang = None
 
     lang_info = language_service.resolve_turn_language(
@@ -13328,8 +13265,25 @@ def process_conversational_turn(
         )
         if _needs_localization:
             if target_lang != "en":
-                if res.get("weather"):
-                    res = language_service.localize_fallback_reply(res, user_text, target_lang)
+                _has_direct_structured_domain = bool(
+                    res.get("weather")
+                    or res.get("trains")
+                    or res.get("flights")
+                    or res.get("buses")
+                    or res.get("verified_contacts")
+                    or res.get("operational_notices")
+                    or res.get("available_hotels")
+                    or res.get("action") in ("NAVIGATE_TO_BOOKING", "BOOKING_CONFIRMATION_REQUIRED")
+                    or res.get("intent") in ("BOOKING", "BOOKING_INTENT", "BOOKING_REVIEW")
+                    or res.get("status") in ("NEEDS_INFO", "INVALID_DATE", "NAVIGATE_TO_BOOKING", "CONFIRMATION_REQUIRED")
+                )
+                _direct_structured_reply = (
+                    language_service.render_localized_structured_summary(res, target_lang)
+                    if _has_direct_structured_domain
+                    else None
+                )
+                if _direct_structured_reply:
+                    res["reply"] = _direct_structured_reply
                 else:
                     _synth_llm = llm if llm is not None else get_groq_llm()
                     _raw_reply = _orig_reply_before_loc.strip()
@@ -13672,7 +13626,7 @@ def _process_conversational_turn_impl(
             _effective_sess_lang = None
     if _norm_client_pref is None and _persisted_explicit_lang is not None:
         _native_script = language_service.detect_text_script_language(user_text)
-        if _native_script in ("hi", "ur", "pa") and _native_script != _persisted_explicit_lang:
+        if _native_script in ("hi", "ur", "pa", "as", "ta", "te") and _native_script != _persisted_explicit_lang:
             _persisted_explicit_lang = None
 
     lang_info = language_service.resolve_turn_language(

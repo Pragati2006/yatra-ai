@@ -387,7 +387,7 @@ def _resolve_destination_images(user_text, detected_place=None, specific_places=
     return [], None
 
 
-def answer_tourism_query(user_text, last_tourism_place=None, current_request=None):
+def answer_tourism_query(user_text, last_tourism_place=None, current_request=None, conversation_language=None):
     """
     Handles tourism queries using MongoDB-grounded LangChain tool-calling
     powered by Groq (openai/gpt-oss-20b).
@@ -402,7 +402,7 @@ def answer_tourism_query(user_text, last_tourism_place=None, current_request=Non
         import mongo_db
         if mongo_db.is_available() and os.environ.get("GROQ_API_KEY"):
             import mongodb_agent
-            mongodb_result = mongodb_agent.answer_mongodb_query(user_text)
+            mongodb_result = mongodb_agent.answer_mongodb_query(user_text, target_language=conversation_language)
     except Exception as exc:
         mongodb_error = str(exc)
 
@@ -566,23 +566,47 @@ def process_weather_message(user_text, current_request=None):
             return res
 
     summary = w.get("summary") or w.get("condition", "Pleasant")
-    low_c = w.get("low_c", 12)
-    high_c = w.get("high_c", 24)
+    low_c = w.get("low_c")
+    high_c = w.get("high_c")
     cur_c = w.get("temperature_c")
-    precip_pct = w.get("precipitation_probability_pct", 0)
-    wind_kmh = w.get("wind_speed_kmh", 0.0)
+    humidity_pct = w.get("humidity_pct")
+    precip_pct = w.get("precipitation_probability_pct")
+    wind_kmh = w.get("wind_speed_kmh")
+    wind_max_kmh = w.get("wind_speed_max_kmh")
     date_str = w.get("date") or ""
     advisory = w.get("advisory", "")
     source = w.get("source", "seasonal_average")
+    is_fallback_src = str(source).lower() not in ("forecast", "open_meteo", "open_meteo_live", "live") or w.get("freshness_status") == "fallback"
     loc_name = w.get("location_name") or w.get("location") or "Katra"
 
     src_label = (
-        "Live Forecast (Open-Meteo)"
-        if str(source).lower() in ("forecast", "open_meteo", "open_meteo_live", "live")
-        else "Seasonal Climate Estimate"
+        "Seasonal Climate Estimate"
+        if is_fallback_src
+        else "Live Forecast (Open-Meteo)"
     )
-    temp_detail = f"{cur_c}°C (Range: {low_c}°C to {high_c}°C)" if cur_c is not None else f"{low_c}°C to {high_c}°C"
-    metrics_line = f"• **Precipitation & Wind:** {precip_pct}% chance | Wind: {wind_kmh} km/h"
+    if cur_c is not None and low_c is not None and high_c is not None:
+        temp_detail = f"{cur_c}°C (Range: {low_c}°C to {high_c}°C)"
+    elif cur_c is not None:
+        temp_detail = f"{cur_c}°C"
+    elif low_c is not None and high_c is not None:
+        temp_detail = f"{low_c}°C to {high_c}°C"
+    else:
+        temp_detail = "Not available"
+
+    wind_text = (
+        f"{wind_kmh} km/h"
+        if wind_kmh is not None
+        else ("Not available (seasonal estimate)" if is_fallback_src else "Not available")
+    )
+    if wind_max_kmh is not None and wind_kmh is not None and wind_max_kmh != wind_kmh:
+        wind_text = f"{wind_kmh} km/h (Daily Max: {wind_max_kmh} km/h)"
+    precip_text = (
+        f"{precip_pct}% chance"
+        if precip_pct is not None
+        else ("Not available (seasonal estimate)" if is_fallback_src else "Not available")
+    )
+    humidity_text = f" | Humidity: {humidity_pct}%" if humidity_pct is not None else ""
+    metrics_line = f"• **Precipitation & Wind:** {precip_text} | Wind speed: {wind_text}{humidity_text}"
     date_line = f"• **Forecast Date:** {date_str}\n" if date_str else ""
 
     from agents.multilingual_canonicalizer import augment_query_for_routing
@@ -592,7 +616,13 @@ def process_weather_message(user_text, current_request=None):
     if w.get("is_multi_location") and w.get("comparison"):
         comp = w["comparison"]
         loc_bullets = "\n".join([
-            f"• **{l['location']} (~{l['elevation_m']} m):** {l.get('condition', 'Clear')}, {l['low_c']}°C to {l['high_c']}°C (Rain: {l.get('precipitation_probability_pct', 0)}%, Wind: {l.get('wind_speed_kmh', 0.0)} km/h)"
+            (
+                f"• **{l['location']} (~{l['elevation_m']} m):** {l.get('condition', 'Clear')}, "
+                f"{l['low_c']}°C to {l['high_c']}°C "
+                f"(Rain: {l['precipitation_probability_pct'] if l.get('precipitation_probability_pct') is not None else 'N/A'}%, "
+                f"Wind: {l['wind_speed_kmh'] if l.get('wind_speed_kmh') is not None else 'Not available (seasonal estimate)'}"
+                f"{' km/h' if l.get('wind_speed_kmh') is not None else ''})"
+            )
             for l in w.get("locations", [])
         ])
         reply = (

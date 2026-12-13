@@ -9,6 +9,7 @@ import {
   ActivityIndicator,
   Alert,
   Platform,
+  Modal,
 } from 'react-native';
 import * as Clipboard from 'expo-clipboard';
 import { colors } from '../theme/colors';
@@ -31,6 +32,7 @@ import {
   RefreshIcon,
   ArrowRightIcon,
   UserIcon,
+  CloseIcon,
 } from '../components/Icons';
 import {
   authorizeBooking,
@@ -53,12 +55,12 @@ import { useAuth } from '../context/AuthContext';
 import { downloadAndShareBookingPdf } from '../utils/pdfPass';
 import { buildSizedPilgrimsRoster } from '../utils/itineraryBookingHandoff';
 import {
-  CURATED_FLIGHTS,
-  filterAndSortFlights,
-  deduplicateFlights,
-  normalizeAirportOrCity,
-  toBookingTransportOption,
+  BOOKING_TRANSPORT_CATEGORIES,
+  filterBookingTransportsByCategory,
 } from '../utils/flightCatalog';
+import { buildBookingRouteOptions } from '../utils/transportCatalog';
+import { buildUnifiedTravelDetails } from '../utils/travelDetails';
+import { CURATED_KATRA_ACCOMMODATIONS } from '../utils/accommodationCatalog';
 import { useLanguage } from '../i18n/LanguageContext';
 
 export const DATA_TIERS = {
@@ -260,76 +262,129 @@ export const ASCENT_MODES = [
 export const ACCOMMODATION_CATALOGUE = [
   {
     id: 'htl-niharika',
+    property_id: 'SMVDSB_NIHARIKA_COMPLEX',
+    category: 'Dharamshala',
     name: 'Niharika Complex (SMVDSB)',
     location: 'Near Central Bus Stand, Katra',
-    roomType: 'Standard AC Double Room',
-    occupancy: '2 Adults per room',
-    pricePerNight: 800,
+    roomType: 'Non-AC Dormitory / Standard Room (Ref. ₹150 – ₹2,500)',
+    occupancy: '1–2 Pilgrims per unit',
+    pricePerNight: 150,
+    isReferenceTariff: true,
     facilities: ['Shrine Board Operated', 'Pure Veg Bhojanalaya', '24h Hot Water', 'Lift Access'],
-    restrictions: 'Strictly Pure Vegetarian, No Alcohol, Devotee ID mandatory',
-    availability: 'Available (Curated)',
+    restrictions: 'Reference tariff only (NOT_CHECKED availability). Confirm live allotment at maavaishnodevi.org; Devotee ID mandatory.',
+    availability: 'NOT_CHECKED',
+    availability_status: 'NOT_CHECKED',
     badge: 'Shrine Board Official',
   },
   {
     id: 'htl-trikuta',
+    property_id: 'SMVDSB_TRIKUTA_BHAWAN',
+    category: 'Dharamshala',
     name: 'Trikuta Bhawan (SMVDSB)',
     location: 'Near Katra Railway Station',
     roomType: 'Dormitory Hall Bed',
     occupancy: '1 Pilgrim per bed',
     pricePerNight: 150,
+    isReferenceTariff: true,
     facilities: ['Locker Facility', 'Hot Water Bathrooms', 'Near Station'],
-    restrictions: 'Devotees only, Strict vegetarianism',
-    availability: 'Available',
+    restrictions: 'Reference tariff only (NOT_CHECKED availability). Devotees only, Strict vegetarianism.',
+    availability: 'NOT_CHECKED',
+    availability_status: 'NOT_CHECKED',
     badge: 'Budget Dormitory',
   },
   {
     id: 'htl-asia',
+    property_id: 'HTL_ASIA_VAISHNODEVI_KATRA',
+    category: 'Mid-Range',
     name: 'Hotel Asia Vaishno Devi',
     location: 'Jammu Road, Katra',
     roomType: 'Deluxe AC Double Room',
     occupancy: '2 Adults + 1 Child per room',
     pricePerNight: 2200,
+    isReferenceTariff: true,
     facilities: ['Free Wi-Fi', 'Running Hot Water', 'Pure Veg Restaurant', 'Free Helipad Pickup'],
-    restrictions: '100% Vegetarian Premises, Alcohol strictly prohibited',
-    availability: 'Available (Curated)',
+    restrictions: 'Reference tariff only (NOT_CHECKED availability). 100% Vegetarian Premises; confirm directly with property.',
+    availability: 'NOT_CHECKED',
+    availability_status: 'NOT_CHECKED',
     badge: 'Most Popular',
   },
   {
     id: 'htl-vaishnavi',
+    property_id: 'HTL_VAISHNAVI_BUDGET_KATRA',
+    category: 'Budget',
     name: 'Hotel The Vaishnavi',
     location: 'Railway Road, Katra',
     roomType: 'Standard Double Room',
     occupancy: '2 Adults per room',
     pricePerNight: 1000,
+    isReferenceTariff: true,
     facilities: ['Hot Water', 'Room Service', 'Near Railway Station'],
-    restrictions: 'Pure Vegetarian Only',
-    availability: 'Available',
+    restrictions: 'Reference tariff only (NOT_CHECKED availability). Pure Vegetarian Only; confirm directly with property.',
+    availability: 'NOT_CHECKED',
+    availability_status: 'NOT_CHECKED',
     badge: 'Economic Value',
   },
   {
     id: 'htl-white',
+    property_id: 'HTL_WHITE_HOTEL_KATRA',
+    category: 'Mid-Range',
     name: 'The White Hotel, Katra',
     location: 'Reasi Road, Katra',
     roomType: 'Superior Mountain View Room',
     occupancy: '2 Adults per room',
     pricePerNight: 4200,
+    isReferenceTariff: true,
     facilities: ['Panoramic Mountain View', 'Multi-Cuisine Veg', 'Spa & Wellness', 'Free Shuttle'],
-    restrictions: 'Pure Vegetarian, Govt ID Mandatory',
-    availability: 'Available (Curated)',
+    restrictions: 'Reference tariff only (NOT_CHECKED availability). Pure Vegetarian, Govt ID Mandatory.',
+    availability: 'NOT_CHECKED',
+    availability_status: 'NOT_CHECKED',
     badge: 'Premium Comfort',
   },
   {
     id: 'htl-vivanta',
+    property_id: 'HTL_VIVANTA_KATRA',
+    category: 'Premium',
     name: 'Vivanta Katra (Taj Group)',
     location: 'Jammu Road, Katra',
     roomType: 'Deluxe Valley View Suite',
     occupancy: '2 Adults per room',
     pricePerNight: 6000,
+    isReferenceTariff: true,
     facilities: ['5-Star Luxury Hospitality', 'Heated Pool', 'Fine Dining Pure Veg', 'Helipad Service'],
-    restrictions: 'Strictly Vegetarian Menu, Standard Luxury Policies',
-    availability: 'Available',
+    restrictions: 'Reference tariff only (NOT_CHECKED availability). Strictly Vegetarian Menu; confirm directly with property.',
+    availability: 'NOT_CHECKED',
+    availability_status: 'NOT_CHECKED',
     badge: '5-Star Luxury',
   },
+  ...CURATED_KATRA_ACCOMMODATIONS
+    .filter((p) =>
+      ![
+        'SMVDSB_NIHARIKA_COMPLEX',
+        'SMVDSB_TRIKUTA_BHAWAN',
+        'HTL_ASIA_VAISHNODEVI_KATRA',
+        'HTL_VAISHNAVI_BUDGET_KATRA',
+        'HTL_WHITE_HOTEL_KATRA',
+        'HTL_VIVANTA_KATRA',
+      ].includes(p.property_id)
+    )
+    .map((p) => ({
+      id: p.property_id,
+      name: p.name,
+      location: p.address || p.location || 'Katra Town',
+      roomType: p.tariffs?.[0]?.room_category || p.type || 'Standard Room',
+      occupancy: p.tariffs?.[0]?.occupancy_pax ? `${p.tariffs[0].occupancy_pax} Pilgrim(s) per unit` : '2 Adults per room',
+      pricePerNight: p.pricePerNight || 1200,
+      phone: p.phone,
+      email: p.email,
+      official_website: p.official_website,
+      tariffs: p.tariffs,
+      isReferenceTariff: true,
+      facilities: [p.type, p.distance],
+      restrictions: p.tariff_disclaimer,
+      availability: p.availability_status || 'NOT_CHECKED',
+      availability_status: p.availability_status || 'NOT_CHECKED',
+      badge: p.type,
+    })),
 ];
 
 export const POPULAR_ORIGINS = ['Delhi', 'Jammu', 'Amritsar', 'Srinagar', 'Mumbai', 'Ahmedabad', 'Pune', 'Chandigarh'];
@@ -400,60 +455,92 @@ export default function BookingScreen({ route, navigation }) {
   const [duplicateNameAdvisory, setDuplicateNameAdvisory] = useState('');
 
   // Selection State
-  const [selectedTransport, setSelectedTransport] = useState(route?.params?.selectedTransport || REALISTIC_TRANSPORTS[0]);
-  const [transportSortBy, setTransportSortBy] = useState('price_asc');
-  const [flightStopsFilter, setFlightStopsFilter] = useState('all');
+  const initialRouteData = React.useMemo(
+    () =>
+      buildBookingRouteOptions({
+        origin: route?.params?.origin || 'Delhi',
+        destination: route?.params?.destination || 'Katra (Shri Mata Vaishno Devi)',
+        startDate: route?.params?.startDate || route?.params?.travelDate || '2026-11-10',
+        realisticTransports: REALISTIC_TRANSPORTS,
+      }),
+    []
+  );
+  const [selectedTransport, setSelectedTransport] = useState(
+    route?.params?.selectedTransport || initialRouteData.options[0] || null
+  );
+  const [transportCategory, setTransportCategory] = useState('All');
   const [staleFlightNotice, setStaleFlightNotice] = useState('');
+  const [transportNeedsReview, setTransportNeedsReview] = useState(false);
+  const prevRouteRef = useRef({ origin, startDate });
   const [selectedAscent, setSelectedAscent] = useState(route?.params?.selectedAscent || ASCENT_MODES[0]);
   const [selectedHotel, setSelectedHotel] = useState(route?.params?.selectedHotel || ACCOMMODATION_CATALOGUE[2]); // Hotel Asia
+  const [itemDetailTarget, setItemDetailTarget] = useState(null);
 
-  const routeMatchingFlights = React.useMemo(() => {
-    const matchedCurated = filterAndSortFlights(CURATED_FLIGHTS, {
-      origin,
-      destination: 'IXJ',
-      travelDate: startDate,
-      stopsFilter: flightStopsFilter,
-      sortBy: transportSortBy,
-    }).map(toBookingTransportOption).filter(Boolean);
+  const bookingRouteData = React.useMemo(
+    () =>
+      buildBookingRouteOptions({
+        origin,
+        destination,
+        startDate,
+        realisticTransports: REALISTIC_TRANSPORTS,
+      }),
+    [origin, destination, startDate]
+  );
 
-    const curatedFlightNumbers = new Set(
-      matchedCurated.map((f) => String(f.flightNumber || '').replace(/[^a-zA-Z0-9]/g, '').toUpperCase()).filter(Boolean)
-    );
-    const staticFlights = REALISTIC_TRANSPORTS.filter((t) => {
-      if (t.mode !== 'Flight') return false;
-      const fn = String(t.name || '').match(/([A-Z0-9]{2}-\d{3,4})/i);
-      const code = fn ? fn[1].replace(/[^a-zA-Z0-9]/g, '').toUpperCase() : '';
-      return !code || !curatedFlightNumbers.has(code);
-    });
+  const allTransports = bookingRouteData.options;
+  const routeMatchingFlights = React.useMemo(
+    () => allTransports.filter((opt) => opt.mode === 'Flight'),
+    [allTransports]
+  );
 
-    const isDelhiOrigin = (normalizeAirportOrCity(origin) || '').toUpperCase() === 'DEL' || String(origin || '').toLowerCase().includes('delhi');
-    const combined = matchedCurated.length > 0
-      ? [...matchedCurated, ...(isDelhiOrigin ? staticFlights : [])]
-      : REALISTIC_TRANSPORTS.filter((t) => t.mode === 'Flight');
+  const displayedTransports = React.useMemo(
+    () => filterBookingTransportsByCategory(allTransports, transportCategory),
+    [allTransports, transportCategory]
+  );
 
-    return deduplicateFlights(combined);
-  }, [origin, startDate, flightStopsFilter, transportSortBy]);
-
-  const displayedTransports = React.useMemo(() => {
-    const nonFlights = REALISTIC_TRANSPORTS.filter((t) => t.mode !== 'Flight');
-    return [...nonFlights, ...routeMatchingFlights];
-  }, [routeMatchingFlights]);
-
-  // Invalidate stale flight selection when origin or travel date changes
+  // Invalidate or flag stale transport selections across ALL modes whenever origin or travel date changes
   useEffect(() => {
-    if (selectedTransport?.mode === 'Flight') {
-      const stillValid = routeMatchingFlights.some((f) => f.id === selectedTransport.id);
-      if (!stillValid) {
-        const replacement = routeMatchingFlights[0] || REALISTIC_TRANSPORTS[0];
-        setSelectedTransport(replacement);
-        setStaleFlightNotice(
-          `Flight selection updated for ${origin} on ${startDate}. Please review transport option.`
-        );
+    const prevOrigin = prevRouteRef.current.origin;
+    const prevDate = prevRouteRef.current.startDate;
+    const originChanged = prevOrigin !== origin;
+    const dateChanged = prevDate !== startDate;
+    prevRouteRef.current = { origin, startDate };
+
+    const matchingSelection = selectedTransport
+      ? allTransports.find(
+          (opt) => opt.id === selectedTransport.id || opt.id === `${selectedTransport.id}-via-jammu`
+        )
+      : null;
+
+    if (!matchingSelection) {
+      if (selectedTransport !== null) {
+        setSelectedTransport(null);
       }
-    } else {
+      if (allTransports.length === 0) {
+        setStaleFlightNotice(
+          bookingRouteData.emptyGuidance ||
+            `No curated transport options operate from ${origin} to ${destination} on ${startDate}.`
+        );
+        setTransportNeedsReview(false);
+      } else if (originChanged || dateChanged) {
+        setStaleFlightNotice(
+          `Route/date changed (${origin}, ${startDate}). Previous transport option is no longer valid — please review and select an option below.`
+        );
+        setTransportNeedsReview(true);
+      }
+      return;
+    }
+
+    if (dateChanged && !originChanged) {
+      setStaleFlightNotice(
+        `Travel date changed to ${startDate}. Please review ${matchingSelection.name} schedule and availability before proceeding.`
+      );
+      setTransportNeedsReview(true);
+    } else if (originChanged) {
+      setTransportNeedsReview(false);
       setStaleFlightNotice('');
     }
-  }, [origin, startDate]);
+  }, [origin, destination, startDate, allTransports]);
 
   // Update form and selections if route params change during navigation (e.g., Itinerary -> Booking handoff)
   useEffect(() => {
@@ -1007,6 +1094,23 @@ export default function BookingScreen({ route, navigation }) {
 
   // Step 2 -> Step 3
   const handleProceedToReview = () => {
+    if (isTransportActive && !selectedTransport) {
+      Alert.alert(
+        'Transport Selection Required',
+        allTransports.length === 0
+          ? (bookingRouteData.emptyGuidance ||
+              `No curated intercity transport options match ${origin} → ${destination} on ${startDate}. Switch to Own Vehicle / Self-Arranged Transport or update your origin/date.`)
+          : 'Please review and select an intercity transport option for your updated origin/date before proceeding.'
+      );
+      return;
+    }
+    if (isTransportActive && transportNeedsReview) {
+      Alert.alert(
+        'Confirm Updated Transport',
+        `Your travel origin or date changed (${origin}, ${startDate}). Please tap "Select Option →" on a transport card to confirm your selection.`
+      );
+      return;
+    }
     setStep(3);
   };
 
@@ -1308,7 +1412,9 @@ export default function BookingScreen({ route, navigation }) {
       { id: generatePilgrimId(0), full_name: '', age: '', gender: 'Male' },
       { id: generatePilgrimId(1), full_name: '', age: '', gender: 'Male' },
     ]);
-    setSelectedTransport(REALISTIC_TRANSPORTS[0]);
+    setSelectedTransport(initialRouteData.options[0] || null);
+    setStaleFlightNotice('');
+    setTransportNeedsReview(false);
     setSelectedHotel(ACCOMMODATION_CATALOGUE[2]);
     setSelectedAscent(ASCENT_MODES[0]);
   };
@@ -2095,7 +2201,7 @@ export default function BookingScreen({ route, navigation }) {
                     </Text>
                     <Text style={styles.itineraryTiming}>⏰ Morning (06:00 - 14:00)</Text>
                     <Text style={styles.itineraryActivityText}>
-                      Board {selectedTransport.name} from {origin}. Relax during scenic transit through Punjab & Jammu foothills.
+                      Board {selectedTransport?.name || 'your selected transport'} from {origin}. Relax during scenic transit through Punjab & Jammu foothills.
                     </Text>
                     <Text style={styles.itineraryTiming}>⏰ Afternoon & Evening</Text>
                     <Text style={styles.itineraryActivityText}>
@@ -2168,7 +2274,7 @@ export default function BookingScreen({ route, navigation }) {
                             </Text>
                             <Text style={styles.itineraryStayNote}>
                               {isLastDay
-                                ? `🚆 Departure: ${selectedTransport.name} back to ${origin}`
+                                ? `🚆 Departure: ${selectedTransport?.name || 'Return transport'} back to ${origin}`
                                 : `🏨 Stay: ${selectedHotel.name}`}
                             </Text>
                           </View>
@@ -2216,7 +2322,7 @@ export default function BookingScreen({ route, navigation }) {
                             Excursion to Baba Dhansar sacred holy spring / Nau Devi Temple. Check-out from {selectedHotel.name}. Board your return transit back to {origin}.
                           </Text>
                           <Text style={styles.itineraryStayNote}>
-                            🚆 Departure: {selectedTransport.name} back to {origin}
+                            🚆 Departure: {selectedTransport?.name || 'Return transport'} back to {origin}
                           </Text>
                         </View>
                       </>
@@ -2252,37 +2358,48 @@ export default function BookingScreen({ route, navigation }) {
                   </View>
                 ) : (
                   <>
-                    <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginBottom: 10 }}>
-                      {[
-                        { id: 'price_asc', label: 'Flights: Lowest Price' },
-                        { id: 'departure_asc', label: 'Earliest Dep' },
-                        { id: 'duration_asc', label: 'Shortest Flight' },
-                      ].map((opt) => (
-                        <TouchableOpacity
-                          key={opt.id}
-                          style={[styles.badgeSmall, transportSortBy === opt.id && { backgroundColor: colors.primary }]}
-                          onPress={() => setTransportSortBy(opt.id)}
-                        >
-                          <Text style={[styles.badgeSmallText, transportSortBy === opt.id && { color: '#FFFFFF' }]}>
-                            {opt.label}
-                          </Text>
-                        </TouchableOpacity>
-                      ))}
-                      {[
-                        { id: 'all', label: 'All Stops' },
-                        { id: 'nonstop', label: 'Non-Stop Flights' },
-                      ].map((sf) => (
-                        <TouchableOpacity
-                          key={sf.id}
-                          style={[styles.badgeSmall, flightStopsFilter === sf.id && { backgroundColor: colors.burgundy }]}
-                          onPress={() => setFlightStopsFilter(sf.id)}
-                        >
-                          <Text style={[styles.badgeSmallText, flightStopsFilter === sf.id && { color: '#F4E5BE' }]}>
-                            {sf.label}
-                          </Text>
-                        </TouchableOpacity>
-                      ))}
+                    <View
+                      style={styles.transportCategoryRow}
+                      accessibilityRole="tablist"
+                      accessibilityLabel="Transport category filter"
+                    >
+                      {BOOKING_TRANSPORT_CATEGORIES.map((cat) => {
+                        const isActiveCat = transportCategory === cat.id;
+                        return (
+                          <TouchableOpacity
+                            key={cat.id}
+                            style={[
+                              styles.transportCategoryChip,
+                              isActiveCat && styles.transportCategoryChipActive,
+                            ]}
+                            onPress={() => setTransportCategory(cat.id)}
+                            activeOpacity={0.75}
+                            accessibilityRole="tab"
+                            accessibilityState={{ selected: isActiveCat }}
+                            accessibilityLabel={`Filter transport by ${cat.label}`}
+                          >
+                            <Text
+                              style={[
+                                styles.transportCategoryChipText,
+                                isActiveCat && styles.transportCategoryChipTextActive,
+                              ]}
+                            >
+                              {cat.label}
+                            </Text>
+                          </TouchableOpacity>
+                        );
+                      })}
                     </View>
+
+                    {bookingRouteData.flightAirportInfo?.transferRequired &&
+                    routeMatchingFlights.length > 0 &&
+                    (transportCategory === 'All' || transportCategory === 'Flights') ? (
+                      <View style={[styles.excludedNoticeBanner, { marginBottom: 10 }]}>
+                        <Text style={styles.excludedNoticeSubtitle}>
+                          ✈️ {bookingRouteData.flightAirportInfo.transferNote}
+                        </Text>
+                      </View>
+                    ) : null}
 
                     {staleFlightNotice ? (
                       <View style={[styles.excludedNoticeBanner, { marginBottom: 10 }]}>
@@ -2290,83 +2407,125 @@ export default function BookingScreen({ route, navigation }) {
                       </View>
                     ) : null}
 
-                    {displayedTransports.map((t) => {
-                    const isSelected = selectedTransport.id === t.id;
-                    const tierStyle = getDataTierBadgeStyle(t.dataTier || 'Indicative Estimate');
-                    return (
-                      <TouchableOpacity
-                        key={t.id}
-                        style={[styles.selectionCard, isSelected && styles.selectionCardActive]}
-                        onPress={() => {
-                          setSelectedTransport(t);
-                          setStaleFlightNotice('');
-                        }}
-                        activeOpacity={0.7}
-                      >
-                        <View style={styles.cardHeaderRow}>
-                          <View style={{ flex: 1 }}>
-                            <Text style={styles.cardTitle}>{t.name}</Text>
-                            <Text style={styles.cardRoute}>{t.route}</Text>
-                          </View>
-                          <View style={styles.priceTag}>
-                            <Text style={styles.priceTagText}>
-                              {t.pricePerPerson > 0 ? `${t.isIndicativeFare ? 'Est. ' : ''}₹${t.pricePerPerson}` : 'Check Portal'}
-                            </Text>
-                            <Text style={styles.perPersonSub}>
-                              {t.isIndicativeFare ? 'indicative / pax' : '/ pilgrim'}
-                            </Text>
-                          </View>
-                        </View>
-
-                        <View style={styles.cardMetaRow}>
-                          <Text style={styles.metaItem}>⏰ {t.depTime} - {t.arrTime} ({t.duration})</Text>
-                          <Text style={styles.metaItem}>🎟️ {t.classType}</Text>
-                          <Text
-                            style={[
-                              styles.metaItem,
-                              {
-                                color: t.dataTier === 'Live Availability' ? '#2E7D32' : '#856404',
-                                fontWeight: '700',
-                              },
-                            ]}
+                    {allTransports.length === 0 ? (
+                      <View style={styles.emptyCategoryBanner}>
+                        <Text style={styles.excludedNoticeTitle}>
+                          No curated transport for {origin} → {destination}
+                        </Text>
+                        <Text style={styles.excludedNoticeSubtitle}>
+                          {bookingRouteData.emptyGuidance || `No direct or connecting curated transport services match ${origin} → ${destination} on ${startDate}. Try another origin/date or switch to Own Vehicle / Self-Arranged Transport in Step 1.`}
+                        </Text>
+                      </View>
+                    ) : displayedTransports.length === 0 ? (
+                      <View style={styles.emptyCategoryBanner}>
+                        <Text style={styles.excludedNoticeTitle}>
+                          No {transportCategory} options available
+                        </Text>
+                        <Text style={styles.excludedNoticeSubtitle}>
+                          No {transportCategory.toLowerCase()} services are currently listed for {origin} → {destination}. Select "All" or another category.
+                        </Text>
+                      </View>
+                    ) : (
+                      displayedTransports.map((t) => {
+                        const isSelected = selectedTransport?.id === t.id;
+                        const tierStyle = getDataTierBadgeStyle(t.dataTier || 'Indicative Estimate');
+                        return (
+                          <View
+                            key={t.id}
+                            style={[styles.selectionCard, isSelected && styles.selectionCardActive]}
                           >
-                            {t.dataTier === 'Live Availability' ? `✓ ${t.availability}` : `ℹ ${t.availability}`}
-                          </Text>
-                          {t.baggageAllowance && (
-                            <Text style={styles.metaItem}>🧳 {t.baggageAllowance}</Text>
-                          )}
-                        </View>
+                            <TouchableOpacity
+                              onPress={() => setItemDetailTarget({ kind: (t.mode || 'transport').toLowerCase(), item: t })}
+                              activeOpacity={0.8}
+                              accessibilityRole="button"
+                              accessibilityLabel={`View details for ${t.name}`}
+                            >
+                              <View style={styles.cardHeaderRow}>
+                                <View style={{ flex: 1 }}>
+                                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                                    <Text style={styles.cardTitle}>{t.name}</Text>
+                                    {t.mode ? (
+                                      <View style={styles.transportModeTag}>
+                                        <Text style={styles.transportModeTagText}>{t.mode}</Text>
+                                      </View>
+                                    ) : null}
+                                  </View>
+                                  <Text style={styles.cardRoute}>{t.route}</Text>
+                                </View>
+                                <View style={styles.priceTag}>
+                                  <Text style={styles.priceTagText}>
+                                    {t.pricePerPerson > 0 ? `${t.isIndicativeFare ? 'Est. ' : ''}₹${t.pricePerPerson}` : 'Check Portal'}
+                                  </Text>
+                                  <Text style={styles.perPersonSub}>
+                                    {t.isIndicativeFare ? 'indicative / pax' : '/ pilgrim'}
+                                  </Text>
+                                </View>
+                              </View>
 
-                        {/* Truth-in-Data Classification & Provenance */}
-                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 4, flexWrap: 'wrap' }}>
-                          <View style={[styles.dataTierPill, { backgroundColor: tierStyle.backgroundColor, borderColor: tierStyle.borderColor }]}>
-                            <Text style={[styles.dataTierPillText, { color: tierStyle.textColor }]}>
-                              ● {t.dataTier || 'Indicative Estimate'}
-                            </Text>
-                          </View>
-                          {t.dataFreshness && (
-                            <Text style={{ fontSize: 10.5, color: colors.textSecondary }}>
-                              Source: {t.dataFreshness}
-                            </Text>
-                          )}
-                        </View>
-                        {t.restrictions && (
-                          <Text style={{ fontSize: 10.5, color: '#C0392B', marginTop: 2 }}>
-                            ⚠️ {t.restrictions}
-                          </Text>
-                        )}
+                              <View style={styles.cardMetaRow}>
+                                <Text style={styles.metaItem}>⏰ {t.depTime} - {t.arrTime} ({t.duration})</Text>
+                                <Text style={styles.metaItem}>🎟️ {t.classType}</Text>
+                                <Text
+                                  style={[
+                                    styles.metaItem,
+                                    {
+                                      color: t.dataTier === 'Live Availability' ? '#2E7D32' : '#856404',
+                                      fontWeight: '700',
+                                    },
+                                  ]}
+                                >
+                                  {t.dataTier === 'Live Availability' ? `✓ ${t.availability}` : `ℹ ${t.availability}`}
+                                </Text>
+                                {t.baggageAllowance && (
+                                  <Text style={styles.metaItem}>🧳 {t.baggageAllowance}</Text>
+                                )}
+                              </View>
 
-                        <View style={styles.cardFooterRow}>
-                          <View style={styles.badgeSmall}>
-                            <Text style={styles.badgeSmallText}>{t.badge}</Text>
+                              {/* Truth-in-Data Classification & Provenance */}
+                              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 4, flexWrap: 'wrap' }}>
+                                <View style={[styles.dataTierPill, { backgroundColor: tierStyle.backgroundColor, borderColor: tierStyle.borderColor }]}>
+                                  <Text style={[styles.dataTierPillText, { color: tierStyle.textColor }]}>
+                                    ● {t.dataTier || 'Indicative Estimate'}
+                                  </Text>
+                                </View>
+                                {t.dataFreshness && (
+                                  <Text style={{ fontSize: 10.5, color: colors.textSecondary }}>
+                                    Source: {t.dataFreshness}
+                                  </Text>
+                                )}
+                              </View>
+                              {t.restrictions && (
+                                <Text style={{ fontSize: 10.5, color: '#C0392B', marginTop: 2 }}>
+                                  ⚠️ {t.restrictions}
+                                </Text>
+                              )}
+                            </TouchableOpacity>
+
+                            <View style={styles.cardFooterRow}>
+                              <TouchableOpacity
+                                style={styles.inlineDetailsBtn}
+                                onPress={() => setItemDetailTarget({ kind: (t.mode || 'transport').toLowerCase(), item: t })}
+                                activeOpacity={0.75}
+                              >
+                                <Text style={styles.inlineDetailsBtnText}>View Details</Text>
+                              </TouchableOpacity>
+                              <TouchableOpacity
+                                onPress={() => {
+                                  setSelectedTransport(t);
+                                  setStaleFlightNotice('');
+                                  setTransportNeedsReview(false);
+                                }}
+                                activeOpacity={0.75}
+                              >
+                                <Text style={[styles.selectActionText, isSelected && styles.selectActionActive]}>
+                                  {isSelected ? '✓ Selected' : 'Select Option →'}
+                                </Text>
+                              </TouchableOpacity>
+                            </View>
                           </View>
-                          <Text style={[styles.selectActionText, isSelected && styles.selectActionActive]}>
-                            {isSelected ? '✓ Selected' : 'Tap to Select'}
-                          </Text>
-                        </View>
-                      </TouchableOpacity>
-                    );
-                  })}
+                        );
+                      })
+                    )}
                   </>
                 )}
 
@@ -2382,53 +2541,64 @@ export default function BookingScreen({ route, navigation }) {
                   const isSelected = selectedAscent.id === a.id;
                   const ascentTierStyle = getDataTierBadgeStyle(a.dataTier || 'Demonstration Data');
                   return (
-                    <TouchableOpacity
+                    <View
                       key={a.id}
                       style={[styles.selectionCard, isSelected && styles.selectionCardActive]}
-                      onPress={() => setSelectedAscent(a)}
-                      activeOpacity={0.7}
                     >
-                      <View style={styles.cardHeaderRow}>
-                        <View style={{ flex: 1 }}>
-                          <Text style={styles.cardTitle}>{a.name}</Text>
-                          <Text style={styles.cardRoute}>{a.description}</Text>
+                      <TouchableOpacity
+                        onPress={() => setItemDetailTarget({ kind: 'helicopter', item: { ...a, mode: a.id === 'ascent-helicopter' ? 'Helicopter' : 'Ascent' } })}
+                        activeOpacity={0.8}
+                        accessibilityRole="button"
+                        accessibilityLabel={`View details for ${a.name}`}
+                      >
+                        <View style={styles.cardHeaderRow}>
+                          <View style={{ flex: 1 }}>
+                            <Text style={styles.cardTitle}>{a.name}</Text>
+                            <Text style={styles.cardRoute}>{a.description}</Text>
+                          </View>
+                          <View style={styles.priceTag}>
+                            <Text style={styles.priceTagText}>
+                              {a.pricePerPerson === 0 ? 'FREE' : `₹${a.pricePerPerson}`}
+                            </Text>
+                            <Text style={styles.perPersonSub}>/ pilgrim</Text>
+                          </View>
                         </View>
-                        <View style={styles.priceTag}>
-                          <Text style={styles.priceTagText}>
-                            {a.pricePerPerson === 0 ? 'FREE' : `₹${a.pricePerPerson}`}
-                          </Text>
-                          <Text style={styles.perPersonSub}>/ pilgrim</Text>
-                        </View>
-                      </View>
 
-                      {/* Truth-in-Data Classification & Provenance */}
-                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 4, flexWrap: 'wrap' }}>
-                        <View style={[styles.dataTierPill, { backgroundColor: ascentTierStyle.backgroundColor, borderColor: ascentTierStyle.borderColor }]}>
-                          <Text style={[styles.dataTierPillText, { color: ascentTierStyle.textColor }]}>
-                            ● {a.dataTier || 'Demonstration Data'}
-                          </Text>
+                        {/* Truth-in-Data Classification & Provenance */}
+                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 4, flexWrap: 'wrap' }}>
+                          <View style={[styles.dataTierPill, { backgroundColor: ascentTierStyle.backgroundColor, borderColor: ascentTierStyle.borderColor }]}>
+                            <Text style={[styles.dataTierPillText, { color: ascentTierStyle.textColor }]}>
+                              ● {a.dataTier || 'Demonstration Data'}
+                            </Text>
+                          </View>
+                          {a.dataFreshness && (
+                            <Text style={{ fontSize: 10.5, color: colors.textSecondary }}>
+                              Source: {a.dataFreshness}
+                            </Text>
+                          )}
                         </View>
-                        {a.dataFreshness && (
-                          <Text style={{ fontSize: 10.5, color: colors.textSecondary }}>
-                            Source: {a.dataFreshness}
+                        {a.restrictions && (
+                          <Text style={{ fontSize: 10.5, color: '#C0392B', marginTop: 2 }}>
+                            ⚠️ {a.restrictions}
                           </Text>
                         )}
-                      </View>
-                      {a.restrictions && (
-                        <Text style={{ fontSize: 10.5, color: '#C0392B', marginTop: 2 }}>
-                          ⚠️ {a.restrictions}
-                        </Text>
-                      )}
+                      </TouchableOpacity>
 
                       <View style={styles.cardFooterRow}>
-                        <View style={styles.badgeSmall}>
-                          <Text style={styles.badgeSmallText}>{a.duration}</Text>
-                        </View>
-                        <Text style={[styles.selectActionText, isSelected && styles.selectActionActive]}>
-                          {isSelected ? '✓ Selected' : 'Tap to Select'}
-                        </Text>
+                        <TouchableOpacity
+                          style={styles.inlineDetailsBtn}
+                          onPress={() => setItemDetailTarget({ kind: 'helicopter', item: { ...a, mode: a.id === 'ascent-helicopter' ? 'Helicopter' : 'Ascent' } })}
+                          activeOpacity={0.75}
+                        >
+                          <Text style={styles.inlineDetailsBtnText}>View Details</Text>
+                        </TouchableOpacity>
+                        <TouchableOpacity onPress={() => setSelectedAscent(a)} activeOpacity={0.75}>
+                          <Text style={[styles.selectActionText, isSelected && styles.selectActionActive]}>
+                            {isSelected ? '✓ Selected' : 'Select Option →'}
+                          </Text>
+                        </TouchableOpacity>
                       </View>
-                    </TouchableOpacity>
+                    </View>
                   );
                 })}
 
@@ -2455,46 +2625,60 @@ export default function BookingScreen({ route, navigation }) {
                     const isSelected = selectedHotel.id === h.id;
                     const totalHotelCost = h.pricePerNight * roomsCount * nightsCount;
                     return (
-                      <TouchableOpacity
+                      <View
                         key={h.id}
                         style={[styles.selectionCard, isSelected && styles.selectionCardActive]}
-                        onPress={() => setSelectedHotel(h)}
-                        activeOpacity={0.7}
                       >
-                        <View style={styles.cardHeaderRow}>
-                          <View style={{ flex: 1 }}>
-                            <Text style={styles.cardTitle}>{h.name}</Text>
-                            <Text style={styles.cardRoute}>📍 {h.location} • {h.roomType}</Text>
+                        <TouchableOpacity
+                          onPress={() => setItemDetailTarget({ kind: 'hotel', item: h })}
+                          activeOpacity={0.8}
+                          accessibilityRole="button"
+                          accessibilityLabel={`View hotel details for ${h.name}`}
+                        >
+                          <View style={styles.cardHeaderRow}>
+                            <View style={{ flex: 1 }}>
+                              <Text style={styles.cardTitle}>{h.name}</Text>
+                              <Text style={styles.cardRoute}>📍 {h.location} • {h.roomType}</Text>
+                            </View>
+                            <View style={styles.priceTag}>
+                              <Text style={styles.priceTagText}>Est. ₹{h.pricePerNight}</Text>
+                              <Text style={styles.perPersonSub}>/ night (Ref.)</Text>
+                            </View>
                           </View>
-                          <View style={styles.priceTag}>
-                            <Text style={styles.priceTagText}>₹{h.pricePerNight}</Text>
-                            <Text style={styles.perPersonSub}>/ night</Text>
+
+                          <View style={styles.cardMetaRow}>
+                            <Text style={styles.metaItem}>🛏️ Requires {roomsCount} room(s) for {paxCount} pilgrim(s)</Text>
+                            <Text style={styles.metaItem}>🌙 {nightsCount} Nights Est.: ₹{totalHotelCost}</Text>
+                            <Text style={[styles.metaItem, { color: '#856404', fontWeight: '700' }]}>
+                              ℹ Live Availability: {h.availability || 'NOT_CHECKED'} (Confirm on portal)
+                            </Text>
                           </View>
-                        </View>
 
-                        <View style={styles.cardMetaRow}>
-                          <Text style={styles.metaItem}>🛏️ Requires {roomsCount} room(s) for {paxCount} pilgrim(s)</Text>
-                          <Text style={styles.metaItem}>🌙 {nightsCount} Nights Stay: ₹{totalHotelCost}</Text>
-                        </View>
-
-                        <View style={{ marginTop: 4 }}>
-                          <Text style={{ fontSize: 11, color: colors.textSecondary }}>
-                            ✨ {h.facilities.join(' • ')}
-                          </Text>
-                          <Text style={{ fontSize: 10.5, color: '#C0392B', marginTop: 2 }}>
-                            ⚠️ {h.restrictions}
-                          </Text>
-                        </View>
+                          <View style={{ marginTop: 4 }}>
+                            <Text style={{ fontSize: 11, color: colors.textSecondary }}>
+                              ✨ {h.facilities.join(' • ')}
+                            </Text>
+                            <Text style={{ fontSize: 10.5, color: '#C0392B', marginTop: 2 }}>
+                              ⚠️ {h.restrictions}
+                            </Text>
+                          </View>
+                        </TouchableOpacity>
 
                         <View style={styles.cardFooterRow}>
-                          <View style={styles.badgeSmall}>
-                            <Text style={styles.badgeSmallText}>{h.badge}</Text>
-                          </View>
-                          <Text style={[styles.selectActionText, isSelected && styles.selectActionActive]}>
-                            {isSelected ? '✓ Selected' : 'Tap to Select'}
-                          </Text>
+                          <TouchableOpacity
+                            style={styles.inlineDetailsBtn}
+                            onPress={() => setItemDetailTarget({ kind: 'hotel', item: h })}
+                            activeOpacity={0.75}
+                          >
+                            <Text style={styles.inlineDetailsBtnText}>View Details</Text>
+                          </TouchableOpacity>
+                          <TouchableOpacity onPress={() => setSelectedHotel(h)} activeOpacity={0.75}>
+                            <Text style={[styles.selectActionText, isSelected && styles.selectActionActive]}>
+                              {isSelected ? '✓ Selected' : 'Select Option →'}
+                            </Text>
+                          </TouchableOpacity>
                         </View>
-                      </TouchableOpacity>
+                      </View>
                     );
                   })
                 )}
@@ -2513,7 +2697,7 @@ export default function BookingScreen({ route, navigation }) {
 
                   <View style={styles.budgetDivider} />
                   <Text style={styles.budgetBreakdownText}>
-                    • Intercity Transport: {ownVehicle ? 'Own Vehicle / Private Conveyance (₹0 Fare)' : (!includeTransport ? 'Self-Arranged (₹0 Fare)' : `${selectedTransport.name}: ${selectedTransport.isIndicativeFare ? 'Est. ' : ''}₹${transportCost} (₹${selectedTransport.pricePerPerson} × ${paxCount})`)}
+                    • Intercity Transport: {ownVehicle ? 'Own Vehicle / Private Conveyance (₹0 Fare)' : (!includeTransport ? 'Self-Arranged (₹0 Fare)' : (!selectedTransport ? 'Pending review / No carrier selected (₹0)' : `${selectedTransport.name}: ${selectedTransport.isIndicativeFare ? 'Est. ' : ''}₹${transportCost} (₹${selectedTransport.pricePerPerson} × ${paxCount})`))}
                   </Text>
                   <Text style={styles.budgetBreakdownText}>
                     • Holy Ascent ({selectedAscent.name}): ₹{ascentCost} (₹{selectedAscent.pricePerPerson} × {paxCount})
@@ -2590,7 +2774,9 @@ export default function BookingScreen({ route, navigation }) {
                         ? 'Own Vehicle / Private Conveyance (₹0 Fare)'
                         : (!includeTransport
                             ? 'Self-Arranged Transport (₹0 Fare)'
-                            : `${selectedTransport.name} (${selectedTransport.isIndicativeFare ? 'Indicative Est. ' : ''}₹${transportCost}) [${selectedTransport.dataTier || 'Indicative Estimate'}]`)}
+                            : (!selectedTransport
+                                ? 'No carrier selected — review Step 2'
+                                : `${selectedTransport.name} (${selectedTransport.isIndicativeFare ? 'Indicative Est. ' : ''}₹${transportCost}) [${selectedTransport.dataTier || 'Indicative Estimate'}]`))}
                     </Text>
                   </Text>
                   <Text style={styles.summaryLine}>• Ascent Mode: <Text style={styles.bold}>{selectedAscent.name}</Text> (₹{ascentCost}) <Text style={{ fontSize: 11, color: '#721C24', fontWeight: '700' }}>[{selectedAscent.dataTier || 'Demonstration Data'}]</Text></Text>
@@ -2744,10 +2930,10 @@ export default function BookingScreen({ route, navigation }) {
                       <Text style={styles.passValue}>
                         {ownVehicle
                           ? 'Own Vehicle / Private Conveyance'
-                          : (!includeTransport ? 'Self-Arranged Transport' : selectedTransport.name)}
+                          : (!includeTransport ? 'Self-Arranged Transport' : (selectedTransport?.name || 'Not selected'))}
                       </Text>
                       <Text style={{ fontSize: 10, color: '#856404', fontWeight: '700', marginTop: 2 }}>
-                        ● {ownVehicle ? 'Self-Drive' : (!includeTransport ? 'Self-Arranged' : (selectedTransport.dataTier || 'Indicative Estimate'))}
+                        ● {ownVehicle ? 'Self-Drive' : (!includeTransport ? 'Self-Arranged' : (selectedTransport?.dataTier || 'Indicative Estimate'))}
                       </Text>
                     </View>
                     <View style={styles.gridCol}>
@@ -2859,6 +3045,103 @@ export default function BookingScreen({ route, navigation }) {
           </ScrollView>
         </>
       )}
+
+      {/* UNIFIED TRAVEL ITEM DETAILS MODAL */}
+      {(() => {
+        const vm = itemDetailTarget
+          ? buildUnifiedTravelDetails(itemDetailTarget.kind, itemDetailTarget.item)
+          : null;
+        if (!vm) return null;
+        return (
+          <Modal
+            visible={Boolean(vm)}
+            transparent={true}
+            animationType="slide"
+            onRequestClose={() => setItemDetailTarget(null)}
+          >
+            <View style={styles.detailModalBackdrop}>
+              <View style={styles.detailModalSheet}>
+                <View style={styles.detailModalHeader}>
+                  <View style={{ flex: 1, marginRight: 8 }}>
+                    <Text style={styles.detailModalTitle}>{vm.title}</Text>
+                    <Text style={styles.detailModalSub}>{vm.subtitle}</Text>
+                  </View>
+                  <TouchableOpacity
+                    style={styles.detailModalCloseIcon}
+                    onPress={() => setItemDetailTarget(null)}
+                    accessibilityRole="button"
+                    accessibilityLabel="Close travel item details"
+                  >
+                    <CloseIcon size={18} color="#54152D" />
+                  </TouchableOpacity>
+                </View>
+
+                <ScrollView style={{ flexGrow: 0 }} showsVerticalScrollIndicator={false}>
+                  {vm.roadTransferWarning ? (
+                    <View style={styles.detailWarningBox}>
+                      <Text style={styles.detailWarningText}>🚕 {vm.roadTransferWarning}</Text>
+                    </View>
+                  ) : null}
+
+                  {vm.description ? (
+                    <Text style={styles.detailModalDesc}>{vm.description}</Text>
+                  ) : null}
+
+                  <View style={styles.detailModalCard}>
+                    {(vm.rows || []).map((row) => (
+                      <View key={row.label} style={styles.detailModalRow}>
+                        <Text style={styles.detailModalLabel}>{row.label}</Text>
+                        <Text style={styles.detailModalVal}>{row.value}</Text>
+                      </View>
+                    ))}
+                  </View>
+
+                  {Array.isArray(vm.amenities) && vm.amenities.length > 0 ? (
+                    <View style={styles.detailModalCard}>
+                      <Text style={styles.detailModalLabel}>Facilities & Amenities</Text>
+                      <Text style={[styles.detailModalVal, { marginTop: 4 }]}>
+                        {vm.amenities.join(' • ')}
+                      </Text>
+                    </View>
+                  ) : null}
+
+                  {vm.disclaimer ? (
+                    <View style={styles.detailModalDisclaimerBox}>
+                      <Text style={styles.detailModalDisclaimer}>{vm.disclaimer}</Text>
+                    </View>
+                  ) : null}
+                </ScrollView>
+
+                <View style={styles.detailModalFooter}>
+                  <TouchableOpacity
+                    style={styles.detailModalCloseBtn}
+                    onPress={() => setItemDetailTarget(null)}
+                  >
+                    <Text style={styles.detailModalCloseText}>Close</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    style={styles.detailModalSelectBtn}
+                    onPress={() => {
+                      if (itemDetailTarget.kind === 'hotel') {
+                        setSelectedHotel(itemDetailTarget.item);
+                      } else if (itemDetailTarget.kind === 'helicopter') {
+                        setSelectedAscent(itemDetailTarget.item);
+                      } else {
+                        setSelectedTransport(itemDetailTarget.item);
+                        setStaleFlightNotice('');
+                        setTransportNeedsReview(false);
+                      }
+                      setItemDetailTarget(null);
+                    }}
+                  >
+                    <Text style={styles.detailModalSelectText}>Select Option</Text>
+                  </TouchableOpacity>
+                </View>
+              </View>
+            </View>
+          </Modal>
+        );
+      })()}
     </View>
   );
 }
@@ -3366,6 +3649,53 @@ const styles = StyleSheet.create({
     fontSize: 10,
     fontWeight: '700',
     color: colors.primary,
+  },
+  transportCategoryRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+    marginBottom: 12,
+  },
+  transportCategoryChip: {
+    paddingHorizontal: 14,
+    paddingVertical: 7,
+    borderRadius: 999,
+    backgroundColor: '#F7F1EB',
+    borderWidth: 1,
+    borderColor: '#A3826C',
+  },
+  transportCategoryChipActive: {
+    backgroundColor: '#54152D',
+    borderColor: '#54152D',
+  },
+  transportCategoryChipText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: '#54152D',
+  },
+  transportCategoryChipTextActive: {
+    color: '#FFFFFF',
+  },
+  transportModeTag: {
+    backgroundColor: '#F7F1EB',
+    borderWidth: 1,
+    borderColor: '#A3826C',
+    paddingHorizontal: 6,
+    paddingVertical: 1,
+    borderRadius: 4,
+  },
+  transportModeTagText: {
+    fontSize: 9.5,
+    fontWeight: '700',
+    color: '#54152D',
+  },
+  emptyCategoryBanner: {
+    backgroundColor: '#F7F1EB',
+    borderWidth: 1,
+    borderColor: '#A3826C',
+    borderRadius: 10,
+    padding: 12,
+    marginBottom: 10,
   },
   dataTierPill: {
     paddingHorizontal: 7,
@@ -4027,5 +4357,150 @@ const styles = StyleSheet.create({
     fontSize: 12,
     fontWeight: '700',
     color: colors.text,
+  },
+  inlineDetailsBtn: {
+    backgroundColor: '#F7F1EB',
+    borderWidth: 1,
+    borderColor: '#A3826C',
+    borderRadius: 6,
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+  },
+  inlineDetailsBtnText: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: '#54152D',
+  },
+  detailModalBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(30, 12, 18, 0.56)',
+    justifyContent: 'flex-end',
+  },
+  detailModalSheet: {
+    backgroundColor: '#FFFCF9',
+    borderTopLeftRadius: 20,
+    borderTopRightRadius: 20,
+    maxHeight: '84%',
+    paddingHorizontal: 16,
+    paddingTop: 16,
+    paddingBottom: 20,
+  },
+  detailModalHeader: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    justifyContent: 'space-between',
+    marginBottom: 12,
+  },
+  detailModalTitle: {
+    fontSize: 16.5,
+    fontWeight: '800',
+    color: '#54152D',
+  },
+  detailModalSub: {
+    fontSize: 12,
+    color: '#6E5A50',
+    marginTop: 2,
+    fontWeight: '600',
+  },
+  detailModalCloseIcon: {
+    width: 32,
+    height: 32,
+    borderRadius: 16,
+    backgroundColor: '#F7F1EB',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  detailWarningBox: {
+    backgroundColor: '#FFF7ED',
+    borderWidth: 1,
+    borderColor: '#FED7AA',
+    borderRadius: 10,
+    padding: 10,
+    marginBottom: 10,
+  },
+  detailWarningText: {
+    fontSize: 11.5,
+    color: '#9A3412',
+    fontWeight: '600',
+  },
+  detailModalDesc: {
+    fontSize: 13,
+    color: '#2D1A1E',
+    lineHeight: 19,
+    marginBottom: 10,
+  },
+  detailModalCard: {
+    backgroundColor: '#F7F1EB',
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: '#DFCFC1',
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    marginBottom: 10,
+  },
+  detailModalRow: {
+    paddingVertical: 5,
+    borderBottomWidth: 1,
+    borderBottomColor: '#EAE0D6',
+  },
+  detailModalLabel: {
+    fontSize: 10.5,
+    fontWeight: '700',
+    color: '#8C7060',
+    textTransform: 'uppercase',
+  },
+  detailModalVal: {
+    fontSize: 12.5,
+    fontWeight: '700',
+    color: '#2D1A1E',
+    marginTop: 2,
+  },
+  detailModalDisclaimerBox: {
+    backgroundColor: '#FFFFFF',
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: '#E5D8CE',
+    padding: 10,
+    marginBottom: 10,
+  },
+  detailModalDisclaimer: {
+    fontSize: 11,
+    color: '#6E5A50',
+    fontStyle: 'italic',
+    lineHeight: 16,
+  },
+  detailModalFooter: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingTop: 10,
+    borderTopWidth: 1,
+    borderTopColor: '#EAE0D6',
+  },
+  detailModalCloseBtn: {
+    backgroundColor: '#F7F1EB',
+    borderWidth: 1,
+    borderColor: '#A3826C',
+    borderRadius: 10,
+    paddingVertical: 10,
+    paddingHorizontal: 18,
+    alignItems: 'center',
+  },
+  detailModalCloseText: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: '#54152D',
+  },
+  detailModalSelectBtn: {
+    flex: 1,
+    backgroundColor: '#54152D',
+    borderRadius: 10,
+    paddingVertical: 10,
+    alignItems: 'center',
+  },
+  detailModalSelectText: {
+    fontSize: 13,
+    fontWeight: '800',
+    color: '#F7F1EB',
   },
 });

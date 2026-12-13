@@ -7,11 +7,13 @@ import {
   TouchableOpacity,
 } from 'react-native';
 import * as Speech from 'expo-speech';
-import { colors, spacing, typography } from '../theme/colors';
+import { colors } from '../theme/colors';
+import { spacing } from '../theme/spacing';
 import Header from '../components/Header';
 import { SlidersIcon, GlobeIcon, VolumeIcon, SquareIcon } from '../components/Icons';
+import LanguageSelector from '../components/LanguageSelector';
 import { useLanguage } from '../i18n/LanguageContext';
-import { SUPPORTED_UI_LANGUAGES, AI_CHAT_LANGUAGES, getShortLang } from '../i18n/translations';
+import { getShortLang } from '../i18n/translations';
 import {
   SPEECH_SPEED_OPTIONS,
   TTS_PREVIEW_SAMPLES,
@@ -129,42 +131,29 @@ export default function ApplicationSettingsScreen({ navigation }) {
             </Text>
           </View>
 
-          <Text style={[styles.fieldLabel, { textAlign }]}>
-            {t('settings.appLanguageLabel', 'App Language:')}
-          </Text>
-          <View style={[styles.pillRow, { flexDirection: rowDirection }]}>
-            {SUPPORTED_UI_LANGUAGES.map((lang) => (
-              <TouchableOpacity
-                key={lang.code}
-                style={[styles.pill, appLanguage === lang.code && styles.pillActive]}
-                onPress={() => setAppLanguage(lang.code)}
-              >
-                <Text style={[styles.pillText, appLanguage === lang.code && styles.pillTextActive]}>
-                  {lang.nativeLabel}
-                </Text>
-              </TouchableOpacity>
-            ))}
-          </View>
+          <LanguageSelector
+            testID="app-settings-ui-lang-select"
+            mode="ui"
+            value={appLanguage}
+            onChange={(code) => setAppLanguage(code)}
+            label={t('settings.appLanguageLabel', 'Interface Language')}
+            panelSubtitle="Controls screen labels, buttons, and Urdu RTL reading direction."
+            accessibilityLabel={t('settings.appLanguageLabel', 'Interface Language')}
+          />
 
-          <Text style={[styles.fieldLabel, { textAlign, marginTop: 12 }]}>
-            {t('settings.aiChatLanguageLabel', 'AI Conversation Language:')}
-          </Text>
-          <View style={[styles.pillRow, { flexDirection: rowDirection }]}>
-            {AI_CHAT_LANGUAGES.map((lang) => (
-              <TouchableOpacity
-                key={lang.code}
-                style={[styles.pill, chatLanguagePref === lang.code && styles.pillActive]}
-                onPress={() => setChatLanguagePref(lang.code)}
-              >
-                <Text style={[styles.pillText, chatLanguagePref === lang.code && styles.pillTextActive]}>
-                  {lang.nativeLabel}
-                </Text>
-              </TouchableOpacity>
-            ))}
-          </View>
-          <Text style={[styles.helperText, { textAlign }]}>
-            {t('settings.aiChatLanguageHelp', 'Auto-Detect matches your typed or spoken language independently of UI language.')}
-          </Text>
+          <View style={{ height: 12 }} />
+
+          <LanguageSelector
+            testID="app-settings-ai-lang-select"
+            mode="chat"
+            includeAuto={true}
+            value={chatLanguagePref}
+            onChange={(code) => setChatLanguagePref(code)}
+            label={t('settings.aiChatLanguageLabel', 'AI Conversation Language')}
+            panelSubtitle="Auto detects the language of your message without changing interface or voice settings."
+            helperText={t('settings.aiChatLanguageHelp', 'Auto-Detect matches your typed or spoken language independently of UI language.')}
+            accessibilityLabel={t('settings.aiChatLanguageLabel', 'AI Conversation Language')}
+          />
         </View>
 
         {/* Voice Narration & Speech Speed */}
@@ -176,25 +165,18 @@ export default function ApplicationSettingsScreen({ navigation }) {
             </Text>
           </View>
 
-          <Text style={[styles.fieldLabel, { textAlign }]}>
-            {t('chat.voiceLangLabel', 'Voice Language:')}
-          </Text>
-          <View style={[styles.pillRow, { flexDirection: rowDirection }]}>
-            {SUPPORTED_UI_LANGUAGES.map((lang) => (
-              <TouchableOpacity
-                key={lang.code}
-                style={[styles.pill, voiceLanguage === lang.code && styles.pillActive]}
-                onPress={() => {
-                  setVoiceLanguage(lang.code);
-                  setPreviewLang(lang.code);
-                }}
-              >
-                <Text style={[styles.pillText, voiceLanguage === lang.code && styles.pillTextActive]}>
-                  {lang.nativeLabel} ({lang.code})
-                </Text>
-              </TouchableOpacity>
-            ))}
-          </View>
+          <LanguageSelector
+            testID="app-settings-voice-lang-select"
+            mode="voice"
+            value={voiceLanguage}
+            onChange={(code) => {
+              setVoiceLanguage(code);
+              setPreviewLang(code);
+            }}
+            label={t('chat.voiceLangLabel', 'Voice Language')}
+            panelSubtitle="Speech input & narration language; independent of interface and AI reply settings."
+            accessibilityLabel={t('chat.voiceLangLabel', 'Voice Language')}
+          />
 
           <Text style={[styles.fieldLabel, { textAlign, marginTop: 12 }]}>
             {t('appSettings.speechSpeedLabel', 'Speech Narration Speed')}
@@ -289,7 +271,7 @@ export default function ApplicationSettingsScreen({ navigation }) {
 
 const styles = StyleSheet.create({
   container: { flex: 1 },
-  scrollContent: { padding: spacing?.md || 16, paddingBottom: 40 },
+  scrollContent: { padding: spacing?.lg || 16, paddingBottom: 40 },
   statusBanner: {
     backgroundColor: '#F0FDF4',
     borderColor: '#16A34A',

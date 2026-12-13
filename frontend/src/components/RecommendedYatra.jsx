@@ -1,7 +1,8 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { Edit3, Info, X, Train, Plane, Bus, CheckCircle2, Building2, Mountain, Coins, Calendar, Compass, MapPin, Clock, ArrowRight, Check, ChevronDown, ChevronUp, Car, Users } from 'lucide-react';
 import ItineraryTimeline from './ItineraryTimeline';
 import InteractiveDatePicker from './common/InteractiveDatePicker';
+import { evaluateDateChangeImpact } from '../utils/bookingDates';
 import { useLanguage } from '../i18n/LanguageContext';
 
 /**
@@ -25,6 +26,7 @@ export default function RecommendedYatra({
   planVersion = 1,
   onConfirmSelections,
   onEditCategory,
+  onDatesChanged,
   planRevisionNotice = '',
 }) {
   const { t } = useLanguage();
@@ -56,6 +58,19 @@ export default function RecommendedYatra({
   const [currentHotel, setCurrentHotel] = useState(hotel);
   const [currentTravelDate, setCurrentTravelDate] = useState(initialTravelDate);
   const [currentDurationDays, setCurrentDurationDays] = useState(initialDuration);
+  const [localDateNotice, setLocalDateNotice] = useState('');
+
+  useEffect(() => {
+    setCurrentTravelDate(initialTravelDate);
+  }, [initialTravelDate]);
+
+  useEffect(() => {
+    setCurrentDurationDays(initialDuration);
+  }, [initialDuration]);
+
+  useEffect(() => {
+    setCurrentHotel(hotel);
+  }, [hotel]);
 
   const durationDays = currentDurationDays;
   const travelDate = currentTravelDate;
@@ -93,15 +108,36 @@ export default function RecommendedYatra({
     setShowHotelSelector(false);
   };
 
-  const handleApplyDates = (dates) => {
-    setCurrentTravelDate(dates.startDate);
-    setCurrentDurationDays(dates.durationDays);
-    if (tripRequest) {
-      tripRequest.start_date = dates.startDate;
-      tripRequest.end_date = dates.endDate;
-      tripRequest.duration_days = dates.durationDays;
-    }
+  const handleApplyDates = async (dates) => {
+    const nextStart = dates?.startDate || currentTravelDate;
+    const nextEnd = dates?.endDate || '';
+    const nextDur = Math.max(1, parseInt(dates?.durationDays, 10) || currentDurationDays);
+    const impact = evaluateDateChangeImpact({
+      prevStartDate: currentTravelDate,
+      prevDurationDays: currentDurationDays,
+      nextStartDate: nextStart,
+      nextDurationDays: nextDur,
+      selectedOption: option,
+      transportActive: Boolean(transportSelected && !ownVehicle),
+    });
+
     setShowDatePicker(false);
+    if (!impact.changed) {
+      return;
+    }
+
+    setCurrentTravelDate(nextStart);
+    setCurrentDurationDays(nextDur);
+    setLocalDateNotice(impact.notice);
+
+    if (typeof onDatesChanged === 'function') {
+      await onDatesChanged({
+        startDate: nextStart,
+        endDate: nextEnd,
+        durationDays: nextDur,
+        impact,
+      });
+    }
   };
 
   // Transport details
@@ -191,7 +227,7 @@ export default function RecommendedYatra({
       </div>
 
       {/* Plan Revision Banner if updated */}
-      {planRevisionNotice && (
+      {(planRevisionNotice || localDateNotice) && (
         <div style={{
           background: '#FFFBEB',
           border: '1.5px solid #FCD34D',
@@ -204,7 +240,7 @@ export default function RecommendedYatra({
           alignItems: 'center',
           gap: '8px',
         }}>
-          <Info size={16} /> {planRevisionNotice}
+          <Info size={16} /> {planRevisionNotice || localDateNotice}
         </div>
       )}
 

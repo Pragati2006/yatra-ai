@@ -15,9 +15,11 @@ import {
   getStepPhotoIndex,
   formatPhotoCounter,
 } from '../utils/destinationGallery';
+import { buildSightseeingDetailsViewModel } from '../utils/travelDetails';
 
 export default function TourismCard({ place, spot, onAskAssistant }) {
   const [expanded, setExpanded] = useState(false);
+  const [detailsModalOpen, setDetailsModalOpen] = useState(false);
   const [imageError, setImageError] = useState(false);
   const [imageLoading, setImageLoading] = useState(false);
   const [lightboxOpen, setLightboxOpen] = useState(false);
@@ -130,6 +132,10 @@ export default function TourismCard({ place, spot, onAskAssistant }) {
   const accessibility = !isReligious ? target.accessibility : null;
   const seasonalRestrictions = !isReligious ? target.seasonal_restrictions : null;
   const tips = target.travel_tips || target.darshanTips || null;
+  const detailsModel = useMemo(
+    () => (detailsModalOpen ? buildSightseeingDetailsViewModel(target, validGalleryPhotos) : null),
+    [detailsModalOpen, target, validGalleryPhotos]
+  );
 
   return (
     <View style={styles.card}>
@@ -344,17 +350,24 @@ export default function TourismCard({ place, spot, onAskAssistant }) {
         </Modal>
       )}
 
-      <View style={styles.headerRow}>
-        <View style={styles.titleContainer}>
-          <Text style={styles.placeName}>{name}</Text>
-          <Text style={styles.categoryBadge}>{category}</Text>
+      <TouchableOpacity
+        activeOpacity={0.85}
+        onPress={() => setDetailsModalOpen(true)}
+        accessibilityRole="button"
+        accessibilityLabel={`View full details for ${name}`}
+      >
+        <View style={styles.headerRow}>
+          <View style={styles.titleContainer}>
+            <Text style={styles.placeName}>{name}</Text>
+            <Text style={styles.categoryBadge}>{category}</Text>
+          </View>
+          <Text style={styles.altitudeText}>{altitude}</Text>
         </View>
-        <Text style={styles.altitudeText}>{altitude}</Text>
-      </View>
 
-      <Text style={styles.description} numberOfLines={expanded ? undefined : 3}>
-        {description}
-      </Text>
+        <Text style={styles.description} numberOfLines={expanded ? undefined : 3}>
+          {description}
+        </Text>
+      </TouchableOpacity>
 
       {/* Expanded Particulars */}
       {expanded && (
@@ -418,6 +431,10 @@ export default function TourismCard({ place, spot, onAskAssistant }) {
 
       {/* Action Row */}
       <View style={styles.footerRow}>
+        <TouchableOpacity onPress={() => setDetailsModalOpen(true)} style={styles.expandBtn}>
+          <Text style={styles.expandText}>Full Details →</Text>
+        </TouchableOpacity>
+
         <TouchableOpacity onPress={() => setExpanded(!expanded)} style={styles.expandBtn}>
           <Text style={styles.expandText}>{expanded ? 'Show Less ▲' : 'View Guidelines ▼'}</Text>
         </TouchableOpacity>
@@ -431,6 +448,146 @@ export default function TourismCard({ place, spot, onAskAssistant }) {
           </TouchableOpacity>
         )}
       </View>
+
+      {/* Complete Attraction Details Modal */}
+      {detailsModalOpen && detailsModel ? (
+        <Modal
+          visible={detailsModalOpen}
+          transparent
+          animationType="slide"
+          onRequestClose={() => setDetailsModalOpen(false)}
+        >
+          <View style={styles.detailsBackdrop}>
+            <View style={styles.detailsSheet}>
+              <View style={styles.detailsModalHeader}>
+                <View style={{ flex: 1, marginRight: 8 }}>
+                  <View style={styles.detailsModalCatPill}>
+                    <Text style={styles.detailsModalCatText}>{detailsModel.category}</Text>
+                  </View>
+                  <Text style={styles.detailsModalTitle}>{detailsModel.title}</Text>
+                  <Text style={styles.detailsModalSub}>{detailsModel.subtitle}</Text>
+                </View>
+                <TouchableOpacity
+                  onPress={() => setDetailsModalOpen(false)}
+                  style={styles.detailsModalCloseIcon}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Close details for ${detailsModel.title}`}
+                >
+                  <CloseIcon size={18} color="#54152D" />
+                </TouchableOpacity>
+              </View>
+
+              <ScrollView style={{ flexGrow: 0 }} showsVerticalScrollIndicator={false}>
+                {detailsModel.photos.length > 0 ? (
+                  <ScrollView
+                    horizontal
+                    showsHorizontalScrollIndicator={false}
+                    style={{ marginBottom: 12 }}
+                  >
+                    {detailsModel.photos.map((photo, idx) => {
+                      const photoUri = photo?.url || photo?.thumbnailUrl || photo?.thumbnail_url || photo?.image_url;
+                      if (!photoUri) return null;
+                      const srcMeta = buildAndroidImageSource(photoUri) || { uri: photoUri };
+                      return (
+                        <Image
+                          key={`${photoUri}-${idx}`}
+                          source={srcMeta}
+                          style={styles.detailsModalGalleryImg}
+                          resizeMode="cover"
+                        />
+                      );
+                    })}
+                  </ScrollView>
+                ) : null}
+
+                {detailsModel.description ? (
+                  <Text style={styles.detailsModalDesc}>{detailsModel.description}</Text>
+                ) : null}
+
+                {detailsModel.significanceText ? (
+                  <View style={styles.detailsModalHighlightBox}>
+                    <Text style={styles.detailsModalHighlightTitle}>
+                      {detailsModel.significanceLabel}
+                    </Text>
+                    <Text style={styles.detailsModalHighlightText}>
+                      {detailsModel.significanceText}
+                    </Text>
+                  </View>
+                ) : null}
+
+                {detailsModel.rows.length > 0 ? (
+                  <View style={styles.detailsModalInfoCard}>
+                    {detailsModel.rows.map((row) => (
+                      <View key={row.label} style={styles.detailsModalInfoRow}>
+                        <Text style={styles.detailsModalInfoLabel}>{row.label}</Text>
+                        <Text style={styles.detailsModalInfoVal}>{row.value}</Text>
+                      </View>
+                    ))}
+                  </View>
+                ) : null}
+
+                {detailsModel.highlights.length > 0 ? (
+                  <View style={styles.detailsModalListBox}>
+                    <Text style={styles.detailsModalListTitle}>Key Highlights</Text>
+                    {detailsModel.highlights.map((h, i) => (
+                      <Text key={`${h}-${i}`} style={styles.detailsModalListItem}>• {h}</Text>
+                    ))}
+                  </View>
+                ) : null}
+
+                {detailsModel.facilities.length > 0 ? (
+                  <View style={styles.detailsModalListBox}>
+                    <Text style={styles.detailsModalListTitle}>Available Facilities</Text>
+                    {detailsModel.facilities.map((fac, i) => (
+                      <Text key={`${fac}-${i}`} style={styles.detailsModalListItem}>• {fac}</Text>
+                    ))}
+                  </View>
+                ) : null}
+
+                {detailsModel.nearbyAttractions.length > 0 ? (
+                  <View style={styles.detailsModalListBox}>
+                    <Text style={styles.detailsModalListTitle}>Nearby Attractions</Text>
+                    {detailsModel.nearbyAttractions.map((nb, i) => (
+                      <Text key={`${nb}-${i}`} style={styles.detailsModalListItem}>• {nb}</Text>
+                    ))}
+                  </View>
+                ) : null}
+
+                {detailsModel.tips ? (
+                  <View style={styles.detailsModalTipsBox}>
+                    <Text style={styles.detailsModalListTitle}>
+                      {detailsModel.isReligious ? 'Pilgrim Advisory & Notes' : 'Traveler Safety & Tips'}
+                    </Text>
+                    <Text style={styles.detailsModalHighlightText}>{detailsModel.tips}</Text>
+                  </View>
+                ) : null}
+              </ScrollView>
+
+              <View style={styles.detailsModalFooter}>
+                <TouchableOpacity
+                  style={styles.detailsModalCloseBtn}
+                  onPress={() => setDetailsModalOpen(false)}
+                  activeOpacity={0.8}
+                >
+                  <Text style={styles.detailsModalCloseText}>Close</Text>
+                </TouchableOpacity>
+                {onAskAssistant ? (
+                  <TouchableOpacity
+                    style={styles.detailsModalAskBtn}
+                    onPress={() => {
+                      setDetailsModalOpen(false);
+                      onAskAssistant(`Tell me details about visiting ${name}`);
+                    }}
+                    activeOpacity={0.85}
+                  >
+                    <Text style={styles.detailsModalAskText}>Ask Yatra AI</Text>
+                  </TouchableOpacity>
+                ) : null}
+              </View>
+            </View>
+          </View>
+        </Modal>
+      ) : null}
     </View>
   );
 }
@@ -615,5 +772,178 @@ const styles = StyleSheet.create({
   lightboxAttribution: {
     color: '#E0D0C0',
     fontSize: 11,
+  },
+  detailsBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(30, 12, 18, 0.58)',
+    justifyContent: 'flex-end',
+  },
+  detailsSheet: {
+    backgroundColor: '#FFFCF9',
+    borderTopLeftRadius: 20,
+    borderTopRightRadius: 20,
+    maxHeight: '86%',
+    paddingHorizontal: 16,
+    paddingTop: 16,
+    paddingBottom: 20,
+  },
+  detailsModalHeader: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    justifyContent: 'space-between',
+    marginBottom: 12,
+  },
+  detailsModalCatPill: {
+    alignSelf: 'flex-start',
+    backgroundColor: '#F7F1EB',
+    borderWidth: 1,
+    borderColor: '#A3826C',
+    borderRadius: 6,
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    marginBottom: 6,
+  },
+  detailsModalCatText: {
+    fontSize: 11,
+    fontWeight: '800',
+    color: '#54152D',
+  },
+  detailsModalTitle: {
+    fontSize: 17,
+    fontWeight: '800',
+    color: '#54152D',
+  },
+  detailsModalSub: {
+    fontSize: 12.5,
+    color: '#6E5A50',
+    marginTop: 2,
+    fontWeight: '600',
+  },
+  detailsModalCloseIcon: {
+    width: 32,
+    height: 32,
+    borderRadius: 16,
+    backgroundColor: '#F7F1EB',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  detailsModalGalleryImg: {
+    width: 220,
+    height: 140,
+    borderRadius: 12,
+    marginRight: 10,
+    backgroundColor: '#240B15',
+  },
+  detailsModalDesc: {
+    fontSize: 13.5,
+    color: '#2D1A1E',
+    lineHeight: 20,
+    marginBottom: 12,
+  },
+  detailsModalHighlightBox: {
+    backgroundColor: '#F7F1EB',
+    borderWidth: 1,
+    borderColor: '#DFCFC1',
+    borderRadius: 12,
+    padding: 12,
+    marginBottom: 12,
+  },
+  detailsModalHighlightTitle: {
+    fontSize: 12,
+    fontWeight: '800',
+    color: '#54152D',
+    marginBottom: 4,
+  },
+  detailsModalHighlightText: {
+    fontSize: 12.5,
+    color: '#3D2B2F',
+    lineHeight: 18,
+  },
+  detailsModalInfoCard: {
+    backgroundColor: '#FFFFFF',
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: '#E5D8CE',
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    marginBottom: 12,
+  },
+  detailsModalInfoRow: {
+    paddingVertical: 6,
+    borderBottomWidth: 1,
+    borderBottomColor: '#EFE5DC',
+  },
+  detailsModalInfoLabel: {
+    fontSize: 10.5,
+    fontWeight: '700',
+    color: '#8C7060',
+    textTransform: 'uppercase',
+    marginBottom: 2,
+  },
+  detailsModalInfoVal: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: '#2D1A1E',
+  },
+  detailsModalListBox: {
+    backgroundColor: '#FFFFFF',
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: '#E5D8CE',
+    padding: 12,
+    marginBottom: 12,
+  },
+  detailsModalListTitle: {
+    fontSize: 12.5,
+    fontWeight: '800',
+    color: '#54152D',
+    marginBottom: 6,
+  },
+  detailsModalListItem: {
+    fontSize: 12.5,
+    color: '#3D2B2F',
+    lineHeight: 19,
+  },
+  detailsModalTipsBox: {
+    backgroundColor: '#FFFBEB',
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: '#FDE68A',
+    padding: 12,
+    marginBottom: 12,
+  },
+  detailsModalFooter: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingTop: 10,
+    borderTopWidth: 1,
+    borderTopColor: '#EAE0D6',
+  },
+  detailsModalCloseBtn: {
+    backgroundColor: '#F7F1EB',
+    borderWidth: 1,
+    borderColor: '#A3826C',
+    borderRadius: 10,
+    paddingVertical: 10,
+    paddingHorizontal: 18,
+    alignItems: 'center',
+  },
+  detailsModalCloseText: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: '#54152D',
+  },
+  detailsModalAskBtn: {
+    flex: 1,
+    backgroundColor: '#54152D',
+    borderRadius: 10,
+    paddingVertical: 10,
+    alignItems: 'center',
+  },
+  detailsModalAskText: {
+    fontSize: 13,
+    fontWeight: '800',
+    color: '#F7F1EB',
   },
 });

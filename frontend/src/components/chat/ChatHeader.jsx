@@ -12,11 +12,10 @@ import {
   Settings,
   User,
   LogOut,
-  Globe,
 } from 'lucide-react';
 import YatraLogo from '../common/YatraLogo';
+import LanguageSelector from '../common/LanguageSelector';
 import { useLanguage } from '../../i18n/LanguageContext';
-import { SUPPORTED_UI_LANGUAGES } from '../../i18n/translations';
 
 /**
  * Polished, professional Header for Yatra AI Web.
@@ -372,40 +371,18 @@ export default function ChatHeader({
 
       {/* Right: Language Switcher + Account & Authentication Controls */}
       <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexShrink: 0 }}>
-        <div
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            gap: '4px',
-            background: 'var(--surface-white, #FFFCF9)',
-            border: '1px solid var(--border-default, #E9DED6)',
-            borderRadius: '999px',
-            padding: '3px 8px',
-          }}
-        >
-          <Globe size={13} color="var(--royal-plum, #54152D)" />
-          <select
-            data-testid="header-lang-select"
-            value={appLanguage}
-            onChange={(e) => setAppLanguage(e.target.value)}
-            aria-label={t('settings.appLanguageLabel', 'Interface Language')}
-            style={{
-              border: 'none',
-              background: 'transparent',
-              color: 'var(--royal-plum, #54152D)',
-              fontSize: '0.76rem',
-              fontWeight: 700,
-              cursor: 'pointer',
-              outline: 'none',
-            }}
-          >
-            {SUPPORTED_UI_LANGUAGES.map((l) => (
-              <option key={l.code} value={l.code}>
-                {l.nativeLabel}
-              </option>
-            ))}
-          </select>
-        </div>
+        <LanguageSelector
+          testId="header-lang-select"
+          mode="ui"
+          variant="compact"
+          align="end"
+          openDirection="down"
+          value={appLanguage}
+          onChange={(code) => setAppLanguage(code)}
+          label={t('settings.appLanguageLabel', 'Interface Language')}
+          panelSubtitle={t('settings.aiChatLanguageHelp', 'Changes app interface labels & RTL direction without altering voice or AI chat settings.')}
+          ariaLabel={t('settings.appLanguageLabel', 'Interface Language')}
+        />
 
         {!user ? (
           <button

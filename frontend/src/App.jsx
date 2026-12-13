@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef, lazy, Suspense } from 'react';
 import { AlertTriangle, Info, CheckCircle2 } from 'lucide-react';
 import ChatHeader from './components/chat/ChatHeader';
+import RootErrorBoundary from './components/common/RootErrorBoundary';
 import HistoryDrawer from './components/chat/HistoryDrawer';
 import AIChat from './components/AIChat';
 import LandingScreen from './components/LandingScreen';
@@ -112,7 +113,7 @@ export function normalizeBookingHandoffPayload(itinData) {
   };
 }
 
-export default function App() {
+function AppContent() {
   const { dir, t } = useLanguage();
   // Conversational Assistant is the primary default experience
   const [activeTab, setActiveTab] = useState('assistant'); // 'assistant' | 'booking' | 'sightseeing'
@@ -896,5 +897,13 @@ export default function App() {
         </Suspense>
       )}
     </div>
+  );
+}
+
+export default function App() {
+  return (
+    <RootErrorBoundary>
+      <AppContent />
+    </RootErrorBoundary>
   );
 }

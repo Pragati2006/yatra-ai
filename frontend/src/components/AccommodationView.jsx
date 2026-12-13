@@ -1,82 +1,24 @@
 import React, { useState, useEffect } from 'react';
-import { Building2, MapPin, Phone, Globe, Check, ArrowLeft, Search, RefreshCw, Star, ShieldCheck } from 'lucide-react';
+import { Building2, MapPin, Globe, ArrowLeft, Search, RefreshCw, ShieldCheck, X } from 'lucide-react';
 import { getAccommodation } from '../services/api';
 import { useLanguage } from '../i18n/LanguageContext';
-
-const CURATED_ACCOMMODATIONS = [
-  {
-    id: 'smvdsb-niharika',
-    name: 'Niharika Complex (SMVDSB)',
-    type: 'Shrine Board',
-    location: 'Near Bus Stand, Katra (Base)',
-    tariff: '₹800 - ₹2,100 / night',
-    distance: '0.2 km from Katra Bus Stand | 1.8 km to Banganga',
-    rating: 4.5,
-    amenities: ['Pure Veg Bhojanalaya', 'Locker Facility', 'Yatra Registration Counter', '24h Hot Water'],
-    inventoryNote: 'Reserved directly via Shrine Board portal. High demand.',
-    officialLink: 'https://www.maavaishnodevi.org',
-  },
-  {
-    id: 'smvdsb-shakti',
-    name: 'Shakti Bhawan (SMVDSB)',
-    type: 'Shrine Board',
-    location: 'Holy Cave Bhawan Complex (Sanctum)',
-    tariff: '₹1,100 - ₹2,800 / night',
-    distance: '0.1 km from Holy Cave Sanctum',
-    rating: 4.6,
-    amenities: ['Warm Bedding', 'Electric Blankets', 'Hot Water', 'Direct Sanctum Access'],
-    inventoryNote: 'Strictly allocated for senior citizens and pre-booked yatris.',
-    officialLink: 'https://www.maavaishnodevi.org',
-  },
-  {
-    id: 'smvdsb-ardhkuwari',
-    name: 'Ardhkuwari Rest House (SMVDSB)',
-    type: 'Shrine Board',
-    location: 'Garbhjoon Temple Compound (Mid-Trek)',
-    tariff: '₹600 - ₹1,400 / night',
-    distance: '6 km from Katra | 6.5 km to Bhawan',
-    rating: 4.2,
-    amenities: ['Dormitory Beds', 'Blanket Service', 'Free Luggage Room', 'Bhojanalaya'],
-    inventoryNote: 'Ideal for resting during long Garbhjoon darshan token waits.',
-    officialLink: 'https://www.maavaishnodevi.org',
-  },
-  {
-    id: 'hotel-the-white',
-    name: 'The White Hotel Katra',
-    type: 'Luxury / Star',
-    location: 'Railway Road, Katra',
-    tariff: '₹4,500 - ₹8,500 / night',
-    distance: '1 km from Railway Station | 2.5 km to Banganga',
-    rating: 4.7,
-    amenities: ['5-Star Luxury', 'Pure Vegetarian Restaurant', 'Helipad Shuttle', 'Spa & Wellness'],
-    inventoryNote: 'Premium stay with private panoramic Trikuta mountain view.',
-    officialLink: null,
-  },
-  {
-    id: 'hotel-hari-niwas',
-    name: 'Hotel Shree Hari Niwas',
-    type: 'Budget',
-    location: 'Jammu Road, Katra',
-    tariff: '₹1,200 - ₹2,200 / night',
-    distance: '0.5 km from Bus Stand | 2 km to Banganga',
-    rating: 4.1,
-    amenities: ['Free WiFi', 'AC Rooms', 'Room Service', 'Banganga Drop Assistance'],
-    inventoryNote: 'Devotee-friendly family budget accommodation.',
-    officialLink: null,
-  },
-];
-
-const CATEGORIES = ['All', 'Shrine Board', 'Budget', 'Luxury / Star'];
+import {
+  ACCOMMODATION_CATEGORIES,
+  CURATED_KATRA_ACCOMMODATIONS,
+  mergeAccommodationsCatalog,
+  normalizeAccommodationCategory,
+} from '../utils/accommodationCatalog';
 
 /**
  * AccommodationView for Yatra AI Web.
- * Visual parity with Android AccommodationScreen.
+ * Displays all 15 verified properties from the Katra catalog without duplicates or truncation.
  */
 export default function AccommodationView({ onReturnToAssistant, onBookAccommodation }) {
   const { isRTL, t } = useLanguage();
-  const [accommodations, setAccommodations] = useState(CURATED_ACCOMMODATIONS);
+  const [accommodations, setAccommodations] = useState(CURATED_KATRA_ACCOMMODATIONS);
   const [selectedCat, setSelectedCat] = useState('All');
   const [searchQuery, setSearchQuery] = useState('');
+  const [detailHotel, setDetailHotel] = useState(null);
   const [loading, setLoading] = useState(false);
 
   useEffect(() => {
@@ -88,32 +30,23 @@ export default function AccommodationView({ onReturnToAssistant, onBookAccommoda
     try {
       const data = await getAccommodation({});
       if (data && data.hotels && Array.isArray(data.hotels) && data.hotels.length > 0) {
-        // Merge or augment
-        const mapped = data.hotels.map((h, i) => ({
-          id: h.id || `api-hotel-${i}`,
-          name: h.name,
-          type: h.category || 'Standard',
-          location: h.location || h.address || 'Katra',
-          tariff: h.price_per_night ? `₹${h.price_per_night} / night` : 'Check Tariff',
-          distance: h.distance || 'Katra area',
-          rating: h.rating || 4.2,
-          amenities: Array.isArray(h.amenities) ? h.amenities : ['Verified Stay', 'Hot Water'],
-          inventoryNote: h.inventoryNote || 'Verified Katra accommodation.',
-          officialLink: h.official_website || null,
-        }));
-        setAccommodations([...CURATED_ACCOMMODATIONS, ...mapped.slice(0, 10)]);
+        setAccommodations(mergeAccommodationsCatalog(data.hotels, CURATED_KATRA_ACCOMMODATIONS));
       }
     } catch {
-      // Keep curated list
+      // Keep curated 15-property catalog
     } finally {
       setLoading(false);
     }
   };
 
   const filtered = accommodations.filter((item) => {
-    const matchesCat = selectedCat === 'All' || item.type === selectedCat;
+    const matchesCat =
+      selectedCat === 'All' ||
+      normalizeAccommodationCategory(item) === selectedCat ||
+      item.type === selectedCat;
     const matchesSearch =
       (item.name || '').toLowerCase().includes(searchQuery.toLowerCase()) ||
+      (item.address || '').toLowerCase().includes(searchQuery.toLowerCase()) ||
       (item.location || '').toLowerCase().includes(searchQuery.toLowerCase());
     return matchesCat && matchesSearch;
   });
@@ -228,7 +161,7 @@ export default function AccommodationView({ onReturnToAssistant, onBookAccommoda
 
         {/* Category Filter Pills */}
         <div style={{ display: 'flex', gap: '8px', overflowX: 'auto', paddingBottom: '4px' }}>
-          {CATEGORIES.map((cat) => {
+          {ACCOMMODATION_CATEGORIES.map((cat) => {
             const isActive = selectedCat === cat;
             return (
               <button
@@ -266,6 +199,16 @@ export default function AccommodationView({ onReturnToAssistant, onBookAccommoda
         {filtered.map((item) => (
           <div
             key={item.id}
+            role="button"
+            tabIndex={0}
+            data-testid={`accommodation-card-${item.id}`}
+            onClick={() => setDetailHotel(item)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                setDetailHotel(item);
+              }
+            }}
             style={{
               background: 'var(--surface-white, #FFFCF9)',
               border: '1px solid var(--border-default, #E9DED6)',
@@ -276,6 +219,7 @@ export default function AccommodationView({ onReturnToAssistant, onBookAccommoda
               justifyContent: 'space-between',
               gap: '10px',
               boxShadow: '0 2px 8px rgba(84, 21, 45, 0.03)',
+              cursor: 'pointer',
             }}
           >
             <div>
@@ -314,22 +258,24 @@ export default function AccommodationView({ onReturnToAssistant, onBookAccommoda
                 📍 {item.distance}
               </p>
 
-              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px', marginBottom: '10px' }}>
-                {item.amenities.map((am, i) => (
-                  <span
-                    key={i}
-                    style={{
-                      background: 'var(--secondary-bg, #F2EAE4)',
-                      padding: '2px 7px',
-                      borderRadius: '5px',
-                      fontSize: '0.7rem',
-                      color: 'var(--text-primary, #30272A)',
-                    }}
-                  >
-                    {am}
-                  </span>
-                ))}
-              </div>
+              {(Array.isArray(item.amenities) ? item.amenities : []).length > 0 ? (
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px', marginBottom: '10px' }}>
+                  {item.amenities.map((am, i) => (
+                    <span
+                      key={i}
+                      style={{
+                        background: 'var(--secondary-bg, #F2EAE4)',
+                        padding: '2px 7px',
+                        borderRadius: '5px',
+                        fontSize: '0.7rem',
+                        color: 'var(--text-primary, #30272A)',
+                      }}
+                    >
+                      {am}
+                    </span>
+                  ))}
+                </div>
+              ) : null}
 
               {item.inventoryNote && (
                 <div style={{ fontSize: '0.72rem', color: 'var(--text-secondary, #796D69)', fontStyle: 'italic', background: 'var(--warm-ivory, #F7F1EB)', padding: '6px 8px', borderRadius: '6px' }}>
@@ -338,12 +284,32 @@ export default function AccommodationView({ onReturnToAssistant, onBookAccommoda
               )}
             </div>
 
-            <div style={{ borderTop: '1px solid var(--border-subtle, #F0E8E2)', paddingTop: '10px', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+            <div style={{ borderTop: '1px solid var(--border-subtle, #F0E8E2)', paddingTop: '10px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setDetailHotel(item);
+                }}
+                style={{
+                  background: 'var(--warm-ivory, #F7F1EB)',
+                  color: 'var(--royal-plum, #54152D)',
+                  border: '1px solid var(--champagne-taupe, #A3826C)',
+                  borderRadius: '8px',
+                  padding: '5px 10px',
+                  fontSize: '0.75rem',
+                  fontWeight: 700,
+                  cursor: 'pointer',
+                }}
+              >
+                View Details
+              </button>
               {item.officialLink ? (
                 <a
                   href={item.officialLink}
                   target="_blank"
                   rel="noopener noreferrer"
+                  onClick={(e) => e.stopPropagation()}
                   style={{
                     fontSize: '0.78rem',
                     fontWeight: 700,
@@ -357,13 +323,14 @@ export default function AccommodationView({ onReturnToAssistant, onBookAccommoda
                   <Globe size={13} />
                   <span>Shrine Portal</span>
                 </a>
-              ) : (
-                <span style={{ fontSize: '0.75rem', color: 'var(--text-secondary, #796D69)' }}>Direct Booking</span>
-              )}
+              ) : null}
               {onBookAccommodation && (
                 <button
                   type="button"
-                  onClick={() => onBookAccommodation(item)}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onBookAccommodation(item);
+                  }}
                   style={{
                     background: 'var(--royal-plum, #54152D)',
                     color: '#FFFFFF',
@@ -382,6 +349,127 @@ export default function AccommodationView({ onReturnToAssistant, onBookAccommoda
           </div>
         ))}
       </div>
+
+      {/* Hotel Details Modal */}
+      {detailHotel && (
+        <div
+          data-testid="hotel-details-modal"
+          onClick={() => setDetailHotel(null)}
+          style={{
+            position: 'fixed',
+            inset: 0,
+            background: 'rgba(26, 10, 16, 0.6)',
+            zIndex: 9999,
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: '16px',
+          }}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              background: '#FFFCF9',
+              borderRadius: '16px',
+              maxWidth: '580px',
+              width: '100%',
+              maxHeight: '85vh',
+              overflowY: 'auto',
+              padding: '1.25rem',
+              border: '1px solid #DFCFC1',
+              boxShadow: '0 14px 40px rgba(0,0,0,0.28)',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '12px',
+            }}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '10px' }}>
+              <div>
+                <span style={{ fontSize: '0.72rem', fontWeight: 700, color: '#54152D', background: '#F7F1EB', border: '1px solid #A3826C', padding: '2px 8px', borderRadius: '6px' }}>
+                  {detailHotel.type}
+                </span>
+                <h2 style={{ fontSize: '1.2rem', fontWeight: 800, color: '#54152D', margin: '6px 0 2px' }}>
+                  {detailHotel.name}
+                </h2>
+                <div style={{ fontSize: '0.82rem', color: '#6E5A50' }}>
+                  {detailHotel.address || detailHotel.location}
+                </div>
+              </div>
+              <button
+                type="button"
+                aria-label="Close hotel details"
+                onClick={() => setDetailHotel(null)}
+                style={{ background: '#F7F1EB', border: '1px solid #A3826C', borderRadius: '999px', width: '32px', height: '32px', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer', color: '#54152D' }}
+              >
+                <X size={16} />
+              </button>
+            </div>
+
+            <div style={{ background: '#F7F1EB', borderRadius: '10px', padding: '10px 12px', fontSize: '0.82rem', display: 'grid', gap: '6px' }}>
+              <div><strong>Tariff:</strong> {detailHotel.tariff}</div>
+              <div><strong>Distance:</strong> {detailHotel.distance}</div>
+              {detailHotel.rating ? <div><strong>Guest Rating:</strong> ★ {detailHotel.rating} / 5</div> : null}
+              {detailHotel.phone ? <div><strong>Phone:</strong> {detailHotel.phone}</div> : null}
+              {detailHotel.email ? <div><strong>Email:</strong> {detailHotel.email}</div> : null}
+              <div><strong>Live Availability:</strong> Not Checked (Confirm via official property portal or counter)</div>
+            </div>
+
+            {Array.isArray(detailHotel.tariffs) && detailHotel.tariffs.length > 0 ? (
+              <div>
+                <div style={{ fontSize: '0.82rem', fontWeight: 800, color: '#54152D', marginBottom: '6px' }}>Room Categories & Rates</div>
+                <div style={{ display: 'grid', gap: '6px' }}>
+                  {detailHotel.tariffs.map((trf, i) => (
+                    <div key={i} style={{ background: '#FFFFFF', border: '1px solid #E5D8CE', borderRadius: '8px', padding: '8px 10px', fontSize: '0.78rem', display: 'flex', justifyContent: 'space-between', gap: '8px' }}>
+                      <span><strong>{trf.room_category}</strong>{trf.occupancy_pax ? ` (${trf.occupancy_pax} pax)` : ''}</span>
+                      <span style={{ fontWeight: 800, color: '#54152D' }}>₹{trf.tariff_min_inr} – ₹{trf.tariff_max_inr}</span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            ) : null}
+
+            {Array.isArray(detailHotel.amenities) && detailHotel.amenities.length > 0 ? (
+              <div>
+                <div style={{ fontSize: '0.82rem', fontWeight: 800, color: '#54152D', marginBottom: '6px' }}>Amenities & Facilities</div>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
+                  {detailHotel.amenities.map((am, i) => (
+                    <span key={i} style={{ background: '#F7F1EB', border: '1px solid #A3826C', borderRadius: '6px', padding: '3px 8px', fontSize: '0.74rem', fontWeight: 600, color: '#54152D' }}>{am}</span>
+                  ))}
+                </div>
+              </div>
+            ) : null}
+
+            {detailHotel.inventoryNote ? (
+              <div style={{ fontSize: '0.76rem', color: '#6E5A50', fontStyle: 'italic' }}>
+                {detailHotel.inventoryNote}
+              </div>
+            ) : null}
+
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px', paddingTop: '8px', borderTop: '1px solid #EAE0D6' }}>
+              <button
+                type="button"
+                onClick={() => setDetailHotel(null)}
+                style={{ background: '#F7F1EB', border: '1px solid #A3826C', borderRadius: '8px', padding: '7px 14px', fontSize: '0.82rem', fontWeight: 700, color: '#54152D', cursor: 'pointer' }}
+              >
+                Close
+              </button>
+              {onBookAccommodation ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const chosen = detailHotel;
+                    setDetailHotel(null);
+                    onBookAccommodation(chosen);
+                  }}
+                  style={{ background: '#54152D', border: 'none', borderRadius: '8px', padding: '7px 16px', fontSize: '0.82rem', fontWeight: 700, color: '#F7F1EB', cursor: 'pointer' }}
+                >
+                  Plan in Yatra
+                </button>
+              ) : null}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

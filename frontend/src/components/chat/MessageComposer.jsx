@@ -1,9 +1,10 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { Mic, Square, Send, Globe, AlertCircle, CheckCircle2, Loader2, Calendar, Plus, ArrowUp } from 'lucide-react';
+import { Mic, Square, Send, AlertCircle, CheckCircle2, Loader2, Calendar, Plus, ArrowUp } from 'lucide-react';
 import { useLanguage } from '../../i18n/LanguageContext';
-import { SUPPORTED_UI_LANGUAGES, AI_CHAT_LANGUAGES } from '../../i18n/translations';
+import { SUPPORTED_UI_LANGUAGES } from '../../i18n/translations';
+import LanguageSelector from '../common/LanguageSelector';
 
-const REQUIRED_BCP47_LOCALES = ['en-IN', 'hi-IN', 'pa-IN', 'ur-IN'];
+const REQUIRED_BCP47_LOCALES = ['en-IN', 'hi-IN', 'ur-IN', 'pa-IN', 'as-IN', 'ta-IN', 'te-IN'];
 const SUPPORTED_LANGUAGES = SUPPORTED_UI_LANGUAGES.length
   ? SUPPORTED_UI_LANGUAGES.map((l) => ({
       code: l.code,
@@ -188,6 +189,12 @@ export default function MessageComposer({
           setMicStatus(t('chat.micDenied'));
         } else if (event.error === 'network') {
           setMicStatus(t('chat.micNetwork'));
+        } else if (event.error === 'language-not-supported' || event.error === 'language-unavailable') {
+          setMicStatus(
+            t('chat.micLangUnsupported', 'Speech recognition for {lang} is not available in this browser/device yet. Please type your question or choose another voice language.', {
+              lang: activeLangObj.native || activeLangObj.label,
+            })
+          );
         } else {
           setMicStatus(t('chat.micError', { err: event.error }));
         }
@@ -471,60 +478,44 @@ export default function MessageComposer({
         {/* Subtle Bottom Metadata Row: Independent Voice & AI Response Language Selectors */}
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '8px', padding: '0 4px', fontSize: '0.74rem' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap', color: 'var(--text-secondary, #796D69)' }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
-              <Globe size={13} strokeWidth={2} />
-              <select
+            <div style={{ display: 'flex', alignItems: 'center', gap: '5px' }}>
+              <span style={{ fontSize: '0.7rem', color: 'var(--text-secondary, #796D69)', fontWeight: 600 }}>
+                {t('chat.voiceLangLabel', 'Voice')}:
+              </span>
+              <LanguageSelector
                 id="composer-lang-select"
-                data-testid="composer-lang-select"
-                value={selectedLang}
-                onChange={(e) => setSelectedLang(e.target.value)}
+                testId="composer-lang-select"
+                mode="voice"
+                variant="inline"
+                openDirection="up"
+                align="start"
                 disabled={micState === 'listening'}
-                style={{
-                  fontSize: '0.74rem',
-                  border: 'none',
-                  background: 'transparent',
-                  color: 'var(--royal-plum, #54152D)',
-                  fontWeight: 600,
-                  outline: 'none',
-                  cursor: 'pointer',
-                }}
-                title={t('chat.voiceLangLabel', 'Speech Language')}
-                aria-label={t('chat.voiceLangLabel', 'Voice recognition language')}
-              >
-                {SUPPORTED_LANGUAGES.map((lang) => (
-                  <option key={lang.code} value={lang.code}>
-                    {lang.label}
-                  </option>
-                ))}
-              </select>
+                value={selectedLang}
+                onChange={(val) => setSelectedLang(val)}
+                label={t('chat.voiceLangLabel', 'Voice Recognition Language')}
+                panelSubtitle="Used only for microphone dictation; AI reply language stays independent."
+                ariaLabel={t('chat.voiceLangLabel', 'Voice recognition language')}
+              />
             </div>
 
-            <div style={{ display: 'flex', alignItems: 'center', gap: '4px', borderInlineStart: '1px solid var(--border-default, #E9DED6)', paddingInlineStart: '8px' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '5px', borderInlineStart: '1px solid var(--border-default, #E9DED6)', paddingInlineStart: '8px' }}>
               <span style={{ fontSize: '0.7rem', color: 'var(--text-secondary, #796D69)', fontWeight: 600 }}>
-                {t('chat.aiChatLangLabel', 'AI Reply Language')}:
+                {t('chat.aiChatLangLabel', 'AI Reply')}:
               </span>
-              <select
+              <LanguageSelector
                 id="composer-ai-lang-select"
-                data-testid="composer-ai-lang-select"
+                testId="composer-ai-lang-select"
+                mode="chat"
+                includeAuto={true}
+                variant="inline"
+                openDirection="up"
+                align="start"
                 value={chatLanguagePref}
-                onChange={(e) => setChatLanguagePref(e.target.value)}
-                style={{
-                  fontSize: '0.74rem',
-                  border: 'none',
-                  background: 'transparent',
-                  color: 'var(--royal-plum, #54152D)',
-                  fontWeight: 600,
-                  outline: 'none',
-                  cursor: 'pointer',
-                }}
-                aria-label={t('chat.aiChatLangLabel', 'AI Reply Language')}
-              >
-                {AI_CHAT_LANGUAGES.map((opt) => (
-                  <option key={opt.code} value={opt.code}>
-                    {opt.label}
-                  </option>
-                ))}
-              </select>
+                onChange={(val) => setChatLanguagePref(val)}
+                label={t('chat.aiChatLangLabel', 'AI Reply Language')}
+                panelSubtitle="Auto detects your message language automatically without altering UI or voice."
+                ariaLabel={t('chat.aiChatLangLabel', 'AI Reply Language')}
+              />
             </div>
           </div>
           <span className="hide-on-mobile" style={{ color: 'var(--text-muted, #A39994)', fontSize: '0.72rem' }}>

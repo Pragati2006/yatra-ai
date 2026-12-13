@@ -241,7 +241,7 @@ export default function SightseeingCard({ place, isSelected, onToggleSelect, onE
           className="pill"
           style={{
             position: 'absolute',
-            bottom: '8px',
+            top: '8px',
             left: '8px',
             background: 'rgba(45, 5, 11, 0.88)',
             color: '#F5ECDA',
@@ -279,7 +279,18 @@ export default function SightseeingCard({ place, isSelected, onToggleSelect, onE
       </div>
 
       {/* Place Information Content */}
-      <div style={{ flex: 1, display: 'flex', flexDirection: 'column' }}>
+      <div
+        role="button"
+        tabIndex={0}
+        onClick={() => setShowDetails((prev) => !prev)}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            setShowDetails((prev) => !prev);
+          }
+        }}
+        style={{ flex: 1, display: 'flex', flexDirection: 'column', cursor: 'pointer' }}
+      >
         <div style={{
           display: 'flex',
           justifyContent: 'space-between',
@@ -473,6 +484,7 @@ export default function SightseeingCard({ place, isSelected, onToggleSelect, onE
                     href={primaryPhotoMeta.source_page_url}
                     target="_blank"
                     rel="noopener noreferrer"
+                    onClick={(e) => e.stopPropagation()}
                     style={{ color: '#8A5D00', textDecoration: 'none', fontWeight: 600, display: 'inline-flex', alignItems: 'center', gap: '2px' }}
                   >
                     Commons <ExternalLink size={9} />

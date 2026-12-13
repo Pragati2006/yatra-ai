@@ -55,13 +55,29 @@ function normalizeThemePref(raw) {
 
 const LanguageContext = createContext(null);
 
+function matchesChatLocale(v, shortCode, aliases) {
+  if (v === shortCode || v.startsWith(`${shortCode}-`)) return true;
+  for (const alias of aliases) {
+    if (v === alias) return true;
+    const escaped = alias.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    if (new RegExp(`(?:^|[\\s(\\[/,])${escaped}(?:$|[\\s)\\]/,])`).test(v)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function normalizeChatPref(raw) {
-  const v = String(raw || 'auto').trim().toLowerCase();
-  if (v === 'auto') return 'auto';
-  if (v.startsWith('hi') || v.includes('hindi')) return 'hi';
-  if (v.startsWith('ur') || v.includes('urdu')) return 'ur';
-  if (v.startsWith('pa') || v.includes('punjabi')) return 'pa';
-  if (v.startsWith('en') || v.includes('english')) return 'en';
+  if (!raw || typeof raw !== 'string') return 'auto';
+  const v = raw.trim().replace(/_/g, '-').toLowerCase();
+  if (!v || v === 'auto' || v === 'default') return 'auto';
+  if (matchesChatLocale(v, 'hi', ['hindi', 'हिन्दी', 'हिंदी'])) return 'hi';
+  if (matchesChatLocale(v, 'ur', ['urdu', 'اردو'])) return 'ur';
+  if (matchesChatLocale(v, 'pa', ['punjabi', 'ਪੰਜਾਬੀ'])) return 'pa';
+  if (matchesChatLocale(v, 'as', ['assamese', 'অসমীয়া', 'असमिया'])) return 'as';
+  if (matchesChatLocale(v, 'ta', ['tamil', 'தமிழ்', 'तमिल'])) return 'ta';
+  if (matchesChatLocale(v, 'te', ['telugu', 'తెలుగు', 'तेलुगु'])) return 'te';
+  if (matchesChatLocale(v, 'en', ['english'])) return 'en';
   return 'auto';
 }
 

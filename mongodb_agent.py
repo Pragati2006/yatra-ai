@@ -81,15 +81,19 @@ _MONGODB_AGENT_CACHE = {}
 import mongodb_tools
 
 
-def answer_mongodb_query(user_query: str) -> dict:
+def answer_mongodb_query(user_query: str, target_language: str | None = None) -> dict:
     """
     Answer a tourism/Yatra information query using LangChain
     tool-calling backed by MongoDB.
     """
-    q_norm = user_query.strip().lower()
+    from agents import language_service
 
-    if q_norm in _MONGODB_AGENT_CACHE:
-        return _MONGODB_AGENT_CACHE[q_norm]
+    q_norm = user_query.strip().lower()
+    resolved_lang = language_service.normalize_lang_code(target_language) or language_service.detect_text_script_language(user_query) or "en"
+    cache_key = (resolved_lang, q_norm)
+
+    if cache_key in _MONGODB_AGENT_CACHE:
+        return _MONGODB_AGENT_CACHE[cache_key]
 
     token = mongodb_tools.start_retrieval_tracking()
     try:
@@ -98,8 +102,12 @@ def answer_mongodb_query(user_query: str) -> dict:
         # Bind the available MongoDB tools.
         llm_with_tools = llm.bind_tools(TOOLS)
 
+        sys_prompt = SYSTEM_PROMPT
+        if resolved_lang != "en":
+            sys_prompt += "\n" + language_service.build_llm_language_instruction({"response_language": resolved_lang})
+
         messages = [
-            ("system", SYSTEM_PROMPT),
+            ("system", sys_prompt),
             ("human", user_query),
         ]
 
@@ -161,8 +169,13 @@ def answer_mongodb_query(user_query: str) -> dict:
             "knowledge_source": knowledge_source,
         }
 
-        if final_answer:
-            _MONGODB_AGENT_CACHE[q_norm] = out
+        # Cache only genuinely successful, non-empty answers to prevent transient failures from poisoning retries.
+        if (
+            out.get("status") == "success"
+            and isinstance(final_answer, str)
+            and bool(final_answer.strip())
+        ):
+            _MONGODB_AGENT_CACHE[cache_key] = out
         return out
 
     except Exception as exc:
@@ -218,7 +231,7 @@ def answer_mongodb_query(user_query: str) -> dict:
                 "tool_error": str(tool_exc),
             }
 
-            _MONGODB_AGENT_CACHE[q_norm] = out
+            # Do not cache error results so transient failures can recover on retry.
             return out
 
         # We successfully retrieved data directly from MongoDB,
@@ -236,7 +249,7 @@ def answer_mongodb_query(user_query: str) -> dict:
                 "error": str(exc),
             }
 
-            _MONGODB_AGENT_CACHE[q_norm] = out
+            # Do not cache direct-tool fallback results; allow full LLM+tool retry on next request.
             return out
 
         out = {
@@ -249,7 +262,7 @@ def answer_mongodb_query(user_query: str) -> dict:
             "error": str(exc),
         }
 
-        _MONGODB_AGENT_CACHE[q_norm] = out
+        # Do not cache empty/fallback responses.
         return out
     finally:
         mongodb_tools.clear_retrieval_tracking(token)

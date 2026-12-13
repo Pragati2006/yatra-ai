@@ -818,3 +818,37 @@ export function toBookingTransportOption(flight) {
     restrictions: `${cabNote} ${flight.fareDisclaimer || 'Live airfare must be confirmed on official airline portal.'}`,
   };
 }
+
+export const BOOKING_TRANSPORT_CATEGORIES = [
+  { id: 'All', label: 'All', mode: null },
+  { id: 'Flights', label: 'Flights', mode: 'Flight' },
+  { id: 'Trains', label: 'Trains', mode: 'Train' },
+  { id: 'Buses', label: 'Buses', mode: 'Bus' },
+];
+
+/**
+ * Filters booking intercity transport options strictly by one of the four
+ * simplified categories: 'All', 'Flights', 'Trains', or 'Buses'.
+ */
+export function filterBookingTransportsByCategory(transports = [], category = 'All') {
+  const list = Array.isArray(transports) ? transports : [];
+  const norm = String(category || 'All').trim().toLowerCase();
+  if (!norm || norm === 'all') {
+    return list;
+  }
+  const targetMode =
+    norm === 'flights' || norm === 'flight'
+      ? 'flight'
+      : norm === 'trains' || norm === 'train'
+        ? 'train'
+        : norm === 'buses' || norm === 'bus'
+          ? 'bus'
+          : null;
+  if (!targetMode) {
+    return list;
+  }
+  return list.filter((item) => {
+    const rawMode = item?.mode || item?.transport?.mode || item?.flight?.mode || '';
+    return String(rawMode).trim().toLowerCase() === targetMode;
+  });
+}

@@ -25,8 +25,25 @@ import {
 } from '../utils/privacyConfig.js';
 import * as privacyConfig from '../utils/privacyConfig.js';
 
+const getApiIstDateString = (d = new Date()) => {
+  const ist = new Date(d.getTime() + 330 * 60 * 1000);
+  const y = ist.getUTCFullYear();
+  const m = String(ist.getUTCMonth() + 1).padStart(2, '0');
+  const day = String(ist.getUTCDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+};
+
+const normalizeApiWeatherLocationKey = (loc) => {
+  const s = String(loc || '').trim().toLowerCase();
+  if (s === 'all') return 'all';
+  if (s.includes('bhairon') || s.includes('bhairo')) return 'bhairon';
+  if (s.includes('bhawan') || s.includes('sanctum')) return 'bhawan';
+  if (s.includes('ardhkuwari') || s.includes('adhkuwari')) return 'ardhkuwari';
+  return 'katra';
+};
+
 const STATIC_CATALOG_TTL_MS = 10 * 60 * 1000; // 10 minutes
-const WEATHER_CACHE_TTL_MS = 5 * 60 * 1000;   // 5 minutes
+const WEATHER_CACHE_TTL_MS = 20 * 60 * 1000;  // 20 minutes IST-aligned refresh window
 const HISTORY_CACHE_TTL_MS = 45 * 1000;       // 45 seconds (user-scoped)
 
 const responseCache = new Map();
@@ -708,22 +725,26 @@ export const fetchTourismSpots = async ({ forceRefresh = false } = {}) => {
 // 4. WEATHER INTEGRATION
 // ==============================================================================
 
-export const getWeather = async (location = 'Katra') => {
+export const getWeather = async (location = 'Katra', { forceRefresh = false } = {}) => {
+  const body = forceRefresh ? { location, force_refresh: true } : { location };
   return request('/api/weather/', {
     method: 'POST',
     timeoutMs: DEFAULT_REQUEST_TIMEOUT_MS,
-    body: { location },
+    body,
   });
 };
 
+export const getWeatherCacheKey = (location = 'katra', dateStr = getApiIstDateString()) => {
+  const normLoc = normalizeApiWeatherLocationKey(location);
+  return `weather:${activeBaseUrl}:${normLoc}:${dateStr}`;
+};
+
 export const getCachedWeather = (location = 'katra') => {
-  const key = `weather:${activeBaseUrl}:${String(location || 'katra').trim().toLowerCase()}`;
-  return getCachedEntry(key, WEATHER_CACHE_TTL_MS);
+  return getCachedEntry(getWeatherCacheKey(location), WEATHER_CACHE_TTL_MS);
 };
 
 export const fetchWeather = async (location = 'katra', { forceRefresh = false } = {}) => {
-  const normLoc = String(location || 'katra').trim().toLowerCase();
-  const cacheKey = `weather:${activeBaseUrl}:${normLoc}`;
+  const cacheKey = getWeatherCacheKey(location);
   if (!forceRefresh) {
     const cached = getCachedEntry(cacheKey, WEATHER_CACHE_TTL_MS);
     if (cached) return cached;
@@ -731,12 +752,12 @@ export const fetchWeather = async (location = 'katra', { forceRefresh = false } 
 
   return dedupedFetch(cacheKey, async () => {
     try {
-      const res = await getWeather(location);
+      const res = await getWeather(location, { forceRefresh });
       if (res) {
         return setCachedEntry(cacheKey, res);
       }
       return null;
-    } catch (e) {
+    } catch {
       return getCachedEntry(cacheKey, WEATHER_CACHE_TTL_MS) || null;
     }
   });
@@ -774,6 +795,8 @@ export const fetchAccommodations = async ({ forceRefresh = false } = {}) => {
       const res = await getAccommodation();
       const items = Array.isArray(res)
         ? res
+        : res?.hotels && Array.isArray(res.hotels)
+        ? res.hotels
         : res?.accommodations && Array.isArray(res.accommodations)
         ? res.accommodations
         : null;

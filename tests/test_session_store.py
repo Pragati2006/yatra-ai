@@ -39,13 +39,21 @@ class TestSessionStore(unittest.TestCase):
         self.assertEqual(session["state"]["requirements"]["origin"], "Delhi")
         self.assertEqual(session["state"]["requirements"]["pax"], 3)
 
-        # Retrieve and verify exact fields
+        # Retrieve and verify exact fields (destination remains None until explicitly supplied)
         retrieved = session_store.get_session(sid, db_path=self.db_path)
         self.assertIsNotNone(retrieved)
         self.assertEqual(retrieved["session_id"], sid)
         self.assertEqual(retrieved["state"]["requirements"]["origin"], "Delhi")
         self.assertEqual(retrieved["state"]["requirements"]["pax"], 3)
-        self.assertEqual(retrieved["state"]["requirements"]["destination"], "Katra")
+        self.assertIsNone(retrieved["state"]["requirements"]["destination"])
+
+        # Explicitly supplied destination is preserved on creation and retrieval
+        explicit_session = session_store.create_session(
+            initial_state={"requirements": {"origin": "Delhi", "destination": "Jammu", "pax": 2}},
+            db_path=self.db_path,
+        )
+        explicit_retrieved = session_store.get_session(explicit_session["session_id"], db_path=self.db_path)
+        self.assertEqual(explicit_retrieved["state"]["requirements"]["destination"], "Jammu")
 
     def test_explicit_session_id(self):
         """Test creating a session with an explicitly specified session ID."""

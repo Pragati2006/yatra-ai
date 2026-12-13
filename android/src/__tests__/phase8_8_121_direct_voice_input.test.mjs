@@ -74,10 +74,10 @@ function createMockSpeechModule({
   };
 }
 
-test('Phase 8.8.121: Supports en-IN, hi-IN, ur-IN, and pa-IN locales independently', () => {
+test('Phase 8.8.121: Supports en-IN, hi-IN, ur-IN, pa-IN, as-IN, ta-IN, and te-IN locales independently', () => {
   assert.deepEqual(
     SUPPORTED_VOICE_LANGUAGES.map((l) => l.code),
-    ['en-IN', 'hi-IN', 'ur-IN', 'pa-IN']
+    ['en-IN', 'hi-IN', 'ur-IN', 'pa-IN', 'as-IN', 'ta-IN', 'te-IN']
   );
   assert.equal(normalizeVoiceLocale('en_IN'), 'en-IN');
   assert.equal(normalizeVoiceLocale('hi'), 'hi-IN');

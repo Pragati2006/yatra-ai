@@ -19,11 +19,27 @@ Capabilities:
 - Strict backward compatibility with existing legacy get_weather and get_weather_summary functions.
 """
 
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 import logging
 import re
 from typing import Any, Dict, List, Optional, Tuple, Union
 import requests
+
+try:
+    from zoneinfo import ZoneInfo
+    IST_TZ = ZoneInfo("Asia/Kolkata")
+except Exception:
+    IST_TZ = timezone(timedelta(hours=5, minutes=30))
+
+
+def get_ist_now() -> datetime:
+    """Returns current timezone-aware datetime in Asia/Kolkata (IST, UTC+05:30)."""
+    return datetime.now(IST_TZ)
+
+
+def get_ist_today() -> date:
+    """Returns the current calendar date in Asia/Kolkata (IST) for forecast alignment."""
+    return get_ist_now().date()
 
 logger = logging.getLogger(__name__)
 
@@ -346,9 +362,12 @@ def _seasonal_fallback(target_date: date, location_key: str = "katra") -> Dict[s
         "high_c": high_c,
         "temperature_c": None,
         "apparent_temperature_c": None,
-        "precipitation_mm": 0.0,
-        "precipitation_probability_pct": 0,
-        "wind_speed_kmh": 0.0,
+        "humidity_pct": None,
+        "precipitation_mm": None,
+        "precipitation_probability_pct": None,
+        "wind_speed_kmh": None,
+        "wind_speed_max_kmh": None,
+        "daily_forecast": [],
         "advisory": advisory,
         "source": "seasonal_average",
         "source_name": "Curated Regional Climatological Baseline (IMD Katra Normals & Standard Lapse-Rate Model)",
@@ -384,6 +403,12 @@ def _fetch_live_forecast_location(
     loc_info = get_location_info(loc_key)
     retrieval_time = datetime.now(timezone.utc).isoformat()
 
+    ist_today = get_ist_today()
+    max_horizon = ist_today + timedelta(days=FORECAST_WINDOW_DAYS)
+    forecast_end = min(target_date + timedelta(days=4), max_horizon)
+    if forecast_end < target_date:
+        forecast_end = target_date
+
     # Verified Open-Meteo API v1 parameter specification:
     # Uses 'weather_code' for both daily and current metrics
     params: Dict[str, Any] = {
@@ -392,21 +417,34 @@ def _fetch_live_forecast_location(
         "elevation": loc_info["elevation_m"],
         "daily": "temperature_2m_max,temperature_2m_min,apparent_temperature_max,apparent_temperature_min,precipitation_sum,precipitation_probability_max,wind_speed_10m_max,weather_code",
         "current": "temperature_2m,relative_humidity_2m,apparent_temperature,precipitation,weather_code,wind_speed_10m",
-        "timezone": "auto",
+        "timezone": "Asia/Kolkata",
         "start_date": target_date.isoformat(),
-        "end_date": target_date.isoformat(),
+        "end_date": forecast_end.isoformat(),
     }
 
-    try:
-        resp = requests.get(
-            "https://api.open-meteo.com/v1/forecast",
-            params=params,
-            timeout=timeout,
-        )
-        resp.raise_for_status()
-        data = resp.json()
-    except Exception as exc:
-        logger.debug("Open-Meteo live forecast request failed for %s: %s", loc_key, exc)
+    data = None
+    last_exc = None
+    for attempt in range(2):
+        try:
+            resp = requests.get(
+                "https://api.open-meteo.com/v1/forecast",
+                params=params,
+                timeout=timeout,
+            )
+            resp.raise_for_status()
+            data = resp.json()
+            last_exc = None
+            break
+        except (requests.exceptions.Timeout, requests.exceptions.ConnectionError) as exc:
+            last_exc = exc
+            if attempt == 0:
+                continue
+        except Exception as exc:
+            last_exc = exc
+            break
+
+    if data is None:
+        logger.debug("Open-Meteo live forecast request failed for %s: %s", loc_key, last_exc)
         return None
 
     # Parse daily slice
@@ -443,21 +481,49 @@ def _fetch_live_forecast_location(
     if app_max_vals and app_min_vals:
         apparent_temp_c = round((app_max_vals[0] + app_min_vals[0]) / 2.0, 1)
 
-    # Precipitation and wind
-    precip_sum_vals = daily.get("precipitation_sum", [])
-    precip_mm = float(precip_sum_vals[0]) if precip_sum_vals else 0.0
+    # Current & daily precipitation, humidity, and wind (preserving genuine 0 / 0.0 while keeping missing as None)
+    current = data.get("current") or {}
+    current_temp = float(current["temperature_2m"]) if current.get("temperature_2m") is not None else None
+    humidity_pct = (
+        int(round(float(current["relative_humidity_2m"])))
+        if current.get("relative_humidity_2m") is not None
+        else None
+    )
+    current_wind_kmh = float(current["wind_speed_10m"]) if current.get("wind_speed_10m") is not None else None
 
-    precip_prob_vals = daily.get("precipitation_probability_max", [])
-    precip_prob_pct = int(precip_prob_vals[0]) if precip_prob_vals else 0
+    precip_sum_vals = daily.get("precipitation_sum") or []
+    daily_precip_mm = float(precip_sum_vals[0]) if precip_sum_vals and precip_sum_vals[0] is not None else None
+    precip_mm = float(current["precipitation"]) if current.get("precipitation") is not None else daily_precip_mm
 
-    wind_vals = daily.get("wind_speed_10m_max", [])
-    wind_kmh = float(wind_vals[0]) if wind_vals else 0.0
+    precip_prob_vals = daily.get("precipitation_probability_max") or []
+    precip_prob_pct = int(precip_prob_vals[0]) if precip_prob_vals and precip_prob_vals[0] is not None else None
 
-    # Current conditions if present
-    current = data.get("current", {})
-    current_temp = current.get("temperature_2m")
+    wind_vals = daily.get("wind_speed_10m_max") or []
+    wind_speed_max_kmh = float(wind_vals[0]) if wind_vals and wind_vals[0] is not None else None
+    wind_kmh = current_wind_kmh if current_wind_kmh is not None else wind_speed_max_kmh
+
     if current.get("apparent_temperature") is not None:
         apparent_temp_c = float(current.get("apparent_temperature"))
+
+    # Upcoming multi-day forecast slice (strictly from returned Open-Meteo daily arrays)
+    daily_forecast: List[Dict[str, Any]] = []
+    daily_codes = daily.get("weather_code") or daily.get("weathercode") or []
+    for idx, d_str in enumerate(daily_times):
+        d_low = round(low_c_vals[idx]) if idx < len(low_c_vals) and low_c_vals[idx] is not None else None
+        d_high = round(high_c_vals[idx]) if idx < len(high_c_vals) and high_c_vals[idx] is not None else None
+        d_code = daily_codes[idx] if idx < len(daily_codes) else None
+        d_prob = int(precip_prob_vals[idx]) if idx < len(precip_prob_vals) and precip_prob_vals[idx] is not None else None
+        d_precip = float(precip_sum_vals[idx]) if idx < len(precip_sum_vals) and precip_sum_vals[idx] is not None else None
+        d_wind = float(wind_vals[idx]) if idx < len(wind_vals) and wind_vals[idx] is not None else None
+        daily_forecast.append({
+            "date": d_str,
+            "low_c": d_low,
+            "high_c": d_high,
+            "condition": WEATHER_CODE_SUMMARY.get(d_code, "Forecast available") if d_code is not None else summary,
+            "precipitation_probability_pct": d_prob,
+            "precipitation_mm": d_precip,
+            "wind_speed_max_kmh": d_wind,
+        })
 
     # Timezone-aware provider data timestamp
     provider_tz = data.get("timezone", "Asia/Kolkata")
@@ -472,8 +538,15 @@ def _fetch_live_forecast_location(
     else:
         provider_data_timestamp = None
 
-    # Build contextual trekking advisory
-    advisory = _build_location_advisory(loc_key, low_c, high_c, precip_prob_pct, precip_mm, wind_kmh)
+    # Build contextual trekking advisory safely even if precip or wind is None
+    advisory = _build_location_advisory(
+        loc_key,
+        low_c,
+        high_c,
+        precip_prob_pct if precip_prob_pct is not None else 0,
+        precip_mm if precip_mm is not None else 0.0,
+        wind_kmh if wind_kmh is not None else 0.0,
+    )
 
     # Elevation reported by provider or configured reference
     actual_elevation = data.get("elevation", loc_info["elevation_m"])
@@ -491,9 +564,12 @@ def _fetch_live_forecast_location(
         "high_c": high_c,
         "temperature_c": current_temp,
         "apparent_temperature_c": apparent_temp_c,
+        "humidity_pct": humidity_pct,
         "precipitation_mm": precip_mm,
         "precipitation_probability_pct": precip_prob_pct,
         "wind_speed_kmh": wind_kmh,
+        "wind_speed_max_kmh": wind_speed_max_kmh,
+        "daily_forecast": daily_forecast,
         "advisory": advisory,
         "source": "forecast",
         "source_name": "Open-Meteo Weather API",
@@ -575,10 +651,11 @@ def fetch_location_weather(
     - Provider failure: checks for usable stale cache (within max stale window) before falling back to seasonal model.
     Never raises an exception.
     """
+    ist_today = get_ist_today()
     if target_date is None:
-        target_date = date.today()
+        target_date = ist_today
 
-    days_out = (target_date - date.today()).days
+    days_out = (target_date - ist_today).days
     if not (0 <= days_out <= FORECAST_WINDOW_DAYS):
         return _seasonal_fallback(target_date, location_key=location_key)
 
@@ -671,13 +748,13 @@ def get_multi_location_weather(
         Consolidated dictionary containing primary location weather, individual
         locations list, structured comparison, and provenance metadata.
     """
-    # 1. Parse target date
-    target_date = date.today()
+    # 1. Parse target date (defaulting to IST Asia/Kolkata calendar date)
+    target_date = get_ist_today()
     if target_date_str:
         try:
             target_date = datetime.strptime(target_date_str, "%Y-%m-%d").date()
         except Exception:
-            target_date = date.today()
+            target_date = get_ist_today()
 
     # 2. Resolve location intent
     is_list = isinstance(query_or_locations, list)
@@ -806,9 +883,12 @@ def get_multi_location_weather(
         "high_c": primary["high_c"],
         "temperature_c": primary.get("temperature_c"),
         "apparent_temperature_c": primary.get("apparent_temperature_c"),
-        "precipitation_mm": primary.get("precipitation_mm", 0.0),
-        "precipitation_probability_pct": primary.get("precipitation_probability_pct", 0),
-        "wind_speed_kmh": primary.get("wind_speed_kmh", 0.0),
+        "humidity_pct": primary.get("humidity_pct"),
+        "precipitation_mm": primary.get("precipitation_mm"),
+        "precipitation_probability_pct": primary.get("precipitation_probability_pct"),
+        "wind_speed_kmh": primary.get("wind_speed_kmh"),
+        "wind_speed_max_kmh": primary.get("wind_speed_max_kmh"),
+        "daily_forecast": primary.get("daily_forecast") or [],
         "advisory": primary["advisory"],
         "source": primary["source"],
         "source_name": primary["source_name"],
@@ -892,8 +972,8 @@ def get_weather(date_str: str, location: str = "Katra") -> Dict[str, Any]:
 
 
 def get_weather_summary(location: str = "Katra") -> Dict[str, Any]:
-    """Returns today's weather summary for Katra, Bhawan, or any pilgrimage location.
+    """Returns today's (IST) weather summary for Katra, Bhawan, or any pilgrimage location.
     Guaranteed backwards-compatible with existing callers. Never raises.
     """
-    today_str = date.today().isoformat()
+    today_str = get_ist_today().isoformat()
     return get_weather(today_str, location=location)

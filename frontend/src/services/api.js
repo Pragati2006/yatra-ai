@@ -691,6 +691,55 @@ export const streamChat = async (messageData, { onStart, onToken, onDone, onErro
     let buffer = '';
     let finalResponse = null;
 
+    const buildBackendStreamError = (event) => {
+      const rawMsg =
+        (typeof event?.error === 'string' && event.error.trim()) ||
+        (typeof event?.error?.message === 'string' && event.error.message.trim()) ||
+        (typeof event?.message === 'string' && event.message.trim()) ||
+        '';
+      const streamErr = new Error(rawMsg || 'An error occurred while streaming the response.');
+      streamErr.isBackendStreamError = true;
+      streamErr.hasLocalizedMessage = Boolean(rawMsg);
+      streamErr.errorCategory = event?.error_category || event?.errorCategory || 'CHAT_STREAM_ERROR';
+      streamErr.responseLanguage = event?.response_language || event?.responseLanguage || null;
+      streamErr.correlationId = event?.correlation_id || event?.correlationId || null;
+      streamErr.streamStatus = event?.status || 'ERROR';
+      return streamErr;
+    };
+
+    const processSseLine = async (rawLine) => {
+      const trimmed = String(rawLine || '').trim();
+      if (!trimmed || !trimmed.startsWith('data:')) return false;
+      const jsonStr = trimmed.slice(5).trim();
+      let event = null;
+      try {
+        event = JSON.parse(jsonStr);
+      } catch {
+        return false; // Ignore partial JSON chunk until stream completes
+      }
+      if (!event || typeof event !== 'object') return false;
+
+      if (event.type === 'error') {
+        if (typeof reader?.cancel === 'function') {
+          await reader.cancel().catch(() => {});
+        }
+        throw buildBackendStreamError(event);
+      }
+      if (event.type === 'start') {
+        if (onStart) onStart(event);
+      } else if (event.type === 'token') {
+        if (onToken) onToken(event.content);
+      } else if (event.type === 'done') {
+        finalResponse = event.response || null;
+        if (finalResponse?.session_id && finalResponse?.guest_session_token) {
+          setGuestSessionToken(finalResponse.session_id, finalResponse.guest_session_token);
+        }
+        if (onDone) onDone(event.response);
+        return true;
+      }
+      return false;
+    };
+
     while (true) {
       const { done, value } = await reader.read();
       if (done) break;
@@ -699,26 +748,19 @@ export const streamChat = async (messageData, { onStart, onToken, onDone, onErro
       buffer = lines.pop() || '';
 
       for (const line of lines) {
-        const trimmed = line.trim();
-        if (!trimmed || !trimmed.startsWith('data:')) continue;
-        const jsonStr = trimmed.slice(5).trim();
-        try {
-          const event = JSON.parse(jsonStr);
-          if (event.type === 'start') {
-            if (onStart) onStart(event);
-          } else if (event.type === 'token') {
-            if (onToken) onToken(event.content);
-          } else if (event.type === 'done') {
-            finalResponse = event.response;
-            if (finalResponse?.session_id && finalResponse?.guest_session_token) {
-              setGuestSessionToken(finalResponse.session_id, finalResponse.guest_session_token);
-            }
-            if (onDone) onDone(event.response);
-          }
-        } catch {
-          // Ignore partial chunks
-        }
+        await processSseLine(line);
       }
+    }
+
+    const remaining = `${buffer}${decoder.decode()}`.trim();
+    if (remaining) {
+      await processSseLine(remaining);
+    }
+
+    if (!finalResponse || typeof finalResponse !== 'object') {
+      const incompleteErr = new Error('Streaming response ended unexpectedly before completion.');
+      incompleteErr.code = 'INCOMPLETE_STREAM';
+      throw incompleteErr;
     }
 
     return finalResponse;
@@ -858,8 +900,9 @@ export const getTourism = async (query, lastPlace = null) => {
   return response.data;
 };
 
-export const getWeather = async (location = 'Katra') => {
-  const response = await client.post('/api/weather/', { location });
+export const getWeather = async (location = 'Katra', { forceRefresh = false } = {}) => {
+  const body = forceRefresh ? { location, force_refresh: true } : { location };
+  const response = await client.post('/api/weather/', body);
   return response.data;
 };
 

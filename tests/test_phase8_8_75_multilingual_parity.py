@@ -169,7 +169,7 @@ class TestPhase8875MultilingualParity(unittest.TestCase):
 
     def test_unsupported_and_ambiguous_language_requests(self):
         with patch.dict(os.environ, {"GROQ_API_KEY": ""}):
-            # 1. English session asks for French -> stays English, lists 4 languages, preserves question
+            # 1. English session asks for French -> stays English, lists supported languages, preserves question
             r_fr = central_agent.process_conversational_turn(
                 "Reply in French: What is the weather in Katra?",
                 session_id="unsupp-en",
@@ -177,18 +177,18 @@ class TestPhase8875MultilingualParity(unittest.TestCase):
             self.assertEqual(r_fr["intent"], "UNSUPPORTED_LANGUAGE")
             self.assertEqual(r_fr["response_language"], "en")
             self.assertEqual(r_fr["unsupported_language_requested"], "French")
-            self.assertEqual(r_fr["supported_languages"], ["en", "hi", "ur", "pa"])
+            self.assertEqual(r_fr["supported_languages"], ["en", "hi", "ur", "pa", "as", "ta", "te"])
             self.assertIn("French", r_fr["reply"])
             self.assertIn("Punjabi", r_fr["reply"])
 
-            # 2. Hindi session asks for Tamil -> refuses politely in Hindi without resetting language
+            # 2. Hindi session asks for Marathi -> refuses politely in Hindi without resetting language
             sid_hi = "unsupp-hi-session"
             central_agent.process_conversational_turn("Reply in Hindi: नमस्ते", session_id=sid_hi)
-            r_ta = central_agent.process_conversational_turn("तमिल में मौसम बताओ", session_id=sid_hi)
-            self.assertEqual(r_ta["intent"], "UNSUPPORTED_LANGUAGE")
-            self.assertEqual(r_ta["response_language"], "hi")
-            self.assertEqual(r_ta["unsupported_language_requested"], "Tamil")
-            self.assertIn("Tamil", r_ta["reply"])
+            r_mr = central_agent.process_conversational_turn("मराठी में मौसम बताओ", session_id=sid_hi)
+            self.assertEqual(r_mr["intent"], "UNSUPPORTED_LANGUAGE")
+            self.assertEqual(r_mr["response_language"], "hi")
+            self.assertEqual(r_mr["unsupported_language_requested"], "Marathi")
+            self.assertIn("Marathi", r_mr["reply"])
 
             # 3. Urdu prompt asks for Spanish -> polite refusal in Urdu
             r_es = central_agent.process_conversational_turn("ہسپانوی میں جواب دیں", session_id="unsupp-ur")

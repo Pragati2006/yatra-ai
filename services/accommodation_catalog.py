@@ -150,6 +150,12 @@ class KatraProperty:
             "source_provenance": self.source_provenance,
             "source_urls": self.source_urls,
             "identity_status": self.identity_status,
+            "property_type": self.property_type,
+            "email": self.email,
+            "distance_to_banganga_km": self.distance_to_banganga_km,
+            "booking_channel": self.booking_channel,
+            "last_verified_at": self.last_verified_at,
+            "tariffs": [t.to_dict() for t in self.tariffs],
         }
 
 

@@ -249,7 +249,7 @@ test('Phase 9.5: TransportScreen, TransportCard, and BookingScreen integrate mul
   const bookingCode = fs.readFileSync(path.join(SRC_DIR, 'screens/BookingScreen.jsx'), 'utf8');
   assert.ok(bookingCode.includes('routeMatchingFlights'), 'BookingScreen Step 2 must derive multiple matching flights for origin/date');
   assert.ok(bookingCode.includes('staleFlightNotice'), 'BookingScreen must invalidate stale flight selections when origin/date changes');
-  assert.ok(bookingCode.includes('transportSortBy'), 'BookingScreen must allow sorting flight options');
+  assert.ok(bookingCode.includes('filterBookingTransportsByCategory'), 'BookingScreen must filter intercity transport by primary category');
   assert.ok(bookingCode.includes('isIndicativeFare'), 'BookingScreen must label indicative flight fares honestly');
 });
 

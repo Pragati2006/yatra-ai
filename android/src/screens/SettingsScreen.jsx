@@ -17,6 +17,7 @@ import { colors } from '../theme/colors';
 import { spacing } from '../theme/spacing';
 import Header from '../components/Header';
 import ConnectionModal from '../components/ConnectionModal';
+import LanguageSelector from '../components/LanguageSelector';
 import {
   SettingsIcon,
   UserIcon,
@@ -41,7 +42,7 @@ import { getStoredUser, clearAllStorage, getTokenStorageStatus } from '../utils/
 import { ACCOUNT_DELETION_PHRASE, clearMobileConsentRecords } from '../utils/privacyConfig';
 import { useLanguage } from '../i18n/LanguageContext';
 import { useAuth, deriveDisplayName } from '../context/AuthContext';
-import { SUPPORTED_UI_LANGUAGES, AI_CHAT_LANGUAGES, getShortLang } from '../i18n/translations';
+import { SUPPORTED_UI_LANGUAGES, getShortLang } from '../i18n/translations';
 import {
   TTS_PREVIEW_SAMPLES,
   getAndroidTtsSnapshot,
@@ -399,44 +400,29 @@ export default function SettingsScreen({ navigation }) {
           </Text>
 
           <View style={styles.preferenceRow}>
-            <Text style={[styles.infoLabel, { textAlign }]}>{t('settings.appLanguageLabel', 'App Language:')}</Text>
-            <View style={[styles.pillRow, { flexDirection: rowDirection }]}>
-              {SUPPORTED_UI_LANGUAGES.map((lang) => (
-                <TouchableOpacity
-                  key={lang.code}
-                  style={[styles.smallPill, appLanguage === lang.code && styles.smallPillActive]}
-                  onPress={() => handleSelectLanguage(lang.code)}
-                >
-                  <Text
-                    style={[styles.smallPillText, appLanguage === lang.code && styles.smallPillTextActive]}
-                  >
-                    {lang.nativeLabel}
-                  </Text>
-                </TouchableOpacity>
-              ))}
-            </View>
+            <LanguageSelector
+              testID="settings-app-lang-select"
+              mode="ui"
+              value={appLanguage}
+              onChange={handleSelectLanguage}
+              label={t('settings.appLanguageLabel', 'App Language')}
+              panelSubtitle="Changes app screen labels and Urdu RTL presentation."
+              accessibilityLabel={t('settings.appLanguageLabel', 'App Language')}
+            />
           </View>
 
           <View style={[styles.preferenceRow, { marginTop: spacing.sm }]}>
-            <Text style={[styles.infoLabel, { textAlign }]}>{t('settings.aiChatLanguageLabel', 'AI Conversation Language:')}</Text>
-            <View style={[styles.pillRow, { flexDirection: rowDirection }]}>
-              {AI_CHAT_LANGUAGES.map((lang) => (
-                <TouchableOpacity
-                  key={lang.code}
-                  style={[styles.smallPill, chatLanguagePref === lang.code && styles.smallPillActive]}
-                  onPress={() => setChatLanguagePref(lang.code)}
-                >
-                  <Text
-                    style={[styles.smallPillText, chatLanguagePref === lang.code && styles.smallPillTextActive]}
-                  >
-                    {lang.nativeLabel}
-                  </Text>
-                </TouchableOpacity>
-              ))}
-            </View>
-            <Text style={[styles.sectionSubtitle, { marginTop: 4, marginBottom: 0, textAlign }]}>
-              {t('settings.aiChatLanguageHelp', 'Auto-Detect matches your typed or spoken language independently of UI language.')}
-            </Text>
+            <LanguageSelector
+              testID="settings-ai-chat-lang-select"
+              mode="chat"
+              includeAuto={true}
+              value={chatLanguagePref}
+              onChange={(code) => setChatLanguagePref(code)}
+              label={t('settings.aiChatLanguageLabel', 'AI Conversation Language')}
+              panelSubtitle="Auto detects the language of your message without altering interface or voice settings."
+              helperText={t('settings.aiChatLanguageHelp', 'Auto-Detect matches your typed or spoken language independently of UI language.')}
+              accessibilityLabel={t('settings.aiChatLanguageLabel', 'AI Conversation Language')}
+            />
           </View>
 
           <View style={[styles.infoRow, { marginTop: spacing.sm, flexDirection: rowDirection }]}>
@@ -456,22 +442,15 @@ export default function SettingsScreen({ navigation }) {
           </Text>
 
           <View style={styles.preferenceRow}>
-            <Text style={[styles.infoLabel, { textAlign }]}>{t('chat.voiceLangLabel', 'Voice Language:')}</Text>
-            <View style={[styles.pillRow, { flexDirection: rowDirection }]}>
-              {SUPPORTED_UI_LANGUAGES.map((lang) => (
-                <TouchableOpacity
-                  key={lang.code}
-                  style={[styles.smallPill, voiceLanguage === lang.code && styles.smallPillActive]}
-                  onPress={() => handleSelectVoiceLanguage(lang.code)}
-                >
-                  <Text
-                    style={[styles.smallPillText, voiceLanguage === lang.code && styles.smallPillTextActive]}
-                  >
-                    {lang.nativeLabel} ({lang.code})
-                  </Text>
-                </TouchableOpacity>
-              ))}
-            </View>
+            <LanguageSelector
+              testID="settings-voice-lang-select"
+              mode="voice"
+              value={voiceLanguage}
+              onChange={handleSelectVoiceLanguage}
+              label={t('chat.voiceLangLabel', 'Voice Language')}
+              panelSubtitle="Speech input & narration language; independent of interface and AI reply settings."
+              accessibilityLabel={t('chat.voiceLangLabel', 'Voice Language')}
+            />
           </View>
 
           <View style={styles.platformNoticeBox}>
@@ -498,7 +477,7 @@ export default function SettingsScreen({ navigation }) {
                   <Text
                     style={[styles.smallPillText, previewLang === lang.code && styles.smallPillTextActive]}
                   >
-                    {lang.nativeLabel} ({lang.code})
+                    {lang.nativeLabel}
                   </Text>
                 </TouchableOpacity>
               ))}

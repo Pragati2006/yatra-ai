@@ -10,10 +10,13 @@
  */
 
 export const SUPPORTED_VOICE_LANGUAGES = [
-  { code: 'en-IN', label: 'English (IN)', shortLabel: 'EN' },
-  { code: 'hi-IN', label: 'हिन्दी (hi-IN)', shortLabel: 'HI' },
-  { code: 'ur-IN', label: 'اردو (ur-IN)', shortLabel: 'UR' },
-  { code: 'pa-IN', label: 'ਪੰਜਾਬੀ (pa-IN)', shortLabel: 'PA' },
+  { code: 'en-IN', label: 'English (IN)', shortLabel: 'EN', engineNote: 'Standard OS voice & speech recognition' },
+  { code: 'hi-IN', label: 'हिन्दी (hi-IN)', shortLabel: 'HI', engineNote: 'Standard OS voice & speech recognition' },
+  { code: 'ur-IN', label: 'اردو (ur-IN)', shortLabel: 'UR', engineNote: 'Requires OS voice/speech pack where available' },
+  { code: 'pa-IN', label: 'ਪੰਜਾਬੀ (pa-IN)', shortLabel: 'PA', engineNote: 'Requires OS voice/speech pack where available' },
+  { code: 'as-IN', label: 'অসমীয়া (as-IN)', shortLabel: 'AS', engineNote: 'Depends on OS speech/TTS pack; keyboard & chat fully supported' },
+  { code: 'ta-IN', label: 'தமிழ் (ta-IN)', shortLabel: 'TA', engineNote: 'Supported when device Google speech/TTS pack is installed' },
+  { code: 'te-IN', label: 'తెలుగు (te-IN)', shortLabel: 'TE', engineNote: 'Supported when device Google speech/TTS pack is installed' },
 ];
 
 export const VOICE_STATES = {
@@ -25,15 +28,36 @@ export const VOICE_STATES = {
   ERROR: 'error',
 };
 
+function matchesVoiceLocale(v, shortCode, aliases) {
+  if (v === shortCode || v.startsWith(`${shortCode}-`)) return true;
+  for (const alias of aliases) {
+    if (v === alias) return true;
+    const escaped = alias.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    if (new RegExp(`(?:^|[\\s(\\[/,])${escaped}(?:$|[\\s)\\]/,])`).test(v)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /**
- * Normalizes a requested voice locale strictly to one of the four supported Indian locales.
+ * Normalizes a requested voice locale strictly to one of the supported Indian locales.
  */
 export function normalizeVoiceLocale(rawLang) {
-  const cleaned = String(rawLang || 'en-IN').trim().replace(/_/g, '-').toLowerCase();
-  if (cleaned.startsWith('hi')) return 'hi-IN';
-  if (cleaned.startsWith('ur')) return 'ur-IN';
-  if (cleaned.startsWith('pa')) return 'pa-IN';
+  if (!rawLang || typeof rawLang !== 'string') return 'en-IN';
+  const cleaned = rawLang.trim().replace(/_/g, '-').toLowerCase();
+  if (!cleaned || cleaned === 'auto' || cleaned === 'default') return 'en-IN';
+  if (matchesVoiceLocale(cleaned, 'hi', ['hindi', 'हिन्दी', 'हिंदी'])) return 'hi-IN';
+  if (matchesVoiceLocale(cleaned, 'ur', ['urdu', 'اردو'])) return 'ur-IN';
+  if (matchesVoiceLocale(cleaned, 'pa', ['punjabi', 'ਪੰਜਾਬੀ'])) return 'pa-IN';
+  if (matchesVoiceLocale(cleaned, 'as', ['assamese', 'অসমীয়া', 'असमिया'])) return 'as-IN';
+  if (matchesVoiceLocale(cleaned, 'ta', ['tamil', 'தமிழ்', 'तमिल'])) return 'ta-IN';
+  if (matchesVoiceLocale(cleaned, 'te', ['telugu', 'తెలుగు', 'तेलुगु'])) return 'te-IN';
   return 'en-IN';
+}
+
+export function getVoicePlatformCapabilityNote(langCode) {
+  return getVoiceLanguageMeta(langCode).engineNote || '';
 }
 
 export function getVoiceLanguageMeta(langCode) {

@@ -1,7 +1,8 @@
-import React from 'react';
-import { Plane, Bus, Train, Info, Check, ArrowRight } from 'lucide-react';
+import React, { useState } from 'react';
+import { Plane, Bus, Train, Info, Check, ArrowRight, X, AlertCircle } from 'lucide-react';
 
 export default function TransportCard({ option, isSelected, onSelect, pax = 1 }) {
+  const [detailsOpen, setDetailsOpen] = useState(false);
   if (!option) return null;
 
   const tr = option.transport || option.flight || {};
@@ -92,6 +93,7 @@ export default function TransportCard({ option, isSelected, onSelect, pax = 1 })
     <div
       className="card card-hover transport-card"
       data-testid="transport-card"
+      onClick={() => setDetailsOpen(true)}
       style={{
         border: isSelected ? '2px solid var(--royal-plum, #54152D)' : '1px solid var(--border-default, #E9DED6)',
         background: isSelected ? 'var(--soft-plum-surface, #F0E3E7)' : 'var(--surface-white, #FFFCF9)',
@@ -101,6 +103,7 @@ export default function TransportCard({ option, isSelected, onSelect, pax = 1 })
         justifyContent: 'space-between',
         gap: '12px',
         position: 'relative',
+        cursor: 'pointer',
       }}
     >
       {/* Header Badge */}
@@ -359,24 +362,103 @@ export default function TransportCard({ option, isSelected, onSelect, pax = 1 })
           </div>
         </div>
 
-        <button
-          onClick={onSelect}
-          className={`btn ${isSelected ? 'btn-gold' : 'btn-primary'}`}
-          style={{ padding: '0.5rem 1.4rem', fontSize: '0.82rem', display: 'inline-flex', alignItems: 'center', gap: '6px' }}
-        >
-          {isSelected ? (
-            <>
-              <Check size={13} />
-              <span>Selected Option</span>
-            </>
-          ) : (
-            <>
-              <span>Select Option</span>
-              <ArrowRight size={13} />
-            </>
-          )}
-        </button>
+        <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              setDetailsOpen(true);
+            }}
+            style={{
+              background: '#F7F1EB',
+              border: '1px solid #A3826C',
+              color: '#54152D',
+              borderRadius: '8px',
+              padding: '0.48rem 0.8rem',
+              fontSize: '0.78rem',
+              fontWeight: 700,
+              cursor: 'pointer',
+            }}
+          >
+            Details
+          </button>
+          <button
+            onClick={(e) => {
+              e.stopPropagation();
+              onSelect?.();
+            }}
+            className={`btn ${isSelected ? 'btn-gold' : 'btn-primary'}`}
+            style={{ padding: '0.5rem 1.4rem', fontSize: '0.82rem', display: 'inline-flex', alignItems: 'center', gap: '6px' }}
+          >
+            {isSelected ? (
+              <>
+                <Check size={13} />
+                <span>Selected Option</span>
+              </>
+            ) : (
+              <>
+                <span>Select Option</span>
+                <ArrowRight size={13} />
+              </>
+            )}
+          </button>
+        </div>
       </div>
+
+      {detailsOpen && (
+        <div
+          onClick={(e) => {
+            e.stopPropagation();
+            setDetailsOpen(false);
+          }}
+          style={{ position: 'fixed', inset: 0, background: 'rgba(26,10,16,0.58)', zIndex: 9999, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '16px' }}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            style={{ background: '#FFFCF9', borderRadius: '16px', maxWidth: '540px', width: '100%', maxHeight: '85vh', overflowY: 'auto', padding: '1.25rem', border: '1px solid #DFCFC1', display: 'grid', gap: '10px', cursor: 'default' }}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' }}>
+              <div>
+                <div style={{ fontSize: '0.72rem', fontWeight: 700, color: '#54152D' }}>{mode} · {resolveDataTier()}</div>
+                <h3 style={{ margin: '2px 0', fontSize: '1.15rem', fontWeight: 800, color: '#54152D' }}>{operator}</h3>
+                <div style={{ fontSize: '0.8rem', color: '#6E5A50' }}>{origin} → {dest}</div>
+              </div>
+              <button
+                type="button"
+                aria-label="Close transport details"
+                onClick={() => setDetailsOpen(false)}
+                style={{ background: '#F7F1EB', border: '1px solid #A3826C', borderRadius: '999px', width: '30px', height: '30px', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer' }}
+              >
+                <X size={15} />
+              </button>
+            </div>
+            <div style={{ background: '#F7F1EB', borderRadius: '10px', padding: '10px', fontSize: '0.8rem', display: 'grid', gap: '5px' }}>
+              {serviceNo && <div><strong>Service Number:</strong> {serviceNo}</div>}
+              <div><strong>Departure / Arrival:</strong> {depTime} → {arrTime}</div>
+              {durationStr && <div><strong>Duration:</strong> {durationStr}</div>}
+              {tr.travel_class && <div><strong>Travel Class:</strong> {tr.travel_class}</div>}
+              {Array.isArray(tr.travel_classes) && tr.travel_classes.length > 0 && (
+                <div><strong>Supported Classes:</strong> {tr.travel_classes.join(', ')}</div>
+              )}
+              <div><strong>Tariff Note:</strong> {bundleExplanation}</div>
+            </div>
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px', paddingTop: '6px', borderTop: '1px solid #EAE0D6' }}>
+              <button type="button" onClick={() => setDetailsOpen(false)} style={{ background: '#F7F1EB', border: '1px solid #A3826C', borderRadius: '8px', padding: '6px 14px', fontSize: '0.8rem', fontWeight: 700, cursor: 'pointer' }}>Close</button>
+              <button
+                type="button"
+                onClick={() => {
+                  setDetailsOpen(false);
+                  onSelect?.();
+                }}
+                className="btn btn-primary"
+                style={{ padding: '6px 14px', fontSize: '0.8rem' }}
+              >
+                {isSelected ? 'Selected Option' : 'Select Option'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

@@ -9,7 +9,13 @@ import {
   CarIcon,
 } from './Icons';
 
-export default function TransportCard({ item, transport, onSelect, selected = false }) {
+export default function TransportCard({
+  item,
+  transport,
+  onSelect,
+  onPressDetails,
+  selected = false,
+}) {
   const data = item || transport || {};
   const isFlight = (data.mode || '').toLowerCase() === 'flight';
 
@@ -31,14 +37,16 @@ export default function TransportCard({ item, transport, onSelect, selected = fa
   const title = data.name || data.title || 'Transport Service';
   const subtitle = data.flightNumber
     ? `${data.airlineName || 'Airline'} · ${data.flightNumber}${data.stops ? ` · ${data.stops}` : ''}`
+    : data.trainNumber
+    ? `#${data.trainNumber} · ${data.classLabel || data.operator || 'Indian Railways'}`
     : data.number
     ? `#${data.number}`
-    : (data.provider || data.mode);
-  const departure = data.departure || data.from_station || data.originAirportCode || 'Origin';
-  const arrival = data.arrival || data.to_station || data.destinationAirportCode || 'SVDK / Katra';
+    : (data.operator || data.provider || data.mode);
+  const departure = data.departure || data.originStand || data.from_station || data.originAirportCode || data.originCity || 'Origin';
+  const arrival = data.arrival || data.destinationStand || data.to_station || data.destinationAirportCode || data.destinationCity || 'Destination';
   const duration = data.duration || 'Direct Route';
-  const frequency = data.frequency || data.days_of_run || 'Daily Pilgrimage Service';
-  const fare = data.fare || data.fareRange || null;
+  const frequency = data.frequency || data.operatingHours || data.days_of_run || 'Check operator schedule';
+  const fare = data.fare || data.fareRange || data.price || null;
 
   const resolveDataTier = (d) => {
     if (d.dataTier) return d.dataTier;
@@ -71,122 +79,159 @@ export default function TransportCard({ item, transport, onSelect, selected = fa
 
   return (
     <View style={[styles.card, selected && styles.cardSelected]}>
-      <View style={styles.topRow}>
-        <View style={styles.modeRow}>
-          {isFlight && data.airlineCode ? (
-            <View style={styles.airlineBadge}>
-              <Text style={styles.airlineBadgeText}>{data.airlineCode}</Text>
+      <TouchableOpacity
+        activeOpacity={0.85}
+        onPress={() => (typeof onPressDetails === 'function' ? onPressDetails(data) : onSelect?.(data))}
+        disabled={typeof onPressDetails !== 'function' && typeof onSelect !== 'function'}
+        accessibilityRole="button"
+        accessibilityLabel={`View journey details for ${title}`}
+      >
+        <View style={styles.topRow}>
+          <View style={styles.modeRow}>
+            {isFlight && data.airlineCode ? (
+              <View style={styles.airlineBadge}>
+                <Text style={styles.airlineBadgeText}>{data.airlineCode}</Text>
+              </View>
+            ) : (
+              <View style={styles.iconBox}>{renderIcon(data.mode)}</View>
+            )}
+            <View style={styles.titleContainer}>
+              <Text style={styles.title} numberOfLines={1}>{title}</Text>
+              <Text style={styles.subtitle} numberOfLines={1}>{subtitle}</Text>
             </View>
-          ) : (
-            <View style={styles.iconBox}>{renderIcon(data.mode)}</View>
-          )}
-          <View style={styles.titleContainer}>
-            <Text style={styles.title} numberOfLines={1}>{title}</Text>
-            <Text style={styles.subtitle} numberOfLines={1}>{subtitle}</Text>
+          </View>
+
+          <View style={[styles.badge, { backgroundColor: tierColors.bg, borderColor: tierColors.border }]}>
+            <Text style={[styles.badgeText, { color: tierColors.text }]}>
+              ● {tier}
+            </Text>
           </View>
         </View>
 
-        <View style={[styles.badge, { backgroundColor: tierColors.bg, borderColor: tierColors.border }]}>
-          <Text style={[styles.badgeText, { color: tierColors.text }]}>
-            ● {tier}
-          </Text>
-        </View>
-      </View>
-
-      {isFlight && (
-        <View style={styles.flightMetaStrip}>
-          {data.stops ? (
-            <View style={styles.flightPill}>
-              <Text style={styles.flightPillText}>
-                {data.stopsCount === 0 ? '✈ Non-Stop' : `⏱ ${data.stops}`}
-              </Text>
-            </View>
-          ) : null}
-          {data.baggageAllowance ? (
-            <View style={styles.flightPillSecondary}>
-              <Text style={styles.flightPillSecondaryText} numberOfLines={1}>
-                🧳 {data.baggageAllowance}
-              </Text>
-            </View>
-          ) : null}
-        </View>
-      )}
-
-      {/* Schedule Info */}
-      <View style={styles.scheduleBox}>
-        <View style={styles.scheduleItem}>
-          <Text style={styles.scheduleLabel}>Departure</Text>
-          <Text style={styles.scheduleVal}>{departure}</Text>
-          {data.departure_time && <Text style={styles.timeVal}>{data.departure_time}</Text>}
-        </View>
-
-        <View style={styles.durationBox}>
-          <Text style={styles.durationText}>{duration}</Text>
-          <Text style={styles.arrowLine}>────────►</Text>
-        </View>
-
-        <View style={styles.scheduleItem}>
-          <Text style={styles.scheduleLabel}>Arrival</Text>
-          <Text style={styles.scheduleVal}>{arrival}</Text>
-          {data.arrival_time && <Text style={styles.timeVal}>{data.arrival_time}</Text>}
-        </View>
-      </View>
-
-      {/* Connecting Legs List */}
-      {Array.isArray(data.legs) && data.legs.length > 0 && (
-        <View style={styles.legsBox}>
-          <Text style={styles.legsHeader}>
-            Connecting Route ({data.legs.length} Legs via {data.primary_hub || 'Hub'}):
-          </Text>
-          {data.legs.map((leg, idx) => (
-            <View key={idx} style={styles.legRow}>
-              <Text style={styles.legNumber}>{leg.leg_number || idx + 1}</Text>
-              <Text style={styles.legRoute} numberOfLines={1}>
-                {leg.from_place} to {leg.to_place} ({leg.mode})
-              </Text>
-              <Text style={styles.legStatus}>
-                {leg.verification_status === 'VERIFIED_SCHEDULE' ? 'Verified' : 'Connecting'}
-              </Text>
-            </View>
-          ))}
-        </View>
-      )}
-
-      {/* Connecting Transfer Buffer Warning */}
-      {Boolean(data.is_connecting) && (
-        <View style={styles.connectingWarningBox}>
-          <Text style={styles.connectingWarningText}>
-            ⚠️ Transfer Buffer: Allow 45–60 min at Jammu GBS transfer hub. Non-interline connection.
-          </Text>
-        </View>
-      )}
-
-      {/* Fare & Days of Run */}
-      <View style={styles.bottomRow}>
-        <Text style={styles.daysText} numberOfLines={1}>
-          {frequency}
-        </Text>
-        {fare && (
-          <Text style={styles.fareText}>
-            {typeof fare === 'number' ? `₹${fare}` : fare}
-          </Text>
+        {isFlight && (
+          <View style={styles.flightMetaStrip}>
+            {data.stops ? (
+              <View style={styles.flightPill}>
+                <Text style={styles.flightPillText}>
+                  {data.stopsCount === 0 ? '✈ Non-Stop' : `⏱ ${data.stops}`}
+                </Text>
+              </View>
+            ) : null}
+            {data.baggageAllowance ? (
+              <View style={styles.flightPillSecondary}>
+                <Text style={styles.flightPillSecondaryText} numberOfLines={1}>
+                  🧳 {data.baggageAllowance}
+                </Text>
+              </View>
+            ) : null}
+          </View>
         )}
-      </View>
 
-      {isFlight && data.fareDisclaimer ? (
-        <Text style={styles.fareDisclaimerText}>{data.fareDisclaimer}</Text>
-      ) : null}
+        {Boolean(data.requiresRoadTransfer && data.nearestAirportDisclosure) && (
+          <View style={styles.airportTransferBanner}>
+            <Text style={styles.airportTransferBannerText}>
+              🚕 {data.nearestAirportDisclosure}
+            </Text>
+          </View>
+        )}
 
-      {typeof onSelect === 'function' ? (
-        <TouchableOpacity
-          style={[styles.selectBtn, selected && styles.selectBtnActive]}
-          onPress={() => onSelect(data)}
-          activeOpacity={0.8}
-        >
-          <Text style={[styles.selectBtnText, selected && styles.selectBtnTextActive]}>
-            {selected ? '✓ Selected for Booking' : 'Select for Booking →'}
+        {/* Schedule Info */}
+        <View style={styles.scheduleBox}>
+          <View style={styles.scheduleItem}>
+            <Text style={styles.scheduleLabel}>Departure</Text>
+            <Text style={styles.scheduleVal} numberOfLines={2}>{departure}</Text>
+            {data.departure_time && <Text style={styles.timeVal}>{data.departure_time}</Text>}
+          </View>
+
+          <View style={styles.durationBox}>
+            <Text style={styles.durationText}>{duration}</Text>
+            <Text style={styles.arrowLine}>────────►</Text>
+          </View>
+
+          <View style={styles.scheduleItem}>
+            <Text style={styles.scheduleLabel}>Arrival</Text>
+            <Text style={styles.scheduleVal} numberOfLines={2}>{arrival}</Text>
+            {data.arrival_time && <Text style={styles.timeVal}>{data.arrival_time}</Text>}
+          </View>
+        </View>
+
+        {/* Connecting Legs List */}
+        {Array.isArray(data.legs) && data.legs.length > 0 && (
+          <View style={styles.legsBox}>
+            <Text style={styles.legsHeader}>
+              Connecting Route ({data.legs.length} Legs via {data.primary_hub || 'Hub'}):
+            </Text>
+            {data.legs.map((leg, idx) => (
+              <View key={idx} style={styles.legRow}>
+                <Text style={styles.legNumber}>{leg.leg_number || idx + 1}</Text>
+                <Text style={styles.legRoute} numberOfLines={1}>
+                  {leg.from_place} to {leg.to_place} ({leg.mode})
+                </Text>
+                <Text style={styles.legStatus}>
+                  {leg.verification_status === 'VERIFIED_SCHEDULE' ? 'Verified' : 'Connecting'}
+                </Text>
+              </View>
+            ))}
+          </View>
+        )}
+
+        {/* Connecting Transfer Buffer Warning */}
+        {Boolean(data.is_connecting || data.connectingDetails) && (
+          <View style={styles.connectingWarningBox}>
+            <Text style={styles.connectingWarningText}>
+              ⚠️ Transfer Buffer: Allow 45–60 min at Jammu GBS transfer hub. Non-interline connection.
+            </Text>
+          </View>
+        )}
+
+        {/* Fare & Days of Run */}
+        <View style={styles.bottomRow}>
+          <Text style={styles.daysText} numberOfLines={1}>
+            {frequency}
           </Text>
-        </TouchableOpacity>
+          {fare && (
+            <Text style={styles.fareText}>
+              {typeof fare === 'number' ? `₹${fare}` : fare}
+            </Text>
+          )}
+        </View>
+
+        {data.fareDisclaimer ? (
+          <Text style={styles.fareDisclaimerText} numberOfLines={2}>{data.fareDisclaimer}</Text>
+        ) : null}
+      </TouchableOpacity>
+
+      {(typeof onPressDetails === 'function' || typeof onSelect === 'function') ? (
+        <View style={styles.cardActionsRow}>
+          {typeof onPressDetails === 'function' ? (
+            <TouchableOpacity
+              style={styles.detailsBtn}
+              onPress={() => onPressDetails(data)}
+              activeOpacity={0.8}
+              accessibilityRole="button"
+              accessibilityLabel={`Journey details for ${title}`}
+            >
+              <Text style={styles.detailsBtnText}>Journey Details</Text>
+            </TouchableOpacity>
+          ) : null}
+          {typeof onSelect === 'function' ? (
+            <TouchableOpacity
+              style={[
+                styles.selectBtn,
+                typeof onPressDetails === 'function' && styles.selectBtnFlex,
+                selected && styles.selectBtnActive,
+              ]}
+              onPress={() => onSelect(data)}
+              activeOpacity={0.8}
+              accessibilityRole="button"
+              accessibilityLabel={`Select ${title} for booking`}
+            >
+              <Text style={[styles.selectBtnText, selected && styles.selectBtnTextActive]}>
+                {selected ? '✓ Selected for Booking' : 'Select for Booking →'}
+              </Text>
+            </TouchableOpacity>
+          ) : null}
+        </View>
       ) : null}
     </View>
   );
@@ -434,14 +479,54 @@ const styles = StyleSheet.create({
     color: colors.textSecondary,
     fontStyle: 'italic',
   },
-  selectBtn: {
+  airportTransferBanner: {
+    backgroundColor: '#FFF7ED',
+    borderWidth: 1,
+    borderColor: '#FED7AA',
+    borderRadius: 8,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    marginBottom: 8,
+  },
+  airportTransferBannerText: {
+    fontSize: 11,
+    color: '#9A3412',
+    fontWeight: '600',
+    lineHeight: 15,
+  },
+  cardActionsRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
     marginTop: 10,
+  },
+  detailsBtn: {
+    backgroundColor: '#F7F1EB',
+    borderWidth: 1,
+    borderColor: '#A3826C',
+    borderRadius: 8,
+    paddingVertical: 8,
+    paddingHorizontal: 12,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  detailsBtnText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: '#54152D',
+  },
+  selectBtn: {
+    marginTop: 0,
     backgroundColor: colors.goldSubtle,
     borderWidth: 1,
     borderColor: colors.primary,
     borderRadius: 8,
     paddingVertical: 8,
+    paddingHorizontal: 12,
     alignItems: 'center',
+  },
+  selectBtnFlex: {
+    flex: 1,
   },
   selectBtnActive: {
     backgroundColor: colors.primary,

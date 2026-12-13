@@ -81,6 +81,6 @@ test('Phase 8.8.65 Android UI — Provider, Settings, Composer, TTS, API & RTL i
   assert.ok(composerCode.includes('chatLanguagePref') && composerCode.includes('voiceLanguage'), 'MessageComposer exposes both Voice Locale and AI Reply Language controls');
   assert.ok(settingsCode.includes('setAppLanguage') && settingsCode.includes('setChatLanguagePref') && settingsCode.includes('setVoiceLanguage'), 'SettingsScreen wires all 3 independent language settings');
   assert.ok(drawerCode.includes('useLanguage') && drawerCode.includes('rowDirection'), 'SidebarDrawer uses useLanguage and RTL rowDirection');
-  assert.ok(SUPPORTED_UI_LANGUAGES.length === 4 && AI_CHAT_LANGUAGES.length === 5);
+  assert.ok(SUPPORTED_UI_LANGUAGES.length === 7 && AI_CHAT_LANGUAGES.length === 8);
 });
 

@@ -26,6 +26,16 @@ import {
   clearWebBookingDraft,
 } from '../utils/bookingDraftStorage.js';
 import { useLanguage } from '../i18n/LanguageContext';
+import {
+  CURATED_KATRA_ACCOMMODATIONS,
+  WEB_BOOKING_HOTEL_CATEGORIES,
+  filterBookingHotelsByCategory,
+  mergeAccommodationsCatalog,
+} from '../utils/accommodationCatalog.js';
+import {
+  BOOKING_TRANSPORT_CATEGORIES,
+  filterBookingTransportsByCategory,
+} from '../utils/flightCatalog.js';
 
 const STEPS = [
   { id: 1, label: '1. Preferences' },
@@ -114,6 +124,7 @@ export default function YatraBooking({
   const [tripRequest, setTripRequest] = useState(() => initialSearchParams?.request || null);
   const [availableOptions, setAvailableOptions] = useState(() => initialSearchParams?.options || []);
   const [selectedOption, setSelectedOption] = useState(() => initialSearchParams?.selected_option || (initialSearchParams?.options && initialSearchParams.options.length > 0 ? initialSearchParams.options[0] : null));
+  const [transportCategoryFilter, setTransportCategoryFilter] = useState('All');
   const [budgetEvaluation, setBudgetEvaluation] = useState(() => initialSearchParams?.budget_evaluation || null);
 
   // Flexible Service Preferences & Pilgrims State (Phase 8.8.54A)
@@ -189,6 +200,12 @@ export default function YatraBooking({
   const bookingCompletedRef = React.useRef(false);
   const skipNextWebDraftSaveRef = React.useRef(false);
   const lastOwnerScopeRef = React.useRef(activeUser?.user_id || activeUser?.email || 'guest');
+  const dateRequeryInFlightRef = React.useRef(false);
+
+  const deriveHotelNights = (reqObj = tripRequest) => {
+    const days = parseInt(reqObj?.duration_days ?? reqObj?.duration, 10);
+    return Math.max(1, (Number.isFinite(days) && days > 0 ? days : 4) - 1);
+  };
 
   const loadSightseeing = async () => {
     try {
@@ -320,6 +337,7 @@ export default function YatraBooking({
     sessionStorage.removeItem('yatra_plan_version');
     setAvailableOptions([]);
     setSelectedOption(null);
+    setTransportCategoryFilter('All');
     setSelectedHotel(null);
     setSelectedPlaces([]);
     setSightseeingChoice(null);
@@ -350,7 +368,7 @@ export default function YatraBooking({
     setResumableDraftNotice(null);
     if (payload.planningMode) {
       setPlanningMode(payload.planningMode);
-    } else if (payload.sessionId || payload.request || payload.itinerary || payload.options || payload.queryText) {
+    } else if (payload.sessionId || payload.request || payload.itinerary || payload.options || payload.queryText || payload.selected_transport) {
       setPlanningMode('form');
     }
     if (payload.sessionId) {
@@ -384,6 +402,30 @@ export default function YatraBooking({
       }
     } else if (payload.selected_option) {
       setSelectedOption(payload.selected_option);
+    } else if (payload.selected_transport) {
+      const tr = payload.selected_transport;
+      const wrappedOption = tr.transport || tr.flight
+        ? tr
+        : {
+            transport: tr,
+            slot: {
+              category: tripRequest?.category || 'Normal Darshan',
+              slot_date: tripRequest?.start_date || '2026-10-20',
+              price: 0,
+            },
+            total_price: Number(tr.pricePerPerson || 0) * Math.max(1, parseInt(tripRequest?.pax || pilgrims.length || 1, 10)),
+          };
+      setSelectedOption(wrappedOption);
+      if (availableOptions.length === 0) {
+        setAvailableOptions([wrappedOption]);
+      }
+      if (tr.originCity || tr.origin) {
+        setTripRequest((prev) => ({
+          ...(prev || {}),
+          origin: tr.originCity || tr.origin,
+          destination: tr.destinationCity || tr.destination || 'Katra',
+        }));
+      }
     }
     if (payload.hotel) {
       setSelectedHotel(payload.hotel);
@@ -639,19 +681,25 @@ export default function YatraBooking({
       const checkIn = tripRequest?.start_date || '2026-10-20';
       const data = await getAccommodation({
         check_in_date: checkIn,
-        category: hotelCategoryFilter !== 'All' ? hotelCategoryFilter : null,
+        category: null,
       });
 
-      if (data && data.hotels) {
-        setHotels(data.hotels);
-        if (data.hotels.length > 0 && !selectedHotel) {
-          setSelectedHotel(data.hotels[0]); // default select first only if none selected
-        }
+      const remoteList = Array.isArray(data?.hotels) ? data.hotels : [];
+      const mergedList = remoteList.length > 0
+        ? mergeAccommodationsCatalog(remoteList, CURATED_KATRA_ACCOMMODATIONS)
+        : CURATED_KATRA_ACCOMMODATIONS;
+      setHotels(mergedList);
+      if (mergedList.length > 0 && !selectedHotel) {
+        setSelectedHotel(mergedList[0]); // default select first only if none selected
       }
       setCurrentStep('edit-accommodation'); // Move to Accommodation
     } catch (err) {
       console.error('Hotel fetch error:', err);
-      setErrorMsg('Unable to fetch hotels. You may proceed without a hotel reservation.');
+      setHotels(CURATED_KATRA_ACCOMMODATIONS);
+      if (CURATED_KATRA_ACCOMMODATIONS.length > 0 && !selectedHotel) {
+        setSelectedHotel(CURATED_KATRA_ACCOMMODATIONS[0]);
+      }
+      setErrorMsg('Live hotel sync unavailable; showing verified curated accommodation catalog.');
       setCurrentStep('edit-accommodation');
     } finally {
       setLoading(false);
@@ -680,7 +728,7 @@ export default function YatraBooking({
       const data = await generateItinerary({
         option: selectedOption || availableOptions[0],
         hotel: selectedHotel,
-        hotel_nights: 2,
+        hotel_nights: deriveHotelNights(tripRequest),
         sightseeing_places: placeNames,
         request: {
           ...tripRequest,
@@ -720,7 +768,7 @@ export default function YatraBooking({
       const data = await generateItinerary({
         option: selectedOption,
         hotel: selectedHotel,
-        hotel_nights: 2,
+        hotel_nights: deriveHotelNights(tripRequest),
         sightseeing_places: [],
         request: {
           ...tripRequest,
@@ -885,6 +933,75 @@ export default function YatraBooking({
     }
   };
 
+  const handleDatesChanged = async ({ startDate, endDate, durationDays, impact }) => {
+    if (!impact?.changed || dateRequeryInFlightRef.current) return;
+
+    const updatedReq = {
+      ...(tripRequest || {}),
+      start_date: startDate || tripRequest?.start_date,
+      end_date: endDate || tripRequest?.end_date,
+      duration_days: durationDays || tripRequest?.duration_days || 4,
+    };
+    setTripRequest(updatedReq);
+
+    if (impact.scheduleInvalidated) {
+      setSelectedOption((prev) =>
+        prev
+          ? {
+              ...prev,
+              slot: prev.slot ? { ...prev.slot, slot_date: startDate } : prev.slot,
+            }
+          : null
+      );
+      setPlanRevisionNotice(impact.notice);
+    } else if (impact.notice) {
+      setPlanRevisionNotice(impact.notice);
+    }
+
+    if (!impact.shouldRequery || !updatedReq.origin) {
+      return;
+    }
+
+    dateRequeryInFlightRef.current = true;
+    setLoading(true);
+    try {
+      const dur = updatedReq.duration_days || 4;
+      const paxCount = updatedReq.pax || pilgrims.length || 2;
+      const queryText = `Plan a ${dur} day Vaishno Devi trip from ${updatedReq.origin} for ${paxCount} people starting on ${startDate}`;
+      const result = await searchYatra(queryText);
+      const nextPlan = result?.plan || {};
+      const nextOpts = Array.isArray(nextPlan.options) ? nextPlan.options : [];
+      if (nextOpts.length > 0) {
+        setAvailableOptions(nextOpts);
+        setSelectedOption(nextPlan.selected_option || nextOpts[0]);
+      } else if (impact.scheduleInvalidated) {
+        setAvailableOptions([]);
+        setSelectedOption(null);
+      }
+      if (Array.isArray(nextPlan.itinerary) && nextPlan.itinerary.length > 0) {
+        setItineraryDays(nextPlan.itinerary);
+      }
+      if (result?.plan_version) {
+        setPlanVersion(result.plan_version);
+      }
+      setPlanRevisionNotice(
+        nextOpts.length > 0
+          ? `Schedules refreshed for ${startDate} (${dur} days). Please review your selected transport and Darshan guidance.`
+          : `Date updated to ${startDate}. Please select a valid transport schedule for your new travel date.`
+      );
+    } catch {
+      if (impact.scheduleInvalidated) {
+        setSelectedOption(null);
+      }
+      setPlanRevisionNotice(
+        `Date changed to ${startDate}. Live schedule refresh failed — please review or re-select transport before proceeding.`
+      );
+    } finally {
+      dateRequeryInFlightRef.current = false;
+      setLoading(false);
+    }
+  };
+
 
   const handleSkipSightseeing = async () => {
     setSelectedPlaces([]);
@@ -899,7 +1016,7 @@ export default function YatraBooking({
       const data = await generateItinerary({
         option: activeOpt,
         hotel: selectedHotel,
-        hotel_nights: 2,
+        hotel_nights: deriveHotelNights(tripRequest),
         sightseeing_places: [],
         request: {
           ...tripRequest,
@@ -1561,6 +1678,7 @@ export default function YatraBooking({
               sessionId={sessionId}
               planVersion={planVersion}
               planRevisionNotice={planRevisionNotice}
+              onDatesChanged={handleDatesChanged}
               onConfirmSelections={() => {
                 setCurrentStep(3);
                 window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -1615,17 +1733,60 @@ export default function YatraBooking({
                 </div>
               </div>
 
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(320px, 1fr))', gap: '16px', marginBottom: '2rem' }}>
-                {availableOptions.map((opt, i) => (
-                  <TransportCard
-                    key={i}
-                    option={opt}
-                    pax={tripRequest?.pax || 1}
-                    isSelected={isOptionEqual(selectedOption, opt)}
-                    onSelect={() => handleSelectOption(opt)}
-                  />
-                ))}
+              <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', marginBottom: '1rem' }} role="tablist" aria-label="Filter transport options by category">
+                {BOOKING_TRANSPORT_CATEGORIES.map((cat) => {
+                  const isActiveCat = transportCategoryFilter === cat.id;
+                  return (
+                    <button
+                      key={cat.id}
+                      type="button"
+                      role="tab"
+                      aria-selected={isActiveCat}
+                      data-testid={`web-booking-transport-tab-${cat.id.toLowerCase()}`}
+                      onClick={() => setTransportCategoryFilter(cat.id)}
+                      className={`btn ${isActiveCat ? 'btn-primary' : 'btn-outline'}`}
+                      style={{ padding: '6px 14px', fontSize: '0.8rem', borderRadius: '999px' }}
+                    >
+                      {cat.label}
+                    </button>
+                  );
+                })}
               </div>
+
+              {(() => {
+                const filteredOptions = filterBookingTransportsByCategory(availableOptions, transportCategoryFilter);
+                if (filteredOptions.length === 0) {
+                  return (
+                    <div
+                      data-testid="web-booking-transport-empty"
+                      style={{
+                        background: '#FFFCF9',
+                        border: '1px solid var(--gold-border, #E5D2AD)',
+                        borderRadius: '12px',
+                        padding: '1.25rem',
+                        marginBottom: '1.5rem',
+                        color: 'var(--text-muted)',
+                        fontSize: '0.88rem',
+                      }}
+                    >
+                      No {transportCategoryFilter === 'All' ? 'transport' : transportCategoryFilter.toLowerCase()} options match this itinerary search. Switch to <b>All</b> or try another category.
+                    </div>
+                  );
+                }
+                return (
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(320px, 1fr))', gap: '16px', marginBottom: '2rem' }}>
+                    {filteredOptions.map((opt, i) => (
+                      <TransportCard
+                        key={opt?.transport?.id || opt?.flight?.id || i}
+                        option={opt}
+                        pax={tripRequest?.pax || 1}
+                        isSelected={isOptionEqual(selectedOption, opt)}
+                        onSelect={() => handleSelectOption(opt)}
+                      />
+                    ))}
+                  </div>
+                );
+              })()}
 
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px' }}>
                 <button
@@ -1683,21 +1844,32 @@ export default function YatraBooking({
                   </div>
                 </div>
                 <div style={{ display: 'flex', gap: '6px', alignItems: 'center', flexWrap: 'wrap' }}>
-                  {['All', 'Standard', 'Deluxe', 'Heritage'].map((cat) => (
+                  {WEB_BOOKING_HOTEL_CATEGORIES.map((cat) => (
                     <button
                       key={cat}
+                      type="button"
+                      data-testid={`web-booking-hotel-cat-${cat.toLowerCase()}`}
                       onClick={async () => {
                         setHotelCategoryFilter(cat);
-                        setLoading(true);
-                        try {
-                          const checkIn = tripRequest?.start_date || '2026-10-20';
-                          const data = await getAccommodation({
-                            check_in_date: checkIn,
-                            category: cat !== 'All' ? cat : null,
-                          });
-                          if (data && data.hotels) setHotels(data.hotels);
-                        } finally {
-                          setLoading(false);
+                        if (hotels.length === 0) {
+                          setLoading(true);
+                          try {
+                            const checkIn = tripRequest?.start_date || '2026-10-20';
+                            const data = await getAccommodation({
+                              check_in_date: checkIn,
+                              category: null,
+                            });
+                            const remoteList = Array.isArray(data?.hotels) ? data.hotels : [];
+                            setHotels(
+                              remoteList.length > 0
+                                ? mergeAccommodationsCatalog(remoteList, CURATED_KATRA_ACCOMMODATIONS)
+                                : CURATED_KATRA_ACCOMMODATIONS
+                            );
+                          } catch {
+                            setHotels(CURATED_KATRA_ACCOMMODATIONS);
+                          } finally {
+                            setLoading(false);
+                          }
                         }
                       }}
                       className={`btn ${hotelCategoryFilter === cat ? 'btn-primary' : 'btn-outline'}`}
@@ -1719,11 +1891,12 @@ export default function YatraBooking({
               </div>
 
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: '16px', marginBottom: '2rem' }}>
-                {hotels
-                  .filter((h) => hotelCategoryFilter === 'All' || h.category === hotelCategoryFilter)
-                  .map((hotel, i) => (
+                {filterBookingHotelsByCategory(
+                  hotels.length > 0 ? hotels : CURATED_KATRA_ACCOMMODATIONS,
+                  hotelCategoryFilter
+                ).map((hotel, i) => (
                     <HotelCard
-                      key={i}
+                      key={hotel.property_id || hotel.id || i}
                       hotel={hotel}
                       isSelected={selectedHotel?.name === hotel.name}
                       onSelect={() => handleSelectHotel(hotel)}

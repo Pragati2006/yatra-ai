@@ -242,6 +242,35 @@ class ChatManager {
       .filter(Boolean);
   }
 
+  _resolveErrorLang(conversationLanguage, text = '') {
+    const pref = String(conversationLanguage || '').trim().toLowerCase().replace(/_/g, '-');
+    const isExactTag = (short, aliases) =>
+      pref === short || pref.startsWith(`${short}-`) || aliases.includes(pref);
+
+    if (isExactTag('hi', ['hindi', 'हिन्दी', 'हिंदी'])) return 'hi';
+    if (isExactTag('ur', ['urdu', 'اردو'])) return 'ur';
+    if (isExactTag('pa', ['punjabi', 'ਪੰਜਾਬੀ'])) return 'pa';
+    if (isExactTag('as', ['assamese', 'অসমীয়া', 'असमिया'])) return 'as';
+    if (isExactTag('ta', ['tamil', 'தமிழ்', 'तमिल'])) return 'ta';
+    if (isExactTag('te', ['telugu', 'తెలుగు', 'तेलुगु'])) return 'te';
+    if (isExactTag('en', ['english'])) return 'en';
+
+    const rawText = String(text || '');
+    if (/[\u0900-\u0963\u0966-\u097F]/.test(rawText)) return 'hi';
+    if (/[\u0600-\u06FF\u0750-\u077F\uFB50-\uFDFF\uFE70-\uFEFF]/.test(rawText)) return 'ur';
+    if (/[\u0A00-\u0A7F]/.test(rawText)) return 'pa';
+    if (/[\u0980-\u09FF]/.test(rawText)) {
+      const hasAsDistinctive = /[\u09F0\u09F1]/.test(rawText);
+      const hasBnExclusive = /(?:আমি|আপনি|বাংলায়?|করুন|করতে|কোথায়|কেমন|আবহাওয়া|বলুন|কীভাবে|দয়া\s*করে|ভালো|নমস্কার|ট্রেন)/.test(rawText);
+      const hasAsCue = /(?:মই|আপুনি|অসমীয়া|কেনেকুৱা|বতৰ|ভাড়া|কৰক|কৰিব|নমস্কাৰ|সহায়|যাত্ৰা|ট্ৰেইন|দৰ্শন|মন্দিৰ|ধন্যবাদ)/.test(rawText);
+      if (hasAsDistinctive || (hasAsCue && !hasBnExclusive)) return 'as';
+      return 'en';
+    }
+    if (/[\u0B80-\u0BFF]/.test(rawText)) return 'ta';
+    if (/[\u0C00-\u0C7F]/.test(rawText)) return 'te';
+    return 'en';
+  }
+
   /**
    * Sends a prompt to the backend AI assistant.
    * Runs in the background and continues persisting even if the user navigates away.
@@ -336,6 +365,38 @@ class ChatManager {
           }
         }
 
+        const handoffLang = this._resolveErrorLang(response.response_language || conversationLanguage, cleanText);
+        const handoffLabels = {
+          en: {
+            title: 'Ready to proceed with Parchi / Service Booking?',
+            service: 'Vaishno Devi Yatra Registration',
+          },
+          hi: {
+            title: 'क्या आप पर्ची / सेवा बुकिंग के लिए आगे बढ़ना चाहते हैं?',
+            service: 'वैष्णो देवी यात्रा पंजीकरण',
+          },
+          ur: {
+            title: 'کیا آپ پرچی / سروس بکنگ کے لیے آگے بڑھنا چاہتے ہیں؟',
+            service: 'ویشنو دیوی یاترا رجسٹریشن',
+          },
+          pa: {
+            title: 'ਕੀ ਤੁਸੀਂ ਪਰਚੀ / ਸੇਵਾ ਬੁਕਿੰਗ ਲਈ ਅੱਗੇ ਵਧਣਾ ਚਾਹੁੰਦੇ ਹੋ?',
+            service: 'ਵੈਸ਼ਨੋ ਦੇਵੀ ਯਾਤਰਾ ਰਜਿਸਟ੍ਰੇਸ਼ਨ',
+          },
+          as: {
+            title: 'আপুনি পৰ্চি / সেৱা বুকিঙৰ বাবে আগবাঢ়িবলৈ সাজু নে?',
+            service: 'বৈষ্ণো দেৱী যাত্ৰা পঞ্জীয়ন',
+          },
+          ta: {
+            title: 'பர்ச்சி / சேவை முன்பதிவுக்குத் தொடரத் தயாரா?',
+            service: 'வைஷ்ணோ தேவி யாத்திரை பதிவு',
+          },
+          te: {
+            title: 'పర్చి / సేవా బుకింగ్‌తో ముందుకు వెళ్లడానికి సిద్ధంగా ఉన్నారా?',
+            service: 'వైష్ణో దేవి యాత్ర నమోదు',
+          },
+        }[handoffLang];
+
         const aiMessage = {
           id: `ai-${Date.now()}`,
           role: 'assistant',
@@ -350,12 +411,7 @@ class ChatManager {
           response_language: response.response_language || null,
           tts_locale: response.tts_locale || null,
           timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-          bookingHandoff: hasBooking
-            ? {
-                title: 'Ready to proceed with Parchi / Service Booking?',
-                service: 'Vaishno Devi Yatra Registration',
-              }
-            : null,
+          bookingHandoff: hasBooking ? handoffLabels : null,
         };
 
         this.messages = [...this.messages, aiMessage];
@@ -376,12 +432,30 @@ class ChatManager {
               err.message.includes('Failed to fetch') ||
               err.message.includes('offline')));
 
+        const errLang = this._resolveErrorLang(conversationLanguage, cleanText);
+        const networkErrorMessages = {
+          en: '⚠️ Could not reach the Yatra AI pilgrimage server. Please verify your connection or backend URL.',
+          hi: '⚠️ Yatra AI सेवा से संपर्क नहीं हो सका। कृपया अपना इंटरनेट कनेक्शन जांचें और पुनः प्रयास करें।',
+          ur: '⚠️ Yatra AI سرور سے رابطہ نہیں ہو سکا۔ براہ کرم اپنا انٹرنیٹ کنکشن چیک کریں اور دوبارہ کوشش کریں۔',
+          pa: '⚠️ Yatra AI ਸਰਵਰ ਨਾਲ ਸੰਪਰਕ ਨਹੀਂ ਹੋ ਸਕਿਆ। ਕਿਰਪਾ ਕਰਕੇ ਆਪਣਾ ਇੰਟਰਨੈੱਟ ਕੁਨੈਕਸ਼ਨ ਚੈੱਕ ਕਰੋ ਅਤੇ ਦੁਬਾਰਾ ਕੋਸ਼ਿਸ਼ ਕਰੋ।',
+          as: '⚠️ Yatra AI তীৰ্থযাত্ৰা ছাৰ্ভাৰৰ সৈতে সংযোগ স্থাপন কৰিব পৰা নগ’ল। অনুগ্ৰহ কৰি আপোনাৰ ইণ্টাৰনেট সংযোগ বা বেকএণ্ড URL পৰীক্ষা কৰি পুনৰ চেষ্টা কৰক।',
+          ta: '⚠️ Yatra AI யாத்திரை சேவையகத்தைத் தொடர்பு கொள்ள முடியவில்லை. உங்கள் இணைய இணைப்பு அல்லது பின்தள URL-ஐச் சரிபார்த்து மீண்டும் முயற்சிக்கவும்.',
+          te: '⚠️ Yatra AI యాత్రా సర్వర్‌ను సంప్రదించలేకపోయాము. దయచేసి మీ ఇంటర్నెట్ కనెక్షన్ లేదా బ్యాకెండ్ URL ను తనిఖీ చేసి మళ్లీ ప్రయత్నించండి.',
+        };
+        const genericErrorMessages = {
+          en: `⚠️ ${err.message || 'An error occurred while communicating with Yatra AI.'}`,
+          hi: '⚠️ Yatra AI से उत्तर प्राप्त करने में अस्थायी त्रुटि हुई। कृपया पुनः प्रयास करें।',
+          ur: '⚠️ Yatra AI سے جواب حاصل کرنے میں عارضی خرابی پیش آگئی۔ براہ کرم دوبارہ کوشش کریں۔',
+          pa: '⚠️ Yatra AI ਤੋਂ ਜਵਾਬ ਪ੍ਰਾਪਤ ਕਰਨ ਵਿੱਚ ਅਸਥਾਈ ਗੜਬੜ ਆਈ। ਕਿਰਪਾ ਕਰਕੇ ਦੁਬਾਰਾ ਕੋਸ਼ਿਸ਼ ਕਰੋ।',
+          as: '⚠️ Yatra AI ৰ পৰা উত্তৰ পাওঁতে অস্থায়ী সমস্যা হৈছে। অনুগ্ৰহ কৰি পুনৰ চেষ্টা কৰক।',
+          ta: '⚠️ Yatra AI-இடமிருந்து பதில் பெறுவதில் தற்காலிகப் பிழை ஏற்பட்டது. தயவுசெய்து மீண்டும் முயற்சிக்கவும்.',
+          te: '⚠️ Yatra AI నుండి సమాధానం పొందడంలో తాత్కాలిక లోపం ఏర్పడింది. దయచేసి మళ్లీ ప్రయత్నించండి.',
+        };
+
         const errorMsg = {
           id: `err-${Date.now()}`,
           role: 'assistant',
-          content: isNetworkIssue
-            ? '⚠️ Could not reach the Yatra AI pilgrimage server. Please verify your connection or backend URL.'
-            : `⚠️ ${err.message || 'An error occurred while communicating with Yatra AI.'}`,
+          content: isNetworkIssue ? networkErrorMessages[errLang] : genericErrorMessages[errLang],
           timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
         };
 

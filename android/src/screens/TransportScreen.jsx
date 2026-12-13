@@ -1,274 +1,96 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import {
   View,
   Text,
   FlatList,
   TouchableOpacity,
   StyleSheet,
-  ActivityIndicator,
   RefreshControl,
+  Modal,
+  TextInput,
   ScrollView,
 } from 'react-native';
 import { colors } from '../theme/colors';
 import { spacing } from '../theme/spacing';
 import Header from '../components/Header';
 import TransportCard from '../components/TransportCard';
-import BookingDatePicker from '../components/BookingDatePicker';
-import { TrainIcon, HelicopterIcon, BusIcon, PlaneIcon, InfoIcon } from '../components/Icons';
+import {
+  TrainIcon,
+  BusIcon,
+  PlaneIcon,
+  InfoIcon,
+  CloseIcon,
+} from '../components/Icons';
 import { fetchTransportOptions, getCachedTransportOptions } from '../services/api';
 import { useLanguage } from '../i18n/LanguageContext';
 import {
   CURATED_FLIGHTS,
-  FLIGHT_ORIGIN_PRESETS,
-  FLIGHT_DESTINATION_PRESETS,
-  filterAndSortFlights,
   deduplicateFlights,
+  filterAndSortFlights,
   toBookingTransportOption,
 } from '../utils/flightCatalog';
+import {
+  CURATED_RAILWAY_TRANSPORTS,
+  CURATED_BUS_TRANSPORTS,
+  TRANSPORT_SCREEN_CATEGORIES,
+  SUPPORTED_ORIGIN_CITIES,
+  SUPPORTED_DESTINATION_CITIES,
+  normalizeTransportCity,
+  searchTransportCatalog,
+  toBookingOptionFromTransport,
+  buildJourneyDetailsViewModel,
+} from '../utils/transportCatalog';
 
-const CURATED_TRANSPORTS = [
-  // Trains
-  {
-    id: 'train-1',
-    mode: 'Train',
-    title: 'Vande Bharat Express (22439 / 22440)',
-    origin: 'New Delhi (NDLS)',
-    destination: 'Shri Mata Vaishno Devi Katra (SVDK)',
-    duration: '8h 00m',
-    departure: '06:00 AM (NDLS)',
-    arrival: '02:00 PM (SVDK)',
-    frequency: 'All days except Tuesday',
-    fareRange: '₹1,630 (CC) - ₹3,015 (EC)',
-    stops: 'Ambala Cantt, Ludhiana, Jammu Tawi',
-    bookingPlatform: 'IRCTC / PRS Counters',
-  },
-  {
-    id: 'train-2',
-    mode: 'Train',
-    title: 'Uttar Sampark Kranti (12445 / 12446)',
-    origin: 'New Delhi (NDLS)',
-    destination: 'Shri Mata Vaishno Devi Katra (SVDK)',
-    duration: '11h 40m',
-    departure: '08:50 PM (NDLS)',
-    arrival: '08:05 AM (SVDK)',
-    frequency: 'Daily Overnight',
-    fareRange: '₹375 (SL) - ₹1,430 (3A) - ₹2,050 (2A)',
-    stops: 'Panipat, Ambala, Ludhiana, Jammu Tawi, Udhampur',
-    bookingPlatform: 'IRCTC / PRS Counters',
-  },
-  {
-    id: 'train-3',
-    mode: 'Train',
-    title: 'Hemkunt Express (14609 / 14610)',
-    origin: 'Rishikesh (RKSH)',
-    destination: 'Shri Mata Vaishno Devi Katra (SVDK)',
-    duration: '14h 50m',
-    departure: '05:20 PM (RKSH)',
-    arrival: '08:10 AM (SVDK)',
-    frequency: 'Daily',
-    fareRange: '₹390 (SL) - ₹1,080 (3A) - ₹1,550 (2A)',
-    stops: 'Haridwar, Saharanpur, Ambala, Jammu Tawi',
-    bookingPlatform: 'IRCTC / PRS Counters',
-  },
-  // Helicopter
-  {
-    id: 'heli-1',
-    mode: 'Helicopter',
-    title: 'Shrine Board Aerial Shuttle',
-    origin: 'Katra Helipad (875m)',
-    destination: 'Sanjichhat Helipad (1,768m)',
-    duration: '8 minutes flight',
-    departure: 'Continuous daylight flights',
-    arrival: 'Operates 07:00 AM - 05:00 PM',
-    frequency: 'Every 10-15 minutes (weather permitting)',
-    fareRange: '₹2,100 (One Way) / ₹4,200 (Return)',
-    stops: 'Direct aerial corridor over Banganga gorge',
-    bookingPlatform: 'maavaishnodevi.org (Official portal only)',
-  },
-  // Multi-Operator Bus Fleets (Government & Private)
-  {
-    id: 'bus-1',
-    mode: 'Bus',
-    title: 'JKSRTC Volvo Multi-Axle AC (Delhi–Jammu + Feeder)',
-    provider: 'JKRTC / J&K State Transport Authority (Government)',
-    origin: 'ISBT Kashmiri Gate, Delhi',
-    destination: 'Jammu GBS / Katra Feeder',
-    duration: '12h 30m',
-    departure: '07:30 PM & 08:30 PM',
-    arrival: '08:00 AM & 09:00 AM',
-    frequency: 'Daily evening services',
-    fareRange: '₹1,250 - ₹1,450',
-    stops: 'Murthal, Karnal, Ludhiana, Pathankot, Jammu GBS',
-    bookingPlatform: 'jksrtc.co.in / Bus Counters',
-    is_verified: false,
-    is_partially_verified: true,
-  },
-  {
-    id: 'bus-2',
-    mode: 'Bus',
-    title: 'Laxmi Holidays Volvo 9600 Multi-Axle AC Sleeper',
-    provider: 'Laxmi Holidays (Private Fleet Operator)',
-    origin: 'ISBT Kashmiri Gate / Majnu Ka Tila, Delhi',
-    destination: 'Subhash Parking, Katra',
-    duration: '12h 00m',
-    departure: '06:30 PM, 08:30 PM, 10:30 PM',
-    arrival: '06:30 AM, 08:30 AM, 10:30 AM',
-    frequency: 'Multiple daily overnight departures',
-    fareRange: '₹899 - ₹1,550',
-    stops: 'ISBT Kashmiri Gate, Majnu Ka Tila, Karnal Bypass, Katra',
-    bookingPlatform: 'laxmiholidays.com / redBus',
-    is_verified: true,
-  },
-  {
-    id: 'bus-3',
-    mode: 'Bus',
-    title: 'Zingbus BharatBenz Premium AC Sleeper',
-    provider: 'Zingbus (Private Fleet Operator)',
-    origin: 'Majnu Ka Tila (Zingbus Lounge), Delhi',
-    destination: 'New Bus Stand, Katra',
-    duration: '12h 30m',
-    departure: '06:45 PM, 07:30 PM, 09:15 PM',
-    arrival: '07:15 AM, 08:00 AM, 09:45 AM',
-    frequency: 'Daily evening departures with waiting lounge',
-    fareRange: '₹649 - ₹1,399',
-    stops: 'Majnu Ka Tila Lounge, Kashmiri Gate, Mukarba Chowk, Katra',
-    bookingPlatform: 'zingbus.com / Official App',
-    is_verified: true,
-  },
-  {
-    id: 'bus-4',
-    mode: 'Bus',
-    title: 'FlixBus India Economy AC Seater/Sleeper',
-    provider: 'FlixBus India (Private Network)',
-    origin: 'ISBT Kashmiri Gate, Delhi',
-    destination: 'New Bus Stand Parking, Katra',
-    duration: '12h 15m',
-    departure: '05:25 PM, 06:25 PM, 11:10 PM',
-    arrival: '05:45 AM, 06:45 AM, 11:30 AM',
-    frequency: 'Daily scheduled line service',
-    fareRange: '₹499 - ₹999 (Lowest Indicative Tariff)',
-    stops: 'ISBT Kashmiri Gate, Sanjay Gandhi Transport Nagar, Katra',
-    bookingPlatform: 'flixbus.in / FlixBus App',
-    is_verified: true,
-  },
-  {
-    id: 'bus-5',
-    mode: 'Bus',
-    title: 'IntrCity SmartBus Premium Sleeper (Washroom Onboard)',
-    provider: 'IntrCity SmartBus (Private Fleet Operator)',
-    origin: 'Majnu Ka Tila IntrCity Lounge, Delhi',
-    destination: 'Bhawani Parking, Katra',
-    duration: '12h 30m',
-    departure: '04:00 PM, 07:30 PM, 09:30 PM',
-    arrival: '04:30 AM, 08:00 AM, 10:00 AM',
-    frequency: 'Daily evening departures with private lounge access',
-    fareRange: '₹750 - ₹1,450',
-    stops: 'Majnu Ka Tila, ISBT Kashmiri Gate, Mukarba Chowk, Katra',
-    bookingPlatform: 'intrcity.com / RailYatri',
-    is_verified: true,
-  },
-  {
-    id: 'bus-6',
-    mode: 'Bus',
-    title: 'HRTC Interstate Volvo 9400',
-    provider: 'HRTC - Himachal Road Transport Corporation (Government)',
-    origin: 'ISBT 43, Chandigarh',
-    destination: 'Katra Central Bus Stand',
-    duration: '9h 00m',
-    departure: '08:30 PM',
-    arrival: '05:30 AM',
-    frequency: 'Daily overnight service',
-    fareRange: '₹950 - ₹1,200',
-    stops: 'Chandigarh ISBT 43, Ambala, Pathankot, Jammu, Katra',
-    bookingPlatform: 'hrtchp.com / Stand Counters',
-    is_verified: true,
-  },
-  {
-    id: 'bus-7',
-    mode: 'Bus',
-    title: 'PRTC / Punbus Interstate Express',
-    provider: 'PRTC / Punjab Roadways (Government)',
-    origin: 'Amritsar ISBT',
-    destination: 'Katra New Bus Stand',
-    duration: '6h 45m',
-    departure: '06:15 AM & 08:30 AM',
-    arrival: '01:00 PM & 03:15 PM',
-    frequency: 'Daily daytime scheduled departures',
-    fareRange: '₹380 - ₹520',
-    stops: 'Amritsar, Gurdaspur, Pathankot, Jammu, Katra',
-    bookingPlatform: 'punbusonline.com / ISBT Counter',
-    is_verified: true,
-  },
-  {
-    id: 'bus-8',
-    mode: 'Bus',
-    title: 'Connecting Route via Jammu General Bus Stand (GBS)',
-    provider: 'Interstate Express + JKRTC Feeder Shuttle (Connecting)',
-    origin: 'Delhi / Chandigarh / Srinagar',
-    destination: 'Katra Central Bus Stand (via Jammu GBS)',
-    duration: '~14h 00m (includes 60m transfer buffer)',
-    departure: 'Evening departures linking at Jammu (07:30 AM)',
-    arrival: 'Katra Central Stand by 09:30 AM',
-    frequency: 'High-frequency stage carriages every 15 mins from Jammu',
-    fareRange: '₹725 - ₹1,045 (Combined Estimated Tariff)',
-    stops: 'Origin Hub → Jammu General Bus Stand (60m buffer) → Katra',
-    bookingPlatform: 'jksrtc.co.in / Official Stand Counters',
-    is_connecting: true,
-    is_verified: false,
-    is_partially_verified: true,
-  },
-];
+export default function TransportScreen({ navigation, route }) {
+  const initialFrom = normalizeTransportCity(route?.params?.origin) || 'Delhi';
+  const initialTo = normalizeTransportCity(route?.params?.destination) || 'Katra';
 
-const INITIAL_CURATED_TRANSPORTS = [...CURATED_TRANSPORTS, ...CURATED_FLIGHTS];
-
-const MODES = ['All', 'Flight', 'Train', 'Helicopter', 'Bus'];
-const FLIGHT_STOPS_FILTERS = [
-  { id: 'all', label: 'All Stops' },
-  { id: 'nonstop', label: 'Non-Stop' },
-  { id: 'connecting', label: 'Connecting' },
-];
-const FLIGHT_SORT_OPTIONS = [
-  { id: 'price_asc', label: 'Lowest Price' },
-  { id: 'departure_asc', label: 'Earliest Departure' },
-  { id: 'duration_asc', label: 'Shortest Duration' },
-];
-
-export default function TransportScreen({ navigation }) {
-  const [transports, setTransports] = useState(() => {
+  const [flightsCatalog, setFlightsCatalog] = useState(() => {
     const cachedFlights = getCachedTransportOptions();
     if (Array.isArray(cachedFlights) && cachedFlights.length > 0) {
-      return [...CURATED_TRANSPORTS, ...deduplicateFlights([...cachedFlights, ...CURATED_FLIGHTS])];
+      return deduplicateFlights([...cachedFlights, ...CURATED_FLIGHTS]);
     }
-    return INITIAL_CURATED_TRANSPORTS;
+    return CURATED_FLIGHTS;
   });
-  const [selectedMode, setSelectedMode] = useState('All');
-  const [flightOrigin, setFlightOrigin] = useState('');
-  const [flightDestination, setFlightDestination] = useState('');
-  const [flightDate, setFlightDate] = useState('');
-  const [stopsFilter, setStopsFilter] = useState('all');
-  const [sortBy, setSortBy] = useState('price_asc');
+
+  const [originCity, setOriginCity] = useState(initialFrom);
+  const [destinationCity, setDestinationCity] = useState(
+    initialTo === initialFrom ? 'Katra' : initialTo
+  );
+  const [selectedCategory, setSelectedCategory] = useState('All');
   const [selectedFlightId, setSelectedFlightId] = useState(null);
   const [refreshing, setRefreshing] = useState(false);
+
+  // Compact dropdown/search modal state ('origin' | 'destination' | null)
+  const [cityPickerField, setCityPickerField] = useState(null);
+  const [citySearchQuery, setCitySearchQuery] = useState('');
+
+  // Interactive journey details modal state
+  const [detailItem, setDetailItem] = useState(null);
+
+  const { t } = useLanguage();
 
   useEffect(() => {
     loadTransports({ forceRefresh: false });
   }, []);
 
-  // Invalidate selected flight whenever route, date, or stops filter changes
+  // Invalidate stale selection only when user changes From / To route
   useEffect(() => {
     setSelectedFlightId(null);
-  }, [flightOrigin, flightDestination, flightDate, stopsFilter]);
+  }, [originCity, destinationCity]);
 
   const loadTransports = async ({ forceRefresh = false } = {}) => {
     try {
       const data = await fetchTransportOptions({ forceRefresh });
       if (Array.isArray(data) && data.length > 0) {
-        const mergedFlights = deduplicateFlights([...data, ...CURATED_FLIGHTS]);
-        const nonFlights = CURATED_TRANSPORTS.filter((t) => t.mode !== 'Flight');
-        setTransports([...nonFlights, ...mergedFlights]);
+        const mergedFlights = filterAndSortFlights(
+          deduplicateFlights([...data, ...CURATED_FLIGHTS]),
+          { origin: 'All', destination: 'All', stopsFilter: 'all', sortBy: 'price_asc' }
+        );
+        setFlightsCatalog(mergedFlights);
       }
-    } catch (e) {
-      // Keep curated/cached transports
+    } catch {
+      // Keep verified curated/cached flights silently
     } finally {
       setRefreshing(false);
     }
@@ -279,201 +101,255 @@ export default function TransportScreen({ navigation }) {
     loadTransports({ forceRefresh: true });
   };
 
-  const handleSelectFlightForBooking = (item) => {
-    if (!item) return;
-    setSelectedFlightId(item.id);
-    if (item.mode === 'Flight') {
-      const bookingOption = toBookingTransportOption(item);
-      navigation.navigate('Booking', {
-        selectedTransport: bookingOption,
-        origin: item.originCity || flightOrigin || 'Delhi',
-        startDate: flightDate || undefined,
-        includeTransport: true,
-        ownVehicle: false,
-        step: 2,
-        overrideDraft: true,
-      });
-    } else {
-      navigation.navigate('Booking', {
-        includeTransport: true,
-        ownVehicle: false,
-        step: 2,
-      });
-    }
+  const routeResult = useMemo(
+    () =>
+      searchTransportCatalog({
+        trains: CURATED_RAILWAY_TRANSPORTS,
+        buses: CURATED_BUS_TRANSPORTS,
+        flights: flightsCatalog,
+        origin: originCity,
+        destination: destinationCity,
+        category: selectedCategory,
+      }),
+    [flightsCatalog, originCity, destinationCity, selectedCategory]
+  );
+
+  const handleSwapRoute = () => {
+    const prevOrigin = originCity;
+    const prevDest = destinationCity;
+    setOriginCity(prevDest);
+    setDestinationCity(prevOrigin);
   };
 
-  const nonFlightTransports = transports.filter((item) => item.mode !== 'Flight');
-  const rawFlights = transports.filter((item) => item.mode === 'Flight');
-  const filteredFlights = filterAndSortFlights(rawFlights, {
-    origin: flightOrigin,
-    destination: flightDestination,
-    travelDate: flightDate,
-    stopsFilter,
-    sortBy,
-  });
+  const openCityPicker = (field) => {
+    setCitySearchQuery('');
+    setCityPickerField(field);
+  };
 
-  const filteredTransports =
-    selectedMode === 'Flight'
-      ? filteredFlights
-      : selectedMode === 'All'
-      ? [...nonFlightTransports, ...filteredFlights]
-      : nonFlightTransports.filter((item) => item.mode === selectedMode);
+  const handlePickCity = (cityValue) => {
+    if (cityPickerField === 'origin') {
+      setOriginCity(cityValue);
+    } else if (cityPickerField === 'destination') {
+      setDestinationCity(cityValue);
+    }
+    setCityPickerField(null);
+    setCitySearchQuery('');
+  };
 
-  const { t, textAlign } = useLanguage();
+  const handleSelectForBooking = (item) => {
+    if (!item) return;
+    setSelectedFlightId(item.id);
+    const bookingOption =
+      item.mode === 'Flight'
+        ? (() => {
+            const base = toBookingTransportOption(item);
+            return item.requiresRoadTransfer && item.nearestAirportDisclosure
+              ? {
+                  ...base,
+                  restrictions: `${item.nearestAirportDisclosure} ${item.fareDisclaimer || ''}`.trim(),
+                }
+              : base;
+          })()
+        : toBookingOptionFromTransport(item);
+
+    setDetailItem(null);
+    navigation.navigate('Booking', {
+      selectedTransport: bookingOption,
+      origin: item.originCity || originCity || 'Delhi',
+      destination: destinationCity || 'Katra',
+      includeTransport: true,
+      ownVehicle: false,
+      step: 2,
+      overrideDraft: true,
+    });
+  };
+
+  const handleOpenDetails = (item) => {
+    if (!item) return;
+    setDetailItem(item);
+  };
+
+  const pickerCities = useMemo(() => {
+    const base =
+      cityPickerField === 'origin'
+        ? SUPPORTED_ORIGIN_CITIES
+        : SUPPORTED_DESTINATION_CITIES;
+    const q = citySearchQuery.trim().toLowerCase();
+    if (!q) return base;
+    return base.filter(
+      (c) =>
+        c.label.toLowerCase().includes(q) ||
+        (c.subtitle && c.subtitle.toLowerCase().includes(q))
+    );
+  }, [cityPickerField, citySearchQuery]);
+
+  const detailsModel = useMemo(
+    () => (detailItem ? buildJourneyDetailsViewModel(detailItem) : null),
+    [detailItem]
+  );
+
+  const showKatraAirportNotice =
+    Boolean(routeResult.flightAirportInfo?.transferRequired) &&
+    routeResult.counts.Flights > 0 &&
+    (selectedCategory === 'All' || selectedCategory === 'Flights');
+
+  const renderCategoryIcon = (catId, active) => {
+    const iconColor = active ? '#F7F1EB' : '#54152D';
+    if (catId === 'Flights') return <PlaneIcon size={13} color={iconColor} />;
+    if (catId === 'Trains') return <TrainIcon size={13} color={iconColor} />;
+    if (catId === 'Buses') return <BusIcon size={13} color={iconColor} />;
+    return null;
+  };
+
   return (
     <View style={styles.container}>
       <Header
-        title={t('transport.title', 'Transport Guidance')}
-        subtitle="Schedules, Fares & Routes"
+        title={t('transport.title', 'Transport & Schedules')}
+        subtitle={`${originCity || 'Origin'} → ${destinationCity || 'Destination'}`}
         showBack={true}
         onBackPress={() => navigation.navigate('Assistant')}
       />
 
-      <View style={styles.tabBar}>
-        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.tabContent}>
-          {MODES.map((mode) => (
-            <TouchableOpacity
-              key={mode}
-              style={[
-                styles.tabBtn,
-                selectedMode === mode && styles.tabBtnActive,
-              ]}
-              onPress={() => setSelectedMode(mode)}
-            >
-              <View style={styles.tabInner}>
-                {mode === 'Train' && <TrainIcon size={13} color={selectedMode === mode ? colors.surface : colors.primary} />}
-                {mode === 'Helicopter' && <HelicopterIcon size={13} color={selectedMode === mode ? colors.surface : colors.primary} />}
-                {mode === 'Bus' && <BusIcon size={13} color={selectedMode === mode ? colors.surface : colors.primary} />}
-                {mode === 'Flight' && <PlaneIcon size={13} color={selectedMode === mode ? colors.surface : colors.primary} />}
+      {/* ROW 1 — JOURNEY ROUTE (From / To Compact Selectors) */}
+      <View style={styles.routePanel}>
+        <Text style={styles.sectionKicker}>JOURNEY ROUTE</Text>
+        <View style={styles.routeSelectorsRow}>
+          <TouchableOpacity
+            style={styles.routeSelectorBtn}
+            onPress={() => openCityPicker('origin')}
+            activeOpacity={0.8}
+            accessibilityRole="button"
+            accessibilityLabel={`From city: ${originCity}. Tap to change.`}
+          >
+            <Text style={styles.routeFieldLabel}>FROM</Text>
+            <View style={styles.routeValueRow}>
+              <Text style={styles.routeValueText} numberOfLines={1}>
+                {originCity || 'Select Origin'}
+              </Text>
+              <Text style={styles.dropdownChevron}>▾</Text>
+            </View>
+          </TouchableOpacity>
+
+          <TouchableOpacity
+            style={styles.swapBtn}
+            onPress={handleSwapRoute}
+            activeOpacity={0.8}
+            accessibilityRole="button"
+            accessibilityLabel="Swap From and To cities"
+          >
+            <Text style={styles.swapBtnText}>⇄</Text>
+          </TouchableOpacity>
+
+          <TouchableOpacity
+            style={styles.routeSelectorBtn}
+            onPress={() => openCityPicker('destination')}
+            activeOpacity={0.8}
+            accessibilityRole="button"
+            accessibilityLabel={`To city: ${destinationCity}. Tap to change.`}
+          >
+            <Text style={styles.routeFieldLabel}>TO</Text>
+            <View style={styles.routeValueRow}>
+              <Text style={styles.routeValueText} numberOfLines={1}>
+                {destinationCity || 'Select Destination'}
+              </Text>
+              <Text style={styles.dropdownChevron}>▾</Text>
+            </View>
+          </TouchableOpacity>
+        </View>
+
+        {/* ROW 2 — TRANSPORT CATEGORY (Strictly 4 options: All, Flights, Trains, Buses) */}
+        <View style={styles.categoryRow}>
+          {TRANSPORT_SCREEN_CATEGORIES.map((cat) => {
+            const active = selectedCategory === cat.id;
+            const count = routeResult.counts[cat.id] ?? 0;
+            return (
+              <TouchableOpacity
+                key={cat.id}
+                style={[styles.categoryPill, active && styles.categoryPillActive]}
+                onPress={() => setSelectedCategory(cat.id)}
+                activeOpacity={0.8}
+                accessibilityRole="button"
+                accessibilityState={{ selected: active }}
+                accessibilityLabel={`${cat.label} category, ${count} options`}
+              >
+                {renderCategoryIcon(cat.id, active)}
                 <Text
                   style={[
-                    styles.tabText,
-                    selectedMode === mode && styles.tabTextActive,
-                    mode !== 'All' && { marginLeft: 5 },
+                    styles.categoryPillText,
+                    active && styles.categoryPillTextActive,
+                    cat.id !== 'All' && { marginLeft: 4 },
                   ]}
+                  numberOfLines={1}
                 >
-                  {mode}
+                  {cat.label} ({count})
                 </Text>
-              </View>
-            </TouchableOpacity>
-          ))}
-        </ScrollView>
+              </TouchableOpacity>
+            );
+          })}
+        </View>
       </View>
 
-      <View style={styles.disclaimerBar}>
-        <InfoIcon size={13} color="#92400E" />
-        <Text style={styles.disclaimerText}>
-          {selectedMode === 'Flight'
-            ? 'Curated DGCA/AAI flight corridors & indicative fare bands. Confirm live airfare on airline portals.'
-            : 'Schedules are verified reference timings. Confirm live seats on IRCTC / SMVDSB / airline portals.'}
-        </Text>
-      </View>
-
-      {(selectedMode === 'Flight' || selectedMode === 'All') && (
-        <View style={styles.flightFilterPanel}>
-          <Text style={styles.flightPanelLabel}>
-            Flight Origin ({filteredFlights.length} matching flights)
+      {/* Honest Road Transfer Disclosure when destination is airport-less Katra */}
+      {showKatraAirportNotice ? (
+        <View style={styles.airportNoticeBar}>
+          <InfoIcon size={14} color="#9A3412" />
+          <Text style={styles.airportNoticeText}>
+            {routeResult.flightAirportInfo.transferNote}
           </Text>
-          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chipRow}>
-            {FLIGHT_ORIGIN_PRESETS.map((preset) => {
-              const active = flightOrigin === preset.value;
-              return (
-                <TouchableOpacity
-                  key={preset.label}
-                  style={[styles.filterChip, active && styles.filterChipActive]}
-                  onPress={() => setFlightOrigin(preset.value)}
-                >
-                  <Text style={[styles.filterChipText, active && styles.filterChipTextActive]}>
-                    {preset.label}
-                  </Text>
-                </TouchableOpacity>
-              );
-            })}
-          </ScrollView>
-
-          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={[styles.chipRow, { marginTop: 6 }]}>
-            {FLIGHT_DESTINATION_PRESETS.map((dest) => {
-              const active = flightDestination === dest.value;
-              return (
-                <TouchableOpacity
-                  key={dest.label}
-                  style={[styles.filterChip, active && styles.filterChipActive]}
-                  onPress={() => setFlightDestination(dest.value)}
-                >
-                  <Text style={[styles.filterChipText, active && styles.filterChipTextActive]}>
-                    {dest.label}
-                  </Text>
-                </TouchableOpacity>
-              );
-            })}
-            {FLIGHT_STOPS_FILTERS.map((sf) => {
-              const active = stopsFilter === sf.id;
-              return (
-                <TouchableOpacity
-                  key={sf.id}
-                  style={[styles.filterChip, active && styles.filterChipActive]}
-                  onPress={() => setStopsFilter(sf.id)}
-                >
-                  <Text style={[styles.filterChipText, active && styles.filterChipTextActive]}>
-                    {sf.label}
-                  </Text>
-                </TouchableOpacity>
-              );
-            })}
-          </ScrollView>
-
-          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={[styles.chipRow, { marginTop: 6 }]}>
-            {FLIGHT_SORT_OPTIONS.map((opt) => {
-              const active = sortBy === opt.id;
-              return (
-                <TouchableOpacity
-                  key={opt.id}
-                  style={[styles.filterChip, active && styles.filterChipActive]}
-                  onPress={() => setSortBy(opt.id)}
-                >
-                  <Text style={[styles.filterChipText, active && styles.filterChipTextActive]}>
-                    Sort: {opt.label}
-                  </Text>
-                </TouchableOpacity>
-              );
-            })}
-          </ScrollView>
-
-          {selectedMode === 'Flight' && (
-            <View style={{ marginTop: 8 }}>
-              <BookingDatePicker
-                label="Filter Travel Date (Optional)"
-                value={flightDate}
-                onChange={setFlightDate}
-              />
-              {flightDate ? (
-                <TouchableOpacity onPress={() => setFlightDate('')} style={{ marginTop: 4 }}>
-                  <Text style={styles.clearDateText}>Clear Date Filter ({flightDate})</Text>
-                </TouchableOpacity>
-              ) : null}
-            </View>
-          )}
+        </View>
+      ) : (
+        <View style={styles.disclaimerBar}>
+          <InfoIcon size={13} color="#54152D" />
+          <Text style={styles.disclaimerText}>
+            Showing verified curated options strictly for {originCity} → {destinationCity}. Tap any card for halts & journey details.
+          </Text>
         </View>
       )}
 
       <FlatList
-        data={filteredTransports}
+        data={routeResult.items}
         keyExtractor={(item, idx) => item.id || String(idx)}
         renderItem={({ item }) => (
           <TransportCard
             transport={item}
             selected={selectedFlightId === item.id}
-            onSelect={item.mode === 'Flight' ? handleSelectFlightForBooking : undefined}
+            onPressDetails={handleOpenDetails}
+            onSelect={handleSelectForBooking}
           />
         )}
         contentContainerStyle={styles.listContent}
         ListEmptyComponent={
-          <View style={styles.emptyFlightBox}>
-            <Text style={styles.emptyFlightTitle}>No matching flight schedules found</Text>
-            <Text style={styles.emptyFlightSubtitle}>
-              No audited flight corridor matched {flightOrigin || 'selected origin'} → {flightDestination || 'IXJ/SXR'}.
-              Try selecting "All" destinations, "All Stops" (for 1-stop DEL connections), or choosing Train/Bus options.
+          <View style={styles.emptyBox}>
+            <Text style={styles.emptyTitle}>
+              No matching transport options found for this route.
             </Text>
+            <Text style={styles.emptySubtitle}>
+              {routeResult.emptyGuidance}
+            </Text>
+            <View style={styles.emptyActionsRow}>
+              {selectedCategory !== 'All' && routeResult.counts.All > 0 ? (
+                <TouchableOpacity
+                  style={styles.emptyActionBtn}
+                  onPress={() => setSelectedCategory('All')}
+                  activeOpacity={0.8}
+                >
+                  <Text style={styles.emptyActionBtnText}>
+                    Show All ({routeResult.counts.All})
+                  </Text>
+                </TouchableOpacity>
+              ) : null}
+              {destinationCity === 'Katra' ? (
+                <TouchableOpacity
+                  style={styles.emptyActionBtnSecondary}
+                  onPress={() => setDestinationCity('Jammu')}
+                  activeOpacity={0.8}
+                >
+                  <Text style={styles.emptyActionBtnSecondaryText}>
+                    Check Jammu (JAT / IXJ)
+                  </Text>
+                </TouchableOpacity>
+              ) : null}
+            </View>
           </View>
         }
         refreshControl={
@@ -484,6 +360,224 @@ export default function TransportScreen({ navigation }) {
           />
         }
       />
+
+      {/* COMPACT SEARCHABLE CITY PICKER MODAL */}
+      <Modal
+        visible={Boolean(cityPickerField)}
+        transparent={true}
+        animationType="slide"
+        onRequestClose={() => setCityPickerField(null)}
+      >
+        <View style={styles.modalBackdrop}>
+          <View style={styles.pickerSheet}>
+            <View style={styles.modalHeaderRow}>
+              <Text style={styles.modalTitle}>
+                {cityPickerField === 'origin' ? 'Select From City' : 'Select To Destination'}
+              </Text>
+              <TouchableOpacity
+                onPress={() => setCityPickerField(null)}
+                style={styles.modalCloseBtn}
+                accessibilityRole="button"
+                accessibilityLabel="Close city selector"
+              >
+                <CloseIcon size={18} color="#54152D" />
+              </TouchableOpacity>
+            </View>
+
+            <TextInput
+              style={styles.searchInput}
+              placeholder="Search city or station/airport code..."
+              placeholderTextColor="#8C7B70"
+              value={citySearchQuery}
+              onChangeText={setCitySearchQuery}
+              autoCapitalize="words"
+              autoCorrect={false}
+            />
+
+            <FlatList
+              data={pickerCities}
+              keyExtractor={(c) => c.value}
+              keyboardShouldPersistTaps="handled"
+              renderItem={({ item: c }) => {
+                const isSelected =
+                  (cityPickerField === 'origin' ? originCity : destinationCity) === c.value;
+                return (
+                  <TouchableOpacity
+                    style={[styles.cityOptionRow, isSelected && styles.cityOptionRowActive]}
+                    onPress={() => handlePickCity(c.value)}
+                    activeOpacity={0.75}
+                  >
+                    <View style={styles.cityOptionTextCol}>
+                      <Text style={[styles.cityOptionLabel, isSelected && styles.cityOptionLabelActive]}>
+                        {c.label}
+                      </Text>
+                      {c.subtitle ? (
+                        <Text style={styles.cityOptionSubtitle}>{c.subtitle}</Text>
+                      ) : null}
+                    </View>
+                    {isSelected ? (
+                      <Text style={styles.citySelectedCheck}>Selected</Text>
+                    ) : null}
+                  </TouchableOpacity>
+                );
+              }}
+              ListEmptyComponent={
+                <Text style={styles.noCityFoundText}>
+                  No supported city matched &ldquo;{citySearchQuery}&rdquo;.
+                </Text>
+              }
+            />
+          </View>
+        </View>
+      </Modal>
+
+      {/* INTERACTIVE JOURNEY DETAILS MODAL */}
+      <Modal
+        visible={Boolean(detailsModel)}
+        transparent={true}
+        animationType="slide"
+        onRequestClose={() => setDetailItem(null)}
+      >
+        <View style={styles.modalBackdrop}>
+          <View style={styles.detailsSheet}>
+            {detailsModel ? (
+              <>
+                <View style={styles.modalHeaderRow}>
+                  <View style={styles.detailsHeaderLeft}>
+                    <View style={styles.detailsBadge}>
+                      <Text style={styles.detailsBadgeText}>{detailsModel.badge}</Text>
+                    </View>
+                    <Text style={styles.detailsTitle}>{detailsModel.title}</Text>
+                    <Text style={styles.detailsSubtitle}>{detailsModel.subtitle}</Text>
+                  </View>
+                  <TouchableOpacity
+                    onPress={() => setDetailItem(null)}
+                    style={styles.modalCloseBtn}
+                    accessibilityRole="button"
+                    accessibilityLabel="Close journey details"
+                  >
+                    <CloseIcon size={18} color="#54152D" />
+                  </TouchableOpacity>
+                </View>
+
+                <ScrollView
+                  style={styles.detailsScroll}
+                  showsVerticalScrollIndicator={false}
+                >
+                  {detailsModel.roadTransferWarning ? (
+                    <View style={styles.modalWarningBox}>
+                      <Text style={styles.modalWarningText}>
+                        🚕 {detailsModel.roadTransferWarning}
+                      </Text>
+                    </View>
+                  ) : null}
+
+                  <View style={styles.detailsCard}>
+                    {detailsModel.rows.map((row) => (
+                      <View key={row.label} style={styles.detailRow}>
+                        <Text style={styles.detailLabel}>{row.label}</Text>
+                        <Text style={styles.detailValue}>{row.value}</Text>
+                      </View>
+                    ))}
+                  </View>
+
+                  {Array.isArray(detailsModel.classDetails) && detailsModel.classDetails.length > 0 ? (
+                    <View style={styles.detailsSection}>
+                      <Text style={styles.detailsSectionTitle}>
+                        Available Travel Classes ({detailsModel.classDetails.length})
+                      </Text>
+                      {detailsModel.classDetails.map((cls) => (
+                        <View key={cls.code} style={styles.classBreakdownRow}>
+                          <Text style={styles.classBreakdownLabel}>{cls.label}</Text>
+                          <Text style={styles.classBreakdownFare}>{cls.fareNote}</Text>
+                          <Text style={styles.classBreakdownAvail}>{cls.availabilityNote}</Text>
+                        </View>
+                      ))}
+                    </View>
+                  ) : null}
+
+                  {detailsModel.halts.length > 0 ? (
+                    <View style={styles.detailsSection}>
+                      <Text style={styles.detailsSectionTitle}>
+                        Major Intermediate Halts ({detailsModel.halts.length})
+                      </Text>
+                      {detailsModel.halts.map((halt, idx) => (
+                        <View key={`${halt.name}-${idx}`} style={styles.haltRow}>
+                          <View style={styles.haltDot} />
+                          <View style={styles.haltTextCol}>
+                            <Text style={styles.haltName}>{halt.name}</Text>
+                            <Text style={styles.haltTiming}>{halt.timing}</Text>
+                          </View>
+                        </View>
+                      ))}
+                    </View>
+                  ) : null}
+
+                  {detailsModel.boardingPoints.length > 0 || detailsModel.droppingPoints.length > 0 ? (
+                    <View style={styles.detailsSection}>
+                      <Text style={styles.detailsSectionTitle}>Boarding & Dropping Points</Text>
+                      {detailsModel.boardingPoints.length > 0 ? (
+                        <Text style={styles.pointsText}>
+                          <Text style={styles.pointsBold}>Boarding: </Text>
+                          {detailsModel.boardingPoints.join(' · ')}
+                        </Text>
+                      ) : null}
+                      {detailsModel.droppingPoints.length > 0 ? (
+                        <Text style={[styles.pointsText, { marginTop: 4 }]}>
+                          <Text style={styles.pointsBold}>Dropping: </Text>
+                          {detailsModel.droppingPoints.join(' · ')}
+                        </Text>
+                      ) : null}
+                    </View>
+                  ) : null}
+
+                  {detailsModel.connectingDetails ? (
+                    <View style={styles.detailsSection}>
+                      <Text style={styles.detailsSectionTitle}>
+                        Connecting Journey Breakdown
+                      </Text>
+                      <Text style={styles.pointsText}>
+                        Transfer Point: {detailsModel.connectingDetails.transfer_point || 'Jammu GBS'} (Buffer ~{detailsModel.connectingDetails.transfer_buffer_minutes || 60} mins)
+                      </Text>
+                      {detailsModel.connectingDetails.leg1 ? (
+                        <Text style={[styles.pointsText, { marginTop: 4 }]}>
+                          Leg 1: {detailsModel.connectingDetails.leg1.origin} → {detailsModel.connectingDetails.leg1.destination} ({detailsModel.connectingDetails.leg1.service_type})
+                        </Text>
+                      ) : null}
+                      {detailsModel.connectingDetails.leg2 ? (
+                        <Text style={[styles.pointsText, { marginTop: 4 }]}>
+                          Leg 2: {detailsModel.connectingDetails.leg2.origin} → {detailsModel.connectingDetails.leg2.destination} ({detailsModel.connectingDetails.leg2.service_type})
+                        </Text>
+                      ) : null}
+                    </View>
+                  ) : null}
+
+                  <View style={styles.modalDisclaimerBox}>
+                    <Text style={styles.modalDisclaimerText}>{detailsModel.disclaimer}</Text>
+                  </View>
+                </ScrollView>
+
+                <View style={styles.modalFooterRow}>
+                  <TouchableOpacity
+                    style={styles.modalClosePillBtn}
+                    onPress={() => setDetailItem(null)}
+                    activeOpacity={0.8}
+                  >
+                    <Text style={styles.modalClosePillText}>Close</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    style={styles.modalSelectBtn}
+                    onPress={() => handleSelectForBooking(detailItem)}
+                    activeOpacity={0.85}
+                  >
+                    <Text style={styles.modalSelectBtnText}>Select for Booking →</Text>
+                  </TouchableOpacity>
+                </View>
+              </>
+            ) : null}
+          </View>
+        </View>
+      </Modal>
     </View>
   );
 }
@@ -491,135 +585,483 @@ export default function TransportScreen({ navigation }) {
 const styles = StyleSheet.create({
   container: {
     flex: 1,
-    backgroundColor: colors.background,
+    backgroundColor: '#F7F1EB',
   },
-  tabBar: {
-    backgroundColor: colors.surface,
-    paddingVertical: spacing.sm,
+  routePanel: {
+    backgroundColor: '#FFFCF9',
+    paddingHorizontal: spacing.base,
+    paddingTop: 10,
+    paddingBottom: 12,
     borderBottomWidth: 1,
-    borderBottomColor: colors.borderLight,
-    ...spacing.shadowSm,
+    borderBottomColor: '#E5D8CE',
   },
-  tabContent: {
-    paddingHorizontal: spacing.md,
-    gap: spacing.xs,
+  sectionKicker: {
+    fontSize: 10,
+    fontWeight: '800',
+    letterSpacing: 0.9,
+    color: '#A3826C',
+    marginBottom: 6,
   },
-  tabBtn: {
-    paddingHorizontal: spacing.md,
-    paddingVertical: 7,
-    borderRadius: spacing.radiusSm,
-    backgroundColor: colors.surfaceSecondary,
-    borderWidth: 1,
-    borderColor: colors.borderLight,
-  },
-  tabBtnActive: {
-    backgroundColor: colors.primary,
-    borderColor: colors.primary,
-  },
-  tabText: {
-    fontSize: 12,
-    fontWeight: '600',
-    color: colors.text,
-  },
-  tabTextActive: {
-    color: colors.surface,
-    fontWeight: '700',
-  },
-  tabInner: {
+  routeSelectorsRow: {
     flexDirection: 'row',
     alignItems: 'center',
+    gap: 8,
+  },
+  routeSelectorBtn: {
+    flex: 1,
+    backgroundColor: '#F7F1EB',
+    borderWidth: 1.2,
+    borderColor: '#A3826C',
+    borderRadius: 10,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+  },
+  routeFieldLabel: {
+    fontSize: 9.5,
+    fontWeight: '800',
+    color: '#A3826C',
+    letterSpacing: 0.7,
+    marginBottom: 2,
+  },
+  routeValueRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  routeValueText: {
+    fontSize: 14,
+    fontWeight: '800',
+    color: '#54152D',
+    flex: 1,
+  },
+  dropdownChevron: {
+    fontSize: 12,
+    color: '#54152D',
+    marginLeft: 4,
+  },
+  swapBtn: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    backgroundColor: '#54152D',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  swapBtnText: {
+    color: '#F7F1EB',
+    fontSize: 16,
+    fontWeight: '800',
+  },
+  categoryRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 6,
+    marginTop: 10,
+  },
+  categoryPill: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: '#F7F1EB',
+    borderWidth: 1.2,
+    borderColor: '#A3826C',
+    borderRadius: 20,
+    paddingVertical: 7,
+    paddingHorizontal: 6,
+  },
+  categoryPillActive: {
+    backgroundColor: '#54152D',
+    borderColor: '#54152D',
+  },
+  categoryPillText: {
+    fontSize: 11.5,
+    fontWeight: '700',
+    color: '#54152D',
+  },
+  categoryPillTextActive: {
+    color: '#F7F1EB',
   },
   disclaimerBar: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: '#FEF3C7',
-    paddingHorizontal: spacing.md,
-    paddingVertical: 6,
+    backgroundColor: '#F2E7DC',
+    paddingHorizontal: spacing.base,
+    paddingVertical: 7,
     borderBottomWidth: 1,
-    borderBottomColor: '#F59E0B',
-    gap: 6,
+    borderBottomColor: '#E0CFC0',
   },
   disclaimerText: {
-    fontSize: 11,
-    color: '#92400E',
+    flex: 1,
+    fontSize: 11.5,
+    color: '#54152D',
+    marginLeft: 6,
     fontWeight: '500',
   },
-  listContent: {
-    padding: spacing.md,
-    gap: spacing.md,
-    paddingBottom: 40,
-  },
-  centerContainer: {
-    flex: 1,
-    justifyContent: 'center',
-    alignItems: 'center',
-  },
-  loadingText: {
-    marginTop: spacing.sm,
-    color: colors.textSecondary,
-    fontSize: 13,
-  },
-  flightFilterPanel: {
-    backgroundColor: colors.surface,
-    paddingHorizontal: spacing.md,
+  airportNoticeBar: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    backgroundColor: '#FFF7ED',
+    paddingHorizontal: spacing.base,
     paddingVertical: 8,
     borderBottomWidth: 1,
-    borderBottomColor: colors.borderLight,
+    borderBottomColor: '#FED7AA',
   },
-  flightPanelLabel: {
-    fontSize: 11,
-    fontWeight: '700',
-    color: colors.primary,
-    marginBottom: 6,
-  },
-  chipRow: {
-    gap: 6,
-    paddingRight: 12,
-  },
-  filterChip: {
-    paddingHorizontal: 10,
-    paddingVertical: 5,
-    borderRadius: 14,
-    backgroundColor: colors.surfaceSecondary,
-    borderWidth: 1,
-    borderColor: colors.borderLight,
-  },
-  filterChipActive: {
-    backgroundColor: colors.burgundy,
-    borderColor: colors.burgundy,
-  },
-  filterChipText: {
-    fontSize: 11,
+  airportNoticeText: {
+    flex: 1,
+    fontSize: 11.5,
+    color: '#9A3412',
+    marginLeft: 6,
     fontWeight: '600',
-    color: colors.text,
+    lineHeight: 16,
   },
-  filterChipTextActive: {
-    color: '#F4E5BE',
-    fontWeight: '700',
+  listContent: {
+    padding: spacing.base,
+    paddingBottom: 40,
   },
-  clearDateText: {
-    fontSize: 11,
-    fontWeight: '700',
-    color: colors.primary,
-  },
-  emptyFlightBox: {
-    backgroundColor: colors.surface,
-    borderRadius: 12,
+  emptyBox: {
+    backgroundColor: '#FFFCF9',
+    borderRadius: 14,
     borderWidth: 1,
-    borderColor: colors.goldBorder,
-    padding: 16,
+    borderColor: '#D6C4B6',
+    padding: 20,
+    marginTop: 16,
     alignItems: 'center',
   },
-  emptyFlightTitle: {
-    fontSize: 14,
+  emptyTitle: {
+    fontSize: 15,
     fontWeight: '800',
-    color: colors.burgundy,
+    color: '#54152D',
+    textAlign: 'center',
+    marginBottom: 8,
+  },
+  emptySubtitle: {
+    fontSize: 12.5,
+    color: '#5C4B42',
+    textAlign: 'center',
+    lineHeight: 18,
+  },
+  emptyActionsRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    justifyContent: 'center',
+    gap: 8,
+    marginTop: 14,
+  },
+  emptyActionBtn: {
+    backgroundColor: '#54152D',
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    borderRadius: 10,
+  },
+  emptyActionBtnText: {
+    color: '#F7F1EB',
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  emptyActionBtnSecondary: {
+    backgroundColor: '#F7F1EB',
+    borderWidth: 1,
+    borderColor: '#A3826C',
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    borderRadius: 10,
+  },
+  emptyActionBtnSecondaryText: {
+    color: '#54152D',
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  modalBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(30, 12, 18, 0.55)',
+    justifyContent: 'flex-end',
+  },
+  pickerSheet: {
+    backgroundColor: '#FFFCF9',
+    borderTopLeftRadius: 20,
+    borderTopRightRadius: 20,
+    maxHeight: '78%',
+    paddingHorizontal: spacing.base,
+    paddingTop: 16,
+    paddingBottom: 24,
+  },
+  detailsSheet: {
+    backgroundColor: '#FFFCF9',
+    borderTopLeftRadius: 20,
+    borderTopRightRadius: 20,
+    maxHeight: '86%',
+    paddingHorizontal: spacing.base,
+    paddingTop: 16,
+    paddingBottom: 20,
+  },
+  modalHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    justifyContent: 'space-between',
+    marginBottom: 12,
+  },
+  modalTitle: {
+    fontSize: 16,
+    fontWeight: '800',
+    color: '#54152D',
+    flex: 1,
+  },
+  modalCloseBtn: {
+    width: 32,
+    height: 32,
+    borderRadius: 16,
+    backgroundColor: '#F7F1EB',
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginLeft: 8,
+  },
+  searchInput: {
+    backgroundColor: '#F7F1EB',
+    borderWidth: 1,
+    borderColor: '#A3826C',
+    borderRadius: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 9,
+    fontSize: 13.5,
+    color: '#2D1A1E',
+    marginBottom: 10,
+  },
+  cityOptionRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingVertical: 11,
+    paddingHorizontal: 12,
+    borderRadius: 10,
+    borderBottomWidth: 1,
+    borderBottomColor: '#EFE5DC',
+  },
+  cityOptionRowActive: {
+    backgroundColor: '#F7F1EB',
+    borderWidth: 1,
+    borderColor: '#54152D',
+  },
+  cityOptionTextCol: {
+    flex: 1,
+    marginRight: 8,
+  },
+  cityOptionLabel: {
+    fontSize: 14,
+    fontWeight: '700',
+    color: '#2D1A1E',
+  },
+  cityOptionLabelActive: {
+    color: '#54152D',
+    fontWeight: '800',
+  },
+  cityOptionSubtitle: {
+    fontSize: 11.5,
+    color: '#78655B',
+    marginTop: 2,
+  },
+  citySelectedCheck: {
+    fontSize: 11.5,
+    fontWeight: '800',
+    color: '#54152D',
+  },
+  noCityFoundText: {
+    textAlign: 'center',
+    paddingVertical: 20,
+    color: '#78655B',
+    fontSize: 13,
+  },
+  detailsHeaderLeft: {
+    flex: 1,
+  },
+  detailsBadge: {
+    alignSelf: 'flex-start',
+    backgroundColor: '#F7F1EB',
+    borderWidth: 1,
+    borderColor: '#A3826C',
+    borderRadius: 6,
+    paddingHorizontal: 8,
+    paddingVertical: 3,
     marginBottom: 6,
   },
-  emptyFlightSubtitle: {
+  detailsBadgeText: {
+    fontSize: 11,
+    fontWeight: '800',
+    color: '#54152D',
+  },
+  detailsTitle: {
+    fontSize: 16.5,
+    fontWeight: '800',
+    color: '#54152D',
+  },
+  detailsSubtitle: {
+    fontSize: 12.5,
+    color: '#6E5A50',
+    marginTop: 3,
+    fontWeight: '600',
+  },
+  detailsScroll: {
+    flexGrow: 0,
+  },
+  modalWarningBox: {
+    backgroundColor: '#FFF7ED',
+    borderWidth: 1,
+    borderColor: '#FED7AA',
+    borderRadius: 10,
+    padding: 10,
+    marginBottom: 12,
+  },
+  modalWarningText: {
     fontSize: 12,
-    color: colors.textSecondary,
-    textAlign: 'center',
+    color: '#9A3412',
+    fontWeight: '600',
     lineHeight: 17,
+  },
+  detailsCard: {
+    backgroundColor: '#F7F1EB',
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: '#DFCFC1',
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    marginBottom: 12,
+  },
+  detailRow: {
+    paddingVertical: 6,
+    borderBottomWidth: 1,
+    borderBottomColor: '#EAE0D6',
+  },
+  detailLabel: {
+    fontSize: 10.5,
+    fontWeight: '700',
+    color: '#8C7060',
+    textTransform: 'uppercase',
+    marginBottom: 2,
+  },
+  detailValue: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: '#2D1A1E',
+  },
+  detailsSection: {
+    backgroundColor: '#FFFFFF',
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: '#E5D8CE',
+    padding: 12,
+    marginBottom: 12,
+  },
+  detailsSectionTitle: {
+    fontSize: 13,
+    fontWeight: '800',
+    color: '#54152D',
+    marginBottom: 8,
+  },
+  classBreakdownRow: {
+    backgroundColor: '#F7F1EB',
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: '#E5D8CE',
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    marginBottom: 7,
+  },
+  classBreakdownLabel: {
+    fontSize: 12.5,
+    fontWeight: '800',
+    color: '#54152D',
+  },
+  classBreakdownFare: {
+    fontSize: 11.5,
+    fontWeight: '600',
+    color: '#2D1A1E',
+    marginTop: 2,
+  },
+  classBreakdownAvail: {
+    fontSize: 11,
+    color: '#78655B',
+    marginTop: 2,
+  },
+  haltRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    marginBottom: 7,
+  },
+  haltDot: {
+    width: 8,
+    height: 8,
+    borderRadius: 4,
+    backgroundColor: '#A3826C',
+    marginTop: 5,
+    marginRight: 8,
+  },
+  haltTextCol: {
+    flex: 1,
+  },
+  haltName: {
+    fontSize: 12.5,
+    fontWeight: '700',
+    color: '#2D1A1E',
+  },
+  haltTiming: {
+    fontSize: 11,
+    color: '#78655B',
+    marginTop: 1,
+  },
+  pointsText: {
+    fontSize: 12,
+    color: '#46362F',
+    lineHeight: 17,
+  },
+  pointsBold: {
+    fontWeight: '800',
+    color: '#54152D',
+  },
+  modalDisclaimerBox: {
+    backgroundColor: '#F7F1EB',
+    borderRadius: 10,
+    padding: 10,
+    marginBottom: 12,
+  },
+  modalDisclaimerText: {
+    fontSize: 11,
+    color: '#6E5A50',
+    fontStyle: 'italic',
+    lineHeight: 16,
+  },
+  modalFooterRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingTop: 10,
+    borderTopWidth: 1,
+    borderTopColor: '#EAE0D6',
+  },
+  modalClosePillBtn: {
+    backgroundColor: '#F7F1EB',
+    borderWidth: 1,
+    borderColor: '#A3826C',
+    borderRadius: 10,
+    paddingVertical: 11,
+    paddingHorizontal: 18,
+    alignItems: 'center',
+  },
+  modalClosePillText: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: '#54152D',
+  },
+  modalSelectBtn: {
+    flex: 1,
+    backgroundColor: '#54152D',
+    borderRadius: 10,
+    paddingVertical: 11,
+    alignItems: 'center',
+  },
+  modalSelectBtnText: {
+    fontSize: 13.5,
+    fontWeight: '800',
+    color: '#F7F1EB',
   },
 });

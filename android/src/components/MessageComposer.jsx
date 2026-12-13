@@ -8,6 +8,8 @@ import {
   ScrollView,
   Platform,
   Keyboard,
+  Modal,
+  Pressable,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { colors } from '../theme/colors';
@@ -22,9 +24,11 @@ import {
   RefreshIcon,
 } from './Icons';
 import { useLanguage } from '../i18n/LanguageContext';
-import { AI_CHAT_LANGUAGES } from '../i18n/translations';
 import {
-  SUPPORTED_VOICE_LANGUAGES,
+  buildLanguageSelectorOptions,
+  resolveSelectedLanguageOption,
+} from '../i18n/languageSelectorModel';
+import {
   VOICE_STATES,
   getVoiceLanguageMeta,
   mapVoiceRecognitionError,
@@ -70,6 +74,17 @@ export default function MessageComposer({ onSend, isLoading, disabled, suggestio
 
   const selectedLang = voiceLanguage || 'en-IN';
   const setSelectedLang = setVoiceLanguage;
+
+  const voiceSelectorOptions = React.useMemo(
+    () => buildLanguageSelectorOptions({ mode: 'voice', includeAuto: false }),
+    []
+  );
+  const chatSelectorOptions = React.useMemo(
+    () => buildLanguageSelectorOptions({ mode: 'chat', includeAuto: true }),
+    []
+  );
+  const selectedVoiceOpt = resolveSelectedLanguageOption(voiceSelectorOptions, selectedLang);
+  const selectedChatOpt = resolveSelectedLanguageOption(chatSelectorOptions, chatLanguagePref);
 
   const setMicStateSynced = (next) => {
     micStateRef.current = next;
@@ -499,42 +514,132 @@ export default function MessageComposer({ onSend, isLoading, disabled, suggestio
         </View>
       ) : null}
 
-      {/* Independent Voice & AI Language Selector Bar */}
-      {showLangMenu && (
-        <View style={styles.langBar}>
-          <Text style={[styles.langBarLabel, { textAlign }]}>{t('chat.voiceLangLabel', 'Voice Language:')}</Text>
-          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.langList}>
-            {SUPPORTED_VOICE_LANGUAGES.map((lang) => (
-              <TouchableOpacity
-                key={lang.code}
-                style={[styles.langChip, selectedLang === lang.code && styles.langChipActive]}
-                onPress={() => {
-                  setSelectedLang(lang.code);
-                  setShowLangMenu(false);
-                }}
-              >
-                <Text style={[styles.langChipText, selectedLang === lang.code && styles.langChipTextActive]}>
-                  {lang.label}
+      {/* Independent Voice & AI Reply Bottom Sheet Modal */}
+      <Modal
+        visible={showLangMenu}
+        transparent={true}
+        animationType="slide"
+        onRequestClose={() => setShowLangMenu(false)}
+      >
+        <View style={styles.langModalBackdrop}>
+          <Pressable
+            style={StyleSheet.absoluteFill}
+            onPress={() => setShowLangMenu(false)}
+            accessibilityLabel="Dismiss language selector"
+          />
+          <View style={styles.langSheet} testID="composer-language-sheet">
+            <View style={styles.langSheetHandle} />
+            <View style={styles.langSheetHeader}>
+              <View style={{ flex: 1, marginRight: 10 }}>
+                <Text style={styles.langSheetTitle}>Conversation &amp; Voice Languages</Text>
+                <Text style={styles.langSheetSub}>
+                  AI reply and microphone input are stored independently.
                 </Text>
-              </TouchableOpacity>
-            ))}
-          </ScrollView>
-          <Text style={[styles.langBarLabel, { marginTop: 6, textAlign }]}>{t('chat.aiChatLangLabel', 'AI Reply Language:')}</Text>
-          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.langList}>
-            {AI_CHAT_LANGUAGES.map((lang) => (
+              </View>
               <TouchableOpacity
-                key={`chat-pref-${lang.code}`}
-                style={[styles.langChip, chatLanguagePref === lang.code && styles.langChipActive]}
-                onPress={() => setChatLanguagePref(lang.code)}
+                onPress={() => setShowLangMenu(false)}
+                style={styles.langSheetCloseBtn}
+                accessibilityRole="button"
+                accessibilityLabel="Close language selector"
+                hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
               >
-                <Text style={[styles.langChipText, chatLanguagePref === lang.code && styles.langChipTextActive]}>
-                  {lang.nativeLabel}
-                </Text>
+                <CloseIcon size={16} color={colors.royalPlum} />
               </TouchableOpacity>
-            ))}
-          </ScrollView>
+            </View>
+
+            <ScrollView style={styles.langSheetScroll} showsVerticalScrollIndicator={false}>
+              <Text style={[styles.langSectionTitle, { textAlign }]}>
+                {t('chat.aiChatLangLabel', 'AI Reply Language')} ({selectedChatOpt?.modeBadge || 'Auto'})
+              </Text>
+              {chatSelectorOptions.map((opt) => {
+                const isSelected = opt.value === selectedChatOpt?.value;
+                return (
+                  <TouchableOpacity
+                    key={`chat-pref-${opt.value}`}
+                    testID={`composer-ai-lang-option-${opt.value}`}
+                    activeOpacity={0.8}
+                    onPress={() => setChatLanguagePref(opt.value)}
+                    accessibilityRole="radio"
+                    accessibilityState={{ selected: isSelected }}
+                    accessibilityLabel={`AI reply: ${opt.primaryLabel}, ${opt.modeBadge}`}
+                    style={[styles.langOptionRow, isSelected && styles.langOptionRowActive]}
+                  >
+                    <View style={{ flex: 1 }}>
+                      <View style={styles.langOptionTitleRow}>
+                        <Text style={[styles.langOptionPrimary, opt.dir === 'rtl' && { writingDirection: 'rtl' }]}>
+                          {opt.primaryLabel}
+                        </Text>
+                        {opt.secondaryLabel ? (
+                          <Text style={styles.langOptionSecondary}>— {opt.secondaryLabel}</Text>
+                        ) : null}
+                      </View>
+                      {opt.description ? (
+                        <Text style={styles.langOptionDesc}>{opt.description}</Text>
+                      ) : null}
+                    </View>
+                    <View style={styles.langOptionRight}>
+                      <View style={[styles.langModeBadge, opt.isAuto && styles.langModeBadgeAuto]}>
+                        <Text style={styles.langModeBadgeText}>{opt.modeBadge}</Text>
+                      </View>
+                      {isSelected ? (
+                        <CheckIcon size={15} color={colors.royalPlum} strokeWidth={2.5} />
+                      ) : null}
+                    </View>
+                  </TouchableOpacity>
+                );
+              })}
+
+              <Text style={[styles.langSectionTitle, { marginTop: 12, textAlign }]}>
+                {t('chat.voiceLangLabel', 'Voice Input Language')} ({selectedVoiceOpt?.primaryLabel || 'English'})
+              </Text>
+              {voiceSelectorOptions.map((opt) => {
+                const isSelected = opt.value === selectedVoiceOpt?.value;
+                return (
+                  <TouchableOpacity
+                    key={`voice-pref-${opt.value}`}
+                    testID={`composer-voice-lang-option-${opt.value}`}
+                    activeOpacity={0.8}
+                    onPress={() => setSelectedLang(opt.value)}
+                    accessibilityRole="radio"
+                    accessibilityState={{ selected: isSelected }}
+                    accessibilityLabel={`Voice input: ${opt.primaryLabel}, Manual`}
+                    style={[styles.langOptionRow, isSelected && styles.langOptionRowActive]}
+                  >
+                    <View style={{ flex: 1 }}>
+                      <View style={styles.langOptionTitleRow}>
+                        <Text style={[styles.langOptionPrimary, opt.dir === 'rtl' && { writingDirection: 'rtl' }]}>
+                          {opt.primaryLabel}
+                        </Text>
+                        {opt.secondaryLabel ? (
+                          <Text style={styles.langOptionSecondary}>— {opt.secondaryLabel}</Text>
+                        ) : null}
+                      </View>
+                    </View>
+                    <View style={styles.langOptionRight}>
+                      <View style={styles.langModeBadge}>
+                        <Text style={styles.langModeBadgeText}>{opt.modeBadge}</Text>
+                      </View>
+                      {isSelected ? (
+                        <CheckIcon size={15} color={colors.royalPlum} strokeWidth={2.5} />
+                      ) : null}
+                    </View>
+                  </TouchableOpacity>
+                );
+              })}
+            </ScrollView>
+
+            <TouchableOpacity
+              style={styles.langSheetDoneBtn}
+              onPress={() => setShowLangMenu(false)}
+              activeOpacity={0.85}
+              accessibilityRole="button"
+              accessibilityLabel="Done selecting languages"
+            >
+              <Text style={styles.langSheetDoneText}>Done</Text>
+            </TouchableOpacity>
+          </View>
         </View>
-      )}
+      </Modal>
 
       {/* Main Input Row: Language Pill + Text Input + Direct Microphone Button + Send Button */}
       <View
@@ -546,14 +651,19 @@ export default function MessageComposer({ onSend, isLoading, disabled, suggestio
         ]}
       >
         <TouchableOpacity
+          testID="composer-lang-pill"
           style={styles.langPill}
           onPress={() => setShowLangMenu((prev) => !prev)}
-          activeOpacity={0.7}
+          activeOpacity={0.75}
           hitSlop={{ top: 8, bottom: 8, left: 6, right: 6 }}
-          accessibilityLabel="Select voice language"
+          accessibilityRole="button"
+          accessibilityState={{ expanded: showLangMenu }}
+          accessibilityLabel={`Language settings: AI ${selectedChatOpt?.primaryLabel || 'Auto'}, Voice ${selectedVoiceOpt?.primaryLabel || 'English'}`}
         >
           <GlobeIcon size={12} color={colors.royalPlum} strokeWidth={2} />
-          <Text style={styles.langPillText}>{activeLang.shortLabel}</Text>
+          <Text style={styles.langPillText} numberOfLines={1}>
+            {selectedChatOpt?.primaryLabel || 'Auto'}
+          </Text>
         </TouchableOpacity>
 
         {/* High-Contrast Visible Input */}
@@ -761,40 +871,142 @@ const styles = StyleSheet.create({
   dismissBtn: {
     padding: 4,
   },
-  langBar: {
+  langModalBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(26, 10, 16, 0.56)',
+    justifyContent: 'flex-end',
+  },
+  langSheet: {
+    backgroundColor: '#FFFCF9',
+    borderTopLeftRadius: 20,
+    borderTopRightRadius: 20,
+    borderTopWidth: 1.5,
+    borderColor: '#DFCFC1',
+    paddingHorizontal: 16,
+    paddingTop: 10,
+    paddingBottom: 22,
+    maxHeight: '82%',
+  },
+  langSheetHandle: {
+    alignSelf: 'center',
+    width: 38,
+    height: 4,
+    borderRadius: 2,
+    backgroundColor: '#DFCFC1',
+    marginBottom: 10,
+  },
+  langSheetHeader: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    justifyContent: 'space-between',
+    borderBottomWidth: 1,
+    borderBottomColor: '#EAE0D6',
+    paddingBottom: 10,
+    marginBottom: 10,
+  },
+  langSheetTitle: {
+    fontSize: 16,
+    fontWeight: '800',
+    color: '#54152D',
+  },
+  langSheetSub: {
+    fontSize: 11.5,
+    color: '#6E5A50',
+    marginTop: 2,
+  },
+  langSheetCloseBtn: {
+    width: 32,
+    height: 32,
+    borderRadius: 16,
+    backgroundColor: '#F7F1EB',
+    borderWidth: 1,
+    borderColor: '#DFCFC1',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  langSheetScroll: {
+    flexGrow: 0,
+  },
+  langSectionTitle: {
+    fontSize: 12,
+    fontWeight: '800',
+    color: '#54152D',
+    textTransform: 'uppercase',
+    letterSpacing: 0.4,
+    marginBottom: 8,
+  },
+  langOptionRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    paddingVertical: 4,
-    marginBottom: 6,
-    gap: 6,
-  },
-  langBarLabel: {
-    fontSize: 11,
-    color: colors.royalPlum,
-    fontWeight: '700',
-  },
-  langList: {
-    gap: 6,
-  },
-  langChip: {
-    backgroundColor: colors.surfaceSecondary,
+    justifyContent: 'space-between',
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    minHeight: 48,
+    borderRadius: 12,
     borderWidth: 1,
-    borderColor: colors.borderDefault,
-    borderRadius: 10,
-    paddingVertical: 3,
-    paddingHorizontal: 8,
+    borderColor: '#EAE0D6',
+    backgroundColor: '#FFFFFF',
+    marginBottom: 6,
+    gap: 8,
   },
-  langChipActive: {
-    backgroundColor: colors.royalPlum,
-    borderColor: colors.royalPlum,
+  langOptionRowActive: {
+    backgroundColor: '#F7F1EB',
+    borderWidth: 1.5,
+    borderColor: '#54152D',
   },
-  langChipText: {
-    fontSize: 10.5,
-    color: colors.textPrimary,
+  langOptionTitleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: 5,
+  },
+  langOptionPrimary: {
+    fontSize: 14.5,
+    fontWeight: '800',
+    color: '#54152D',
+  },
+  langOptionSecondary: {
+    fontSize: 12,
     fontWeight: '600',
+    color: '#796D69',
   },
-  langChipTextActive: {
-    color: '#FFFFFF',
+  langOptionDesc: {
+    fontSize: 11.5,
+    color: '#6E5A50',
+    marginTop: 2,
+  },
+  langOptionRight: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  langModeBadge: {
+    backgroundColor: '#F7F1EB',
+    borderWidth: 1,
+    borderColor: '#DFCFC1',
+    borderRadius: 999,
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+  },
+  langModeBadgeAuto: {
+    backgroundColor: '#EFE4DA',
+    borderColor: '#A3826C',
+  },
+  langModeBadgeText: {
+    fontSize: 10,
+    fontWeight: '800',
+    color: '#54152D',
+  },
+  langSheetDoneBtn: {
+    marginTop: 10,
+    backgroundColor: '#54152D',
+    borderRadius: 12,
+    paddingVertical: 11,
+    alignItems: 'center',
+  },
+  langSheetDoneText: {
+    color: '#F7F1EB',
+    fontSize: 14,
     fontWeight: '800',
   },
   inputRow: {

@@ -27,7 +27,7 @@
       [
         "expo-speech-recognition",
         {
-          "microphonePermission": "Allow Yatra AI to access your microphone for in-app voice input in English, Hindi, Urdu, and Punjabi.",
+          "microphonePermission": "Allow Yatra AI to access your microphone for in-app voice input across English, Hindi, Urdu, Punjabi, Assamese, Tamil, and Telugu where supported on your device.",
           "speechRecognitionPermission": "Allow Yatra AI to convert your spoken questions into editable chat text.",
           "androidSpeechServicePackages": [
             "com.google.android.googlequicksearchbox",

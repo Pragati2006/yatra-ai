@@ -1065,14 +1065,14 @@ def _format_consolidated_reply(
     # -------------------------------------------------------------------------
     # Hotel Details & Cost Computation
     # -------------------------------------------------------------------------
-    h_name = hotel.get("name", "Niharika Complex (Yatri Niwas, Shakti Bhawan & Ashirwad)") if hotel else "Niharika Complex (Yatri Niwas)"
-    h_cat = hotel.get("category", "Dharamshala") if hotel else "Dharamshala"
+    h_name = hotel.get("name", "Niharika Complex (Yatri Niwas, Shakti Bhawan & Ashirwad)") if hotel else "Unassigned (Accommodation Unavailable)"
+    h_cat = hotel.get("category", "Dharamshala") if hotel else "Unavailable"
     try:
-        h_rate = float((hotel.get("price_per_night") if hotel else None) or (hotel.get("price") if hotel else None) or 500.0)
+        h_rate = float((hotel.get("price_per_night") if hotel else None) or (hotel.get("price") if hotel else None) or 0.0) if hotel else 0.0
     except Exception:
-        h_rate = 500.0
-    total_hotel = rooms * nights * h_rate
-    h_addr = hotel.get("address") or hotel.get("landmark") or "Near Main Bus Stand, Katra Base"
+        h_rate = 500.0 if hotel else 0.0
+    total_hotel = (rooms * nights * h_rate) if hotel else 0.0
+    h_addr = (hotel.get("address") or hotel.get("landmark") or "Near Main Bus Stand, Katra Base") if hotel else "See Accommodation Advisory"
 
     # -------------------------------------------------------------------------
     # Meals, Transfers, Buffer & Grand Total

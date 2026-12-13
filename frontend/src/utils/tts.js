@@ -5,6 +5,9 @@ export const TTS_PROSODY = {
   'hi-IN': { rate: 0.92, pitch: 1.02 },
   'ur-IN': { rate: 0.9, pitch: 1.0 },
   'pa-IN': { rate: 0.92, pitch: 1.02 },
+  'as-IN': { rate: 0.92, pitch: 1.02 },
+  'ta-IN': { rate: 0.92, pitch: 1.02 },
+  'te-IN': { rate: 0.92, pitch: 1.02 },
 };
 
 export const TTS_PREVIEW_SAMPLES = {
@@ -12,14 +15,20 @@ export const TTS_PREVIEW_SAMPLES = {
   'hi-IN': 'जय माता दी। यात्रा एआई में आपका स्वागत है। श्री माता वैष्णो देवी यात्रा की जानकारी के लिए मैं आपकी सहायता के लिए तैयार हूँ।',
   'ur-IN': 'جے ماتا دی۔ یاترا اے آئی میں خوش آمدید۔ شری ماتا ویشنو دیوی یاترا کی رہنمائی کے لیے میں آپ کی مدد کے لیے حاضر ہوں۔',
   'pa-IN': 'ਜੈ ਮਾਤਾ ਦੀ। ਯਾਤਰਾ ਏਆਈ ਵਿੱਚ ਤੁਹਾਡਾ ਸਵਾਗਤ ਹੈ। ਸ਼੍ਰੀ ਮਾਤਾ ਵੈਸ਼ਨੋ ਦੇਵੀ ਯਾਤਰਾ ਦੀ ਜਾਣਕਾਰੀ ਲਈ ਮੈਂ ਤੁਹਾਡੀ ਮਦਦ ਲਈ ਤਿਆਰ ਹਾਂ।',
+  'as-IN': 'জয় মাতা দি। যাত্ৰা এআই-লৈ স্বাগতম। শ্ৰী মাতা বৈষ্ণো দেৱী যাত্ৰাৰ তথ্যৰে মই আপোনাক সহায় কৰিবলৈ সাজু আছোঁ।',
+  'ta-IN': 'ஜெய் மாதா தி. யாத்ரா ஏஐ-க்கு நல்வரவு. ஸ்ரீ மாதா வைஷ்ணோ தேவி யாத்திரைக்கான தகவல்களுடன் உங்களுக்கு உதவ நான் தயாராக உள்ளேன்.',
+  'te-IN': 'జై మాతా ది. యాత్ర ఏఐ కి స్వాగతం. శ్రీ మాతా వైష్ణో దేవి యాత్ర సమాచారంతో మీకు సహాయం చేయడానికి నేను సిద్ధంగా ఉన్నాను.',
 };
 
 const DEVANAGARI_RE = /[\u0900-\u0963\u0966-\u097F]/g;
 const URDU_ARABIC_RE = /[\u0600-\u06FF\u0750-\u077F\uFB50-\uFDFF\uFE70-\uFEFF]/g;
 const GURMUKHI_RE = /[\u0A00-\u0A7F]/g;
+const ASSAMESE_RE = /[\u0980-\u09FF]/g;
+const TAMIL_RE = /[\u0B80-\u0BFF]/g;
+const TELUGU_RE = /[\u0C00-\u0C7F]/g;
 const LATIN_WORD_RE = /\b[A-Za-z]{2,}\b/g;
 const LATIN_CHAR_RE = /[A-Za-z]/g;
-const NATIVE_WORD_RE = /[\u0900-\u097F\u0600-\u06FF\u0750-\u077F\uFB50-\uFDFF\uFE70-\uFEFF\u0A00-\u0A7F]+/g;
+const NATIVE_WORD_RE = /[\u0900-\u097F\u0600-\u06FF\u0750-\u077F\uFB50-\uFDFF\uFE70-\uFEFF\u0A00-\u0A7F\u0980-\u09FF\u0B80-\u0BFF\u0C00-\u0C7F]+/g;
 
 // Active Web playback singleton state so only one utterance plays at a time.
 const listeners = new Set();
@@ -120,6 +129,28 @@ function getLocaleMatchRank(voiceTag, targetLocale) {
     return -1;
   }
 
+  if (base === 'as') {
+    if (tag === 'as-in') return 1000;
+    if (tag === 'as') return 880;
+    if (tag.startsWith('as-')) return 780;
+    return -1;
+  }
+
+  if (base === 'ta') {
+    if (tag === 'ta-in') return 1000;
+    if (tag === 'ta-sg' || tag === 'ta-lk' || tag === 'ta-my') return 880;
+    if (tag === 'ta') return 860;
+    if (tag.startsWith('ta-')) return 780;
+    return -1;
+  }
+
+  if (base === 'te') {
+    if (tag === 'te-in') return 1000;
+    if (tag === 'te') return 860;
+    if (tag.startsWith('te-')) return 780;
+    return -1;
+  }
+
   return -1;
 }
 
@@ -194,15 +225,19 @@ export function resolveMessageTtsLocale(text, metadata = {}) {
   const hiCount = (clean.match(DEVANAGARI_RE) || []).length;
   const urCount = (clean.match(URDU_ARABIC_RE) || []).length;
   const paCount = (clean.match(GURMUKHI_RE) || []).length;
+  const asCount = (clean.match(ASSAMESE_RE) || []).length;
+  const taCount = (clean.match(TAMIL_RE) || []).length;
+  const teCount = (clean.match(TELUGU_RE) || []).length;
   const latinWords = (clean.match(LATIN_WORD_RE) || []).length;
   const latinChars = (clean.match(LATIN_CHAR_RE) || []).length;
   const nativeWords = (clean.match(NATIVE_WORD_RE) || []).length;
-  const nativeMax = Math.max(hiCount, urCount, paCount);
+  const nativeCounts = { hi: hiCount, ur: urCount, pa: paCount, as: asCount, ta: taCount, te: teCount };
+  const nativeMax = Math.max(hiCount, urCount, paCount, asCount, taCount, teCount);
 
   const isEnglishDominantWithIsolatedTerms =
     nativeMax > 0 && latinWords >= 4 && latinChars > nativeMax * 1.5 && latinWords > nativeWords;
 
-  const normalizedHint = hint && /^(en|hi|ur|pa)(-[A-Za-z]{2})?$/i.test(String(hint).trim())
+  const normalizedHint = hint && /^(en|hi|ur|pa|as|ta|te)(-[A-Za-z]{2})?$/i.test(String(hint).trim())
     ? normalizeUiLangCode(hint)
     : null;
 
@@ -218,13 +253,8 @@ export function resolveMessageTtsLocale(text, metadata = {}) {
       }
       return normalizedHint;
     }
-    if (hintShort === 'hi' && hiCount === 0 && (urCount >= 3 || paCount >= 3 || (latinWords >= 4 && latinChars > nativeMax))) {
-      return detectTextTtsLocale(clean);
-    }
-    if (hintShort === 'ur' && urCount === 0 && (hiCount >= 3 || paCount >= 3 || (latinWords >= 4 && latinChars > nativeMax))) {
-      return detectTextTtsLocale(clean);
-    }
-    if (hintShort === 'pa' && paCount === 0 && (hiCount >= 3 || urCount >= 3 || (latinWords >= 4 && latinChars > nativeMax))) {
+    const hintScriptCount = nativeCounts[hintShort] || 0;
+    if (hintScriptCount === 0 && (nativeMax >= 3 || (latinWords >= 4 && latinChars > nativeMax))) {
       return detectTextTtsLocale(clean);
     }
     return normalizedHint;
@@ -279,7 +309,7 @@ export function prepareSpeechText(rawText) {
     .join(' ')
     // Replace spaced em/en dashes and word slashes with brief pause commas
     .replace(/\s+[—–-]{1,2}\s+/g, ', ')
-    .replace(/([A-Za-z\u0900-\u097F\u0600-\u06FF\u0A00-\u0A7F])\/([A-Za-z\u0900-\u097F\u0600-\u06FF\u0A00-\u0A7F])/g, '$1, $2')
+    .replace(/([A-Za-z\u0900-\u097F\u0600-\u06FF\u0A00-\u0A7F\u0980-\u09FF\u0B80-\u0BFF\u0C00-\u0C7F])\/([A-Za-z\u0900-\u097F\u0600-\u06FF\u0A00-\u0A7F\u0980-\u09FF\u0B80-\u0BFF\u0C00-\u0C7F])/g, '$1, $2')
     .replace(/\s+([,.;!?।۔])/g, '$1')
     .replace(/,{2,}/g, ',')
     .replace(/\.\s*\./g, '.')
@@ -294,12 +324,20 @@ function classifySentenceLocale(sentence, primaryLocale) {
   const hi = (s.match(DEVANAGARI_RE) || []).length;
   const ur = (s.match(URDU_ARABIC_RE) || []).length;
   const pa = (s.match(GURMUKHI_RE) || []).length;
-  const maxNative = Math.max(hi, ur, pa);
+  const as = (s.match(ASSAMESE_RE) || []).length;
+  const ta = (s.match(TAMIL_RE) || []).length;
+  const te = (s.match(TELUGU_RE) || []).length;
+  const scores = [
+    ['hi-IN', hi],
+    ['ur-IN', ur],
+    ['pa-IN', pa],
+    ['as-IN', as],
+    ['ta-IN', ta],
+    ['te-IN', te],
+  ].sort((a, b) => b[1] - a[1]);
 
-  if (maxNative > 0) {
-    if (hi >= ur && hi >= pa) return 'hi-IN';
-    if (ur >= hi && ur >= pa) return 'ur-IN';
-    return 'pa-IN';
+  if (scores[0][1] > 0) {
+    return scores[0][0];
   }
 
   const latinWords = (s.match(LATIN_WORD_RE) || []).length;

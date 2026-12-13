@@ -629,12 +629,21 @@ def chat(request: ChatRequest, response: Response = None, http_request: Request 
             error_category="CHAT_PROCESSING_ERROR",
             exc=exc,
         )
+        from agents import language_service as _ls
+        try:
+            _err_lang = _ls.resolve_turn_language(
+                user_text=request.message,
+                explicit_conversation_lang=request.conversation_language,
+            ).get("response_language", "en")
+        except Exception:
+            _err_lang = "en"
         raise HTTPException(
             status_code=500,
             detail={
-                "message": "An unexpected error occurred while processing the chat message.",
+                "message": _ls.get_localized_error_reply(_err_lang, kind="generic"),
                 "error_category": "CHAT_PROCESSING_ERROR",
                 "correlation_id": cid,
+                "response_language": _err_lang,
             },
         )
 
@@ -723,12 +732,21 @@ def chat_stream(request: ChatRequest, http_request: Request = None):
                 error_category="CHAT_STREAM_ERROR",
                 exc=exc,
             )
+            from agents import language_service as _ls
+            try:
+                _err_lang = _ls.resolve_turn_language(
+                    user_text=request.message,
+                    explicit_conversation_lang=request.conversation_language,
+                ).get("response_language", "en")
+            except Exception:
+                _err_lang = "en"
             error_payload = {
                 "type": "error",
-                "error": "An error occurred while streaming the response.",
+                "error": _ls.get_localized_error_reply(_err_lang, kind="stream"),
                 "error_category": "CHAT_STREAM_ERROR",
                 "correlation_id": cid,
                 "status": "ERROR",
+                "response_language": _err_lang,
             }
             yield f"data: {json.dumps(error_payload, ensure_ascii=False)}\n\n"
 

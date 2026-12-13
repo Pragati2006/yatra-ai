@@ -18,6 +18,10 @@ import {
   setLocalAiDisclosureAck,
 } from '../utils/privacyConfig';
 import { useLanguage } from '../i18n/LanguageContext';
+import {
+  buildChatRecoveryMessage,
+  shouldFallbackToNonStreamingChat,
+} from '../utils/chatErrorRecovery';
 import { stopWebSpeech } from '../utils/tts';
 import WelcomeScreen from './chat/WelcomeScreen';
 import MessageItem from './chat/MessageItem';
@@ -497,6 +501,9 @@ export default function AIChat({
           }
         );
       } catch (streamErr) {
+        if (!shouldFallbackToNonStreamingChat(streamErr)) {
+          throw streamErr;
+        }
         console.warn('Stream failed or unavailable, falling back to POST /api/chat:', streamErr);
         data = await sendChat({
           message: text,
@@ -506,8 +513,14 @@ export default function AIChat({
           last_tourism_place: chatState.last_tourism_place,
           last_itinerary_context: chatState.last_itinerary_context,
           pending_options: chatState.pending_options,
-          conversation_language: chatLanguagePref && chatLanguagePref !== 'auto' ? chatLanguagePref : null,
+          conversation_language: chatLanguagePref || 'auto',
         });
+      }
+
+      if (!data || typeof data !== 'object') {
+        const emptyErr = new Error('Streaming response ended unexpectedly before completion.');
+        emptyErr.code = 'EMPTY_CHAT_RESPONSE';
+        throw emptyErr;
       }
 
       const feasiblePlaces = data.feasible_places || data.plan?.feasible_places || [];
@@ -646,13 +659,52 @@ export default function AIChat({
         err.message.includes('Insecure backend URL') ||
         err.message.includes('Malformed API URL')
       );
-      const friendlyMessage = isMisconfigured
+      const resolveErrorLang = () => {
+        const pref = (chatLanguagePref || '').toLowerCase();
+        if (pref.startsWith('hi')) return 'hi';
+        if (pref.startsWith('ur')) return 'ur';
+        if (pref.startsWith('pa')) return 'pa';
+        if (pref === 'as' || pref.startsWith('as-')) return 'as';
+        if (pref.startsWith('ta')) return 'ta';
+        if (pref.startsWith('te')) return 'te';
+        if (/[\u0900-\u0963\u0966-\u097F]/.test(text)) return 'hi';
+        if (/[\u0600-\u06FF\u0750-\u077F\uFB50-\uFDFF\uFE70-\uFEFF]/.test(text)) return 'ur';
+        if (/[\u0A00-\u0A7F]/.test(text)) return 'pa';
+        if (/[\u0980-\u09FF]/.test(text)) return 'as';
+        if (/[\u0B80-\u0BFF]/.test(text)) return 'ta';
+        if (/[\u0C00-\u0C7F]/.test(text)) return 'te';
+        return 'en';
+      };
+      const errLang = resolveErrorLang();
+      const timeoutMessages = {
+        en: '**Request Timed Out:** The pilgrimage coordinator took longer than expected to respond. Please check your connection and try again.',
+        hi: '**समय समाप्त:** यात्रा समन्वयक से उत्तर मिलने में अपेक्षा से अधिक समय लगा। कृपया इंटरनेट जांचें और पुनः प्रयास करें।',
+        ur: '**وقت ختم ہو گیا:** یاترا کوآرڈینیٹر سے جواب موصول ہونے میں زیادہ وقت لگا۔ براہ کرم اپنا انٹرنیٹ چیک کریں اور دوبارہ کوشش کریں۔',
+        pa: '**ਸਮਾਂ ਸਮਾਪਤ:** ਯਾਤਰਾ ਕੋਆਰਡੀਨੇਟਰ ਤੋਂ ਜਵਾਬ ਮਿਲਣ ਵਿੱਚ ਜ਼ਿਆਦਾ ਸਮਾਂ ਲੱਗਾ। ਕਿਰਪਾ ਕਰਕੇ ਆਪਣਾ ਕੁਨੈਕਸ਼ਨ ਚੈੱਕ ਕਰੋ ਅਤੇ ਦੁਬਾਰਾ ਕੋਸ਼ਿਸ਼ ਕਰੋ।',
+        as: '**সময় উকলিল:** যাত্ৰা সমন্বয়কৰ পৰা উত্তৰ পোৱাত আশাতকৈ বেছি সময় লাগিল। অনুগ্ৰহ কৰি সংযোগ পৰীক্ষা কৰি পুনৰ চেষ্টা কৰক।',
+        ta: '**நேரம் முடிந்தது:** யாத்திரை ஒருங்கிணைப்பாளரிடம் இருந்து பதில் வர அதிக நேரம் ஆனது. இணைய இணைப்பைச் சரிபார்த்து மீண்டும் முயற்சிக்கவும்.',
+        te: '**సమయం ముగిసింది:** యాత్ర సమన్వయకర్త నుండి సమాధానం రావడానికి ఎక్కువ సమయం పట్టింది. దయచేసి ఇంటర్నెట్ తనిఖీ చేసి మళ్లీ ప్రయత్నించండి.',
+      };
+      const connMessages = {
+        en: '**Connection Issue:** Unable to reach the pilgrimage service. Please verify the backend is running and try again.',
+        hi: '**कनेक्शन समस्या:** यात्रा सेवा से संपर्क नहीं हो सका। कृपया अपना इंटरनेट कनेक्शन जांचें और पुनः प्रयास करें।',
+        ur: '**کنکشن کا مسئلہ:** یاترا سروس سے رابطہ نہیں ہو سکا۔ براہ کرم اپنا انٹرنیٹ کنکشن چیک کریں اور دوبارہ کوشش کریں۔',
+        pa: '**ਕੁਨੈਕਸ਼ਨ ਸਮੱਸਿਆ:** ਯਾਤਰਾ ਸੇਵਾ ਨਾਲ ਸੰਪਰਕ ਨਹੀਂ ਹੋ ਸਕਿਆ। ਕਿਰਪਾ ਕਰਕੇ ਆਪਣਾ ਇੰਟਰਨੈੱਟ ਚੈੱਕ ਕਰੋ ਅਤੇ ਦੁਬਾਰਾ ਕੋਸ਼ਿਸ਼ ਕਰੋ।',
+        as: '**সংযোগৰ সমস্যা:** যাত্ৰা সেৱাৰ সৈতে সংযোগ স্থাপন কৰিব পৰা নগ’ল। অনুগ্ৰহ কৰি ইণ্টাৰনেট পৰীক্ষা কৰি পুনৰ চেষ্টা কৰক।',
+        ta: '**இணைப்புச் சிக்கல்:** யாத்திரை சேவையைத் தொடர்பு கொள்ள முடியவில்லை. இணைய இணைப்பைச் சரிபார்த்து மீண்டும் முயற்சிக்கவும்.',
+        te: '**కనెక్షన్ సమస్య:** యాత్ర సేవతో అనుసంధానం కాలేకపోయింది. దయచేసి ఇంటర్నెట్ తనిఖీ చేసి మళ్లీ ప్రయత్నించండి.',
+      };
+      const friendlyMessage = (err?.isBackendStreamError || err?.response?.data?.detail?.message)
+        ? buildChatRecoveryMessage({ err, chatLanguagePref, userText: text })
+        : isMisconfigured
         ? `**Backend Not Connected:** ${err.message}`
-        : (isTimeout
-          ? '**Request Timed Out:** The pilgrimage coordinator took longer than expected to respond. Please check your connection and try again.'
-          : '**Connection Issue:** Unable to reach the pilgrimage service. Please verify the backend is running and try again.');
+        : (isTimeout ? timeoutMessages[errLang] : connMessages[errLang]);
       setMessages((prev) => [
-        ...prev.map((m) => (m.id === userMsg.id ? { ...m, isPending: false } : m)),
+        ...prev.map((m) => {
+          if (m.id === userMsg.id) return { ...m, isPending: false };
+          if (m.isStreaming) return { ...m, isStreaming: false };
+          return m;
+        }),
         {
           id: createLocalMessageId(),
           role: 'assistant',

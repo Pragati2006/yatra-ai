@@ -65,7 +65,10 @@ export function LanguageProvider({ children }) {
   const [chatLanguagePref, setChatLanguagePrefState] = useState(() => {
     try {
       const saved = (localStorage.getItem(CHAT_LANG_KEY) || 'auto').trim().toLowerCase();
-      return ['auto', 'en', 'hi', 'ur', 'pa'].includes(saved) ? saved : 'auto';
+      if (saved === 'auto') return 'auto';
+      if (saved === 'as' || saved.startsWith('as-') || saved.includes('assamese')) return 'as';
+      const short = saved.split('-')[0];
+      return ['en', 'hi', 'ur', 'pa', 'as', 'ta', 'te'].includes(short) ? short : 'auto';
     } catch {
       return 'auto';
     }
@@ -122,7 +125,15 @@ export function LanguageProvider({ children }) {
 
   const setChatLanguagePref = useCallback((pref) => {
     const cleaned = String(pref || 'auto').trim().toLowerCase();
-    const valid = ['auto', 'en', 'hi', 'ur', 'pa'].includes(cleaned) ? cleaned : 'auto';
+    let valid = 'auto';
+    if (cleaned !== 'auto') {
+      const short = cleaned.split('-')[0];
+      if (cleaned === 'as' || cleaned.startsWith('as-') || cleaned.includes('assamese')) {
+        valid = 'as';
+      } else if (['en', 'hi', 'ur', 'pa', 'as', 'ta', 'te'].includes(short)) {
+        valid = short;
+      }
+    }
     setChatLanguagePrefState(valid);
     try {
       localStorage.setItem(CHAT_LANG_KEY, valid);
