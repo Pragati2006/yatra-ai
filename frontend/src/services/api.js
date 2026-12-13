@@ -1,4 +1,5 @@
 import axios from 'axios';
+import { getLocalTodayIsoDate } from '../utils/bookingDates.js';
 import { clearWebBookingDraft } from '../utils/bookingDraftStorage.js';
 import {
   AI_DISCLOSURE_VERSION,
@@ -924,7 +925,7 @@ export const checkHealth = async () => {
 
 export const checkRPAAvailability = async (availabilityData = {}) => {
   const payload = {
-    date: availabilityData.date || '2026-10-20',
+    date: availabilityData.date || getLocalTodayIsoDate(),
     category: availabilityData.category || null,
     headless: availabilityData.headless !== false,
   };

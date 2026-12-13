@@ -23,6 +23,7 @@ import {
   shouldFallbackToNonStreamingChat,
 } from '../utils/chatErrorRecovery';
 import { stopWebSpeech } from '../utils/tts';
+import { normalizeChatBookingHandoff } from '../utils/bookingHandoff';
 import WelcomeScreen from './chat/WelcomeScreen';
 import MessageItem from './chat/MessageItem';
 import MessageComposer from './chat/MessageComposer';
@@ -622,27 +623,23 @@ export default function AIChat({
 
       // Automatic handoff to guided booking flow upon booking intent
       if (data.action === 'NAVIGATE_TO_BOOKING' || data.status === 'NAVIGATE_TO_BOOKING') {
-        const planOpts = data.options || data.plan?.options || chatState.pending_options || null;
-        const selOpt = data.selected_option || data.plan?.selected_option || chatState.selected_option || (planOpts && planOpts.length > 0 ? planOpts[0] : null);
-        const req = data.request || chatState.current_request || null;
-        const itin = data.itinerary || data.plan?.itinerary || chatState.current_itinerary || null;
-        const htl = data.hotel || data.plan?.hotel || chatState.hotel || null;
-        const bgt = data.budget_evaluation || data.plan?.budget_evaluation || chatState.budget_evaluation || null;
-
+        const normalizedHandoff = normalizeChatBookingHandoff(data, chatState);
         const navPayload = {
-          sessionId: data.session_id || chatState.session_id,
-          planVersion: data.plan_version || chatState.plan_version || 1,
+          ...normalizedHandoff,
           feasible_places: feasiblePlaces,
           infeasible_places: infeasiblePlaces,
-          itinerary: itin,
-          request: req,
-          sightseeing_choice: req?.sightseeing_choice || null,
-          options: planOpts,
-          selected_option: selOpt,
-          hotel: htl,
-          budget_evaluation: bgt,
           planningMode: 'form',
-          step: data.step || ((planOpts && planOpts.length > 0) ? 2 : 1),
+          step:
+            data.step ||
+            (!normalizedHandoff.clarificationRequired &&
+            normalizedHandoff.origin &&
+            normalizedHandoff.startDate &&
+            Array.isArray(normalizedHandoff.options) &&
+            normalizedHandoff.options.length > 0
+              ? 2
+              : 1),
+          overrideDraft: true,
+          handoffId: Date.now(),
         };
 
         if (onNavigateToBooking) {

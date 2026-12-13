@@ -9,7 +9,29 @@ location resolution operate on ONE identical canonical representation regardless
 of user language. Never alters the original user_text shown to the user or LLM.
 """
 
+import re
 from typing import Dict, List, Tuple
+
+_UNICODE_DIGIT_TABLES = (
+    ("०१२३४५६७८९", "0123456789"),  # Devanagari (hi)
+    ("۰۱۲۳۴۵۶۷۸۹", "0123456789"),  # Perso-Arabic (ur)
+    ("٠١٢٣٤٥٦٧٨٩", "0123456789"),  # Eastern Arabic
+    ("੦੧੨੩੪੫੬੭੮੯", "0123456789"),  # Gurmukhi (pa)
+    ("০১২৩৪৫৬৭৮৯", "0123456789"),  # Assamese / Bengali (as)
+    ("௦௧௨௩௪௫௬௭௮௯", "0123456789"),  # Tamil (ta)
+    ("౦౧౨౩౪౫౬౭౮౯", "0123456789"),  # Telugu (te)
+)
+_DIGIT_TRANSLATION = str.maketrans(
+    "".join(src for src, _ in _UNICODE_DIGIT_TABLES),
+    "".join(dst for _, dst in _UNICODE_DIGIT_TABLES),
+)
+
+
+def normalize_unicode_digits(text: str) -> str:
+    """Normalizes Devanagari, Perso-Arabic, Gurmukhi, Assamese, Tamil, and Telugu numerals to ASCII."""
+    if not text or not isinstance(text, str):
+        return ""
+    return text.translate(_DIGIT_TRANSLATION)
 
 
 # Canonical pilgrimage locations & regional tourism destinations across hi, ur, pa, and Romanized variants.
@@ -125,8 +147,43 @@ MULTILINGUAL_PLACE_ALIASES: Tuple[Tuple[str, str], ...] = (
     ("मुंबई", "mumbai"),
     ("ممبئی", "mumbai"),
     ("ਮੁੰਬਈ", "mumbai"),
+    ("पुणे", "pune"),
+    ("बेंगलुरु", "bangalore"),
+    ("बैंगलोर", "bangalore"),
+    ("चेन्नई", "chennai"),
+    ("हैदराबाद", "hyderabad"),
+    ("कोलकाता", "kolkata"),
+    ("पटना", "patna"),
+    ("भोपाल", "bhopal"),
+    ("हरिद्वार", "haridwar"),
+    ("پونے", "pune"),
+    ("بنگلور", "bangalore"),
+    ("چنئی", "chennai"),
+    ("حیدرآباد", "hyderabad"),
+    ("کولکاتہ", "kolkata"),
+    ("پٹنہ", "patna"),
+    ("بھوپال", "bhopal"),
+    ("ہریدوار", "haridwar"),
+    ("ਪੁਣੇ", "pune"),
+    ("ਬੰਗਲੌਰ", "bangalore"),
+    ("ਚੇਨਈ", "chennai"),
+    ("ਹੈਦਰਾਬਾਦ", "hyderabad"),
+    ("ਕੋਲਕਾਤਾ", "kolkata"),
+    ("ਪਟਨਾ", "patna"),
+    ("ਹਰਿਦੁਆਰ", "haridwar"),
+    ("ਜੈਪੁਰ", "jaipur"),
+    ("ਲਖਨਊ", "lucknow"),
     # Assamese (অসমীয়া)
     ("কাটৰা", "katra"),
+    ("গুৱাহাটী", "guwahati"),
+    ("গুৱাহাটীৰ", "guwahati"),
+    ("অসম", "assam"),
+    ("জয়পুৰ", "jaipur"),
+    ("লক্ষ্ণৌ", "lucknow"),
+    ("কলকাতা", "kolkata"),
+    ("চেন্নাই", "chennai"),
+    ("হায়দৰাবাদ", "hyderabad"),
+    ("বাংগালোৰ", "bangalore"),
     ("অৰ্ধকুৱাঁৰী", "ardhkuwari"),
     ("ভৱন", "bhawan"),
     ("বৈষ্ণো দেৱী", "vaishno devi"),
@@ -173,8 +230,23 @@ MULTILINGUAL_PLACE_ALIASES: Tuple[Tuple[str, str], ...] = (
     ("அமிர்தசரஸ்", "amritsar"),
     ("மும்பை", "mumbai"),
     ("புனே", "pune"),
+    ("சென்னை", "chennai"),
+    ("சென்னைய", "chennai"),
+    ("ஹைதராபாத்", "hyderabad"),
+    ("பெங்களூரு", "bangalore"),
+    ("கொல்கத்தா", "kolkata"),
+    ("ஜெய்ப்பூர்", "jaipur"),
+    ("லக்னோ", "lucknow"),
     # Telugu (తెలుగు)
     ("కట్రా", "katra"),
+    ("హైదరాబాద్", "hyderabad"),
+    ("విజయవాడ", "vijayawada"),
+    ("విశాఖపట్నం", "visakhapatnam"),
+    ("చెన్నై", "chennai"),
+    ("బెంగళూరు", "bangalore"),
+    ("కోల్‌కతా", "kolkata"),
+    ("జైపూర్", "jaipur"),
+    ("లక్నో", "lucknow"),
     ("అర్ధకువారీ", "ardhkuwari"),
     ("భవన్", "bhawan"),
     ("వైష్ణో దేవి", "vaishno devi"),
@@ -502,9 +574,13 @@ MULTILINGUAL_CONCEPT_ALIASES: Tuple[Tuple[str, str], ...] = (
     ("குளிர்", "cold"),
     ("இன்று", "today"),
     ("நாளை", "tomorrow"),
+    ("ரயிலில்", "by train railway"),
     ("ரயில்", "train railway"),
+    ("விமானத்தில்", "by flight airport"),
     ("விமானம்", "flight airport"),
+    ("பேருந்தில்", "by bus"),
     ("பேருந்து", "bus"),
+    ("ஹெலிகாப்டரில்", "by helicopter"),
     ("ஹெலிகாப்டர்", "helicopter"),
     ("பேட்டரி கார்", "battery car"),
     ("ரோப்வே", "ropeway cable car"),
@@ -617,3 +693,190 @@ def augment_query_for_routing(text: str) -> str:
     # Append canonical tokens separated cleanly so existing regexes and word boundaries match identically
     canonical_suffix = " ".join(tokens)
     return f"{raw} {canonical_suffix}"
+
+
+_MULTILINGUAL_NUMBER_WORDS: Tuple[Tuple[str, str], ...] = (
+    # Compound currency multipliers (longer phrases first)
+    ("बीस हजार", "20000"), ("बीस हज़ार", "20000"), ("पंद्रह हजार", "15000"), ("दस हजार", "10000"),
+    ("पच्चीस हजार", "25000"), ("तीस हजार", "30000"), ("चालीस हजार", "40000"), ("पचास हजार", "50000"),
+    ("بیس ہزار", "20000"), ("پندرہ ہزار", "15000"), ("دس ہزار", "10000"), ("پچیس ہزار", "25000"), ("تیس ہزار", "30000"),
+    ("ਵੀਹ ਹਜ਼ਾਰ", "20000"), ("ਪੰਦਰਾਂ ਹਜ਼ਾਰ", "15000"), ("ਦਸ ਹਜ਼ਾਰ", "10000"), ("ਪੱਚੀ ਹਜ਼ਾਰ", "25000"), ("ਤੀਹ ਹਜ਼ਾਰ", "30000"),
+    ("বিশ হাজাৰ", "20000"), ("পোন্ধৰ হাজাৰ", "15000"), ("দহ হাজাৰ", "10000"), ("পঁচিশ হাজাৰ", "25000"), ("ত্ৰিশ হাজাৰ", "30000"),
+    ("இருபதாயிரம்", "20000"), ("பதினைந்தாயிரம்", "15000"), ("பத்தாயிரம்", "10000"), ("முப்பதாயிரம்", "30000"),
+    ("ఇరవై వేలు", "20000"), ("పదిహేను వేలు", "15000"), ("పది వేలు", "10000"), ("ముప్పై వేలు", "30000"),
+    # Hindi number words
+    ("एक", "1"), ("दो", "2"), ("तीन", "3"), ("चार", "4"), ("पांच", "5"), ("पाँच", "5"),
+    ("छह", "6"), ("सात", "7"), ("आठ", "8"), ("नौ", "9"), ("दस", "10"),
+    # Urdu number words
+    ("ایک", "1"), ("دو", "2"), ("تین", "3"), ("چار", "4"), ("پانچ", "5"),
+    ("چھ", "6"), ("سات", "7"), ("آٹھ", "8"), ("نو", "9"), ("دس", "10"),
+    # Punjabi number words
+    ("ਇੱਕ", "1"), ("ਦੋ", "2"), ("ਤਿੰਨ", "3"), ("ਚਾਰ", "4"), ("ਪੰਜ", "5"),
+    ("ਛੇ", "6"), ("ਸੱਤ", "7"), ("ਅੱਠ", "8"), ("ਨੌਂ", "9"), ("ਦਸ", "10"),
+    # Assamese number words
+    ("এজন", "1"), ("দুজন", "2"), ("তিনিজন", "3"), ("চাৰিজন", "4"), ("পাঁচজন", "5"),
+    ("এটা", "1"), ("দুই", "2"), ("তিনি", "3"), ("চাৰি", "4"), ("পাঁচ", "5"), ("ছয়", "6"),
+    # Tamil number words
+    ("ஒன்று", "1"), ("ஒரு", "1"), ("இரண்டு", "2"), ("இரு", "2"), ("மூன்று", "3"), ("நான்கு", "4"), ("ஐந்து", "5"), ("ஆறு", "6"),
+    # Telugu number words
+    ("ఒకటి", "1"), ("రెండు", "2"), ("మూడు", "3"), ("నాలుగు", "4"), ("అయిదు", "5"), ("ఐదు", "5"), ("ఆరు", "6"),
+)
+
+_MULTILINGUAL_MONTHS: Tuple[Tuple[str, str], ...] = (
+    ("जनवरी", "january"), ("फरवरी", "february"), ("मार्च", "march"), ("अप्रैल", "april"),
+    ("मई", "may"), ("जून", "june"), ("जुलाई", "july"), ("अगस्त", "august"),
+    ("सितंबर", "september"), ("सितम्बर", "september"), ("अक्टूबर", "october"), ("नवंबर", "november"), ("नवम्बर", "november"),
+    ("दिसंबर", "december"), ("दिसम्बर", "december"),
+    ("جنوری", "january"), ("فروری", "february"), ("مارچ", "march"), ("اپریل", "april"),
+    ("مئی", "may"), ("جون", "june"), ("جولائی", "july"), ("اگست", "august"),
+    ("ستمبر", "september"), ("اکتوبر", "october"), ("نومبر", "november"), ("دسمبر", "december"),
+    ("ਜਨਵਰੀ", "january"), ("ਫ਼ਰਵਰੀ", "february"), ("ਫਰਵਰੀ", "february"), ("ਮਾਰਚ", "march"), ("ਅਪ੍ਰੈਲ", "april"),
+    ("ਮਈ", "may"), ("ਜੂਨ", "june"), ("ਜੁਲਾਈ", "july"), ("ਅਗਸਤ", "august"),
+    ("ਸਤੰਬਰ", "september"), ("ਅਕਤੂਬਰ", "october"), ("ਨਵੰਬਰ", "november"), ("ਦਸੰਬਰ", "december"),
+    ("জানুৱাৰী", "january"), ("ফেব্ৰুৱাৰী", "february"), ("মাৰ্চ", "march"), ("এপ্ৰিল", "april"),
+    ("মে", "may"), ("জুন", "june"), ("জুলাই", "july"), ("আগষ্ট", "august"),
+    ("ছেপ্টেম্বৰ", "september"), ("অক্টোবৰ", "october"), ("নৱেম্বৰ", "november"), ("ডিচেম্বৰ", "december"),
+    ("ஜனவரி", "january"), ("பிப்ரவரி", "february"), ("மார்ச்", "march"), ("ஏப்ரல்", "april"),
+    ("மே", "may"), ("ஜூன்", "june"), ("ஜூலை", "july"), ("ஆகஸ்ட்", "august"),
+    ("செப்டம்பர்", "september"), ("அக்டோபர்", "october"), ("நவம்பர்", "november"), ("டிசம்பர்", "december"),
+    ("జనవరి", "january"), ("ఫిబ్రవరి", "february"), ("మార్చి", "march"), ("ఏప్రిల్", "april"),
+    ("మే", "may"), ("జూన్", "june"), ("జూలై", "july"), ("ఆగస్టు", "august"),
+    ("సెప్టెంబర్", "september"), ("అక్టోబర్", "october"), ("నవంబర్", "november"), ("డిసెంబర్", "december"),
+)
+
+_MULTILINGUAL_BOOKING_PHRASES: Tuple[Tuple[str, str], ...] = (
+    # Own vehicle / self-drive
+    ("अपनी गाड़ी से", "own vehicle"), ("अपनी कार से", "own vehicle"), ("खुद की कार", "own vehicle"),
+    ("اپنی گاڑی", "own vehicle"), ("ذاتی گاڑی", "own vehicle"), ("اپنی کار", "own vehicle"),
+    ("ਆਪਣੀ ਗੱਡੀ", "own vehicle"), ("ਆਪਣੀ ਕਾਰ", "own vehicle"),
+    ("নিজৰ গাড়ী", "own vehicle"), ("নিজৰ গাড়ীৰে", "own vehicle"),
+    ("சொந்த காரில்", "own vehicle"), ("சொந்த கார்", "own vehicle"), ("சொந்த வாகனத்தில்", "own vehicle"), ("சொந்த வாகனம்", "own vehicle"),
+    ("సొంత కారు", "own vehicle"), ("సొంత వాహనం", "own vehicle"),
+    # No hotel / stay exclusions
+    ("होटल नहीं चाहिए", "no hotel"), ("होटल नहीं", "no hotel"), ("बिना होटल", "no hotel"),
+    ("ہوٹل نہیں چاہیے", "no hotel"), ("ہوٹل نہیں", "no hotel"), ("بغیر ہوٹل", "no hotel"),
+    ("ਹੋਟਲ ਨਹੀਂ ਚਾਹੀਦਾ", "no hotel"), ("ਹੋਟਲ ਨਹੀਂ", "no hotel"), ("ਬਿਨਾਂ ਹੋਟਲ", "no hotel"),
+    ("হোটেল নালাগে", "no hotel"), ("হোটেল অবিহনে", "no hotel"),
+    ("ஹோட்டல் வேண்டாம்", "no hotel"),
+    ("హోటల్ అవసరం లేదు", "no hotel"), ("హోటల్ వద్దు", "no hotel"),
+    # Need hotel
+    ("होटल चाहिए", "need hotel"), ("होटल बुक", "need hotel"),
+    ("ہوٹل چاہیے", "need hotel"), ("ہوٹل بک", "need hotel"),
+    ("ਹੋਟਲ ਚਾਹੀਦਾ", "need hotel"), ("ਹੋਟਲ ਬੁੱਕ", "need hotel"),
+    ("হোটেল লাগে", "need hotel"), ("হোটেল বুক", "need hotel"),
+    ("ஹோட்டல் வேண்டும்", "need hotel"),
+    ("హోటల్ కావాలి", "need hotel"),
+    # No transport
+    ("परिवहन नहीं चाहिए", "no transport"), ("ट्रांसपोर्ट नहीं", "no transport"),
+    ("ٹرانسپورٹ نہیں", "no transport"), ("ٹکٹ نہیں چاہیے", "no transport"),
+    ("ਟਰਾਂਸਪੋਰਟ ਨਹੀਂ", "no transport"),
+    ("পৰিবহণ নালাগে", "no transport"),
+    ("போக்குவரத்து வேண்டாம்", "no transport"),
+    ("రవాణా అవసరం లేదు", "no transport"),
+    # Nights / Days / Pax / Budget
+    ("रातों के लिए", "nights"), ("रात के लिए", "nights"), ("रातें", "nights"), ("रात", "nights"),
+    ("راتوں کے لیے", "nights"), ("رات کے لیے", "nights"), ("راتیں", "nights"), ("رات", "nights"),
+    ("ਰਾਤਾਂ ਲਈ", "nights"), ("ਰਾਤ ਲਈ", "nights"), ("ਰਾਤਾਂ", "nights"), ("ਰਾਤ", "nights"),
+    ("ৰাতিৰ বাবে", "nights"), ("ৰাতি", "nights"),
+    ("இரவுகளுக்கு", "nights"), ("இரவுகள்", "nights"), ("இரவு", "nights"),
+    ("రాత్రులకు", "nights"), ("రాత్రులు", "nights"), ("రాత్రి", "nights"),
+    ("दिनों", "days"), ("दिन", "days"),
+    ("دنوں", "days"), ("دن", "days"),
+    ("ਦਿਨਾਂ", "days"), ("ਦਿਨ", "days"),
+    ("দিনৰ", "days"), ("দিন", "days"),
+    ("நாட்கள்", "days"), ("நாள்", "days"),
+    ("రోజులు", "days"), ("రోజు", "days"),
+    ("यात्री", "pilgrims"), ("लोग", "people"), ("सदस्य", "members"),
+    ("افراد", "people"), ("مسافر", "pilgrims"), ("یاتری", "pilgrims"),
+    ("ਲੋਕ", "people"), ("ਸ਼ਰਧਾਲੂ", "pilgrims"), ("ਯਾਤਰੀ", "pilgrims"),
+    ("লোক", "people"), ("জন লোক", "people"), ("যাত্ৰী", "pilgrims"),
+    ("பேர்", "people"), ("பயணிகள்", "pilgrims"), ("ஆட்கள்", "people"),
+    ("మంది", "people"), ("యాత్రికులు", "pilgrims"),
+    ("बजट", "budget"), ("रुपये", "inr"), ("रुपए", "inr"),
+    ("بجٹ", "budget"), ("روپے", "inr"),
+    ("ਬਜਟ", "budget"), ("ਰੁਪਏ", "inr"),
+    ("বাজেট", "budget"), ("টকা", "inr"),
+    ("பட்ஜெட்", "budget"), ("ரூபாய்", "inr"),
+    ("బడ్జెట్", "budget"), ("రూపాయలు", "inr"),
+    # Booking triggers / hotel tiers
+    ("बुकिंग शुरू करें", "proceed to booking"), ("बुक करें", "book now"), ("बुकिंग करें", "book now"),
+    ("بکنگ شروع کریں", "proceed to booking"), ("بک کریں", "book now"),
+    ("ਬੁਕਿੰਗ ਸ਼ੁਰੂ ਕਰੋ", "proceed to booking"), ("ਬੁੱਕ ਕਰੋ", "book now"),
+    ("বুকিং আৰম্ভ কৰক", "proceed to booking"), ("বুক কৰক", "book now"),
+    ("முன்பதிவு செய்யுங்கள்", "proceed to booking"),
+    ("బుకింగ్ ప్రారంభించండి", "proceed to booking"), ("బుక్ చేయండి", "book now"),
+    ("बजट होटल", "budget hotel"), ("लक्जरी होटल", "luxury hotel"), ("लक्ज़री होटल", "luxury hotel"),
+    ("स्टैंडर्ड होटल", "standard hotel"), ("बदलो", "change"), ("बदलें", "change"),
+    ("تبدیل کریں", "change"), ("بدلو", "change"),
+    ("ਬਦਲੋ", "change"), ("সলনি কৰক", "change"), ("மாற்றுங்கள்", "change"), ("మార్చండి", "change"),
+)
+
+
+def canonicalize_booking_text(text: str) -> str:
+    """
+    Produces an ASCII-normalized canonical English projection alongside original ASCII tokens
+    for deterministic intent classification & structured slot extraction across
+    English, Hindi, Urdu, Punjabi, Assamese, Tamil, and Telugu.
+    Never modifies the original user_text passed to UI or final reply generation.
+    """
+    if not text or not isinstance(text, str):
+        return ""
+
+    out = normalize_unicode_digits(text.strip())
+
+    # Preserve compound place names before handling postpositions
+    for src, target in sorted(MULTILINGUAL_PLACE_ALIASES, key=lambda item: len(item[0]), reverse=True):
+        if src in out:
+            out = out.replace(src, f" {target} ")
+
+    # Convert postpositional origin/destination structures for known place names only
+    # (prevents instrumental postpositions like "train से" from becoming "from ...").
+    _PLACE_CAND_RE = (
+        r"(?:new delhi|jammu|delhi|mumbai|pune|chandigarh|amritsar|hyderabad|"
+        r"chennai|bangalore|guwahati|kolkata|jaipur|lucknow|patna|bhopal|haridwar|srinagar|katra|patnitop|shiv khori)"
+    )
+    out = re.sub(
+        rf"\b({_PLACE_CAND_RE})\s*(?:से|سے|توں|ਤੋਂ|ৰ\s*পৰা|পৰা|விலிருந்து|இலிருந்து|யிலிருந்து|இருந்து|నుండి|నుంచి)(?=\s|$|[.,!?،])",
+        r" from \1 ",
+        out,
+        flags=re.IGNORECASE,
+    )
+    out = re.sub(
+        rf"\b({_PLACE_CAND_RE})\s*(?:के\s+लिए|को|تک|लई|ਲਈ|লৈ|வுக்கு|க்கு|కు|కి)(?=\s|$|[.,!?،])",
+        r" to \1 ",
+        out,
+        flags=re.IGNORECASE,
+    )
+
+    # Localized months, number words, multipliers & booking phrases
+    for src, target in sorted(_MULTILINGUAL_MONTHS, key=lambda item: len(item[0]), reverse=True):
+        if src in out:
+            out = out.replace(src, f" {target} ")
+
+    for src, target in sorted(_MULTILINGUAL_NUMBER_WORDS, key=lambda item: len(item[0]), reverse=True):
+        if src in out:
+            out = out.replace(src, f" {target} ")
+
+    # Normalize "<digits> thousand/hazar/hazaar" and "lakh" multipliers cleanly
+    out = re.sub(
+        r"\b(\d+(?:\.\d+)?)\s*(?:हजार|हज़ार|ہزار|ਹਜ਼ਾਰ|হাজাৰ|ஆயிரம்|వేలు|వేల)(?=\s|$|[.,!?،])",
+        lambda m: str(int(float(m.group(1)) * 1000)),
+        out,
+    )
+    out = re.sub(
+        r"\b(\d+(?:\.\d+)?)\s*(?:लाख|لکھ|لاکھ|ਲੱਖ|লাখ|லட்சம்|లక్ష|లక్షలు)(?=\s|$|[.,!?،])",
+        lambda m: str(int(float(m.group(1)) * 100000)),
+        out,
+    )
+
+    for src, target in sorted(_MULTILINGUAL_BOOKING_PHRASES, key=lambda item: len(item[0]), reverse=True):
+        if src in out:
+            out = out.replace(src, f" {target} ")
+
+    for src, target in sorted(MULTILINGUAL_CONCEPT_ALIASES, key=lambda item: len(item[0]), reverse=True):
+        if src in out:
+            out = out.replace(src, f" {target} ")
+
+    # Clean up redundant Assamese/Tamil/Telugu suffix particles leftover after token mapping (e.g. "15 december-t" or "katra में")
+    out = re.sub(r"\b(\d+)\s*(?:जन|জন)(?=\s|$|[.,!?،])", r"\1 people", out)
+    return " ".join(out.split())

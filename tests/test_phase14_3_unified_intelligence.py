@@ -57,9 +57,11 @@ class TestPhase14_3_UnifiedIntelligence(unittest.TestCase):
         get_connecting_journey_engine()
 
     def setUp(self):
+        llm_circuit_breaker.reset()
         self.session_ids_to_clean: List[str] = []
 
     def tearDown(self):
+        llm_circuit_breaker.reset()
         for sid in self.session_ids_to_clean:
             try:
                 session_store.delete_session(sid)
@@ -140,21 +142,24 @@ class TestPhase14_3_UnifiedIntelligence(unittest.TestCase):
 
     def test_a4_circuit_breaker_fast_fail_execution(self):
         """Verifies that an OPEN circuit breaker bypasses network calls and sets execution metadata."""
-        # Trip the breaker manually
-        llm_circuit_breaker.record_failure("Simulated connection timeout 1")
-        llm_circuit_breaker.record_failure("Simulated connection timeout 2")
-        self.assertEqual(llm_circuit_breaker.current_state, CircuitState.OPEN)
+        try:
+            # Trip the breaker manually
+            llm_circuit_breaker.record_failure("Simulated connection timeout 1")
+            llm_circuit_breaker.record_failure("Simulated connection timeout 2")
+            self.assertEqual(llm_circuit_breaker.current_state, CircuitState.OPEN)
 
-        sid = self._create_session()
-        t0 = time.perf_counter()
-        res = central_agent.process_conversational_turn(
-            "What is the official phone helpline for Shri Mata Vaishno Devi Shrine Board?", session_id=sid
-        )
-        latency_ms = (time.perf_counter() - t0) * 1000.0
+            sid = self._create_session()
+            t0 = time.perf_counter()
+            res = central_agent.process_conversational_turn(
+                "What is the official phone helpline for Shri Mata Vaishno Devi Shrine Board?", session_id=sid
+            )
+            latency_ms = (time.perf_counter() - t0) * 1000.0
 
-        self.assertLess(latency_ms, 500.0, f"Expected fast-fail < 500ms, took {latency_ms:.2f}ms")
-        self.assertEqual(res["circuit_breaker_state"], CircuitState.OPEN)
-        self.assertTrue(len(res["reply"]) > 20)
+            self.assertLess(latency_ms, 500.0, f"Expected fast-fail < 500ms, took {latency_ms:.2f}ms")
+            self.assertEqual(res["circuit_breaker_state"], CircuitState.OPEN)
+            self.assertTrue(len(res["reply"]) > 20)
+        finally:
+            llm_circuit_breaker.reset()
 
     # =========================================================================
     # SUITE B: Latency Benchmarks & Sub-Second Fast Paths

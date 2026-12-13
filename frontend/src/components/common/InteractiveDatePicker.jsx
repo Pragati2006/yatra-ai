@@ -108,7 +108,7 @@ export default function InteractiveDatePicker({
   const hotelNights = Math.max(1, durationDays - 1);
 
   const applyPreset = (days) => {
-    const start = departureDate || new Date(2026, 10, 25);
+    const start = departureDate || today;
     const end = new Date(start);
     end.setDate(end.getDate() + (days - 1));
     setReturnDate(end);

@@ -11533,61 +11533,37 @@ def _synthesize_partial_fallback(
 
 
         "recommendation": state.get("recommendation"),
-
-
-
-
-
-
-
         "action": captured_action,
-
-
-
-
-
-
-
         "hotel": captured_hotel or state.get("hotel"),
-
-
-
-
-
-
-
         "budget_evaluation": captured_budget or state.get("budget_evaluation"),
-
-
-
-
-
-
-
         "knowledge_sources": captured_sources or [],
-
-
-
-
-
-
-
         "last_tourism_place": detected_place,
-
-
-
-
-
-
-
         "last_itinerary_context": last_itinerary_context or state.get("last_itinerary_context"),
-
-
-
-
-
-
-
+        **(
+            (lambda bh: {
+                "booking_handoff": bh,
+                "bookingHandoff": bh,
+                "prefilled_fields": bh["prefilled_fields"],
+                "missing_fields": bh["missing_fields"],
+                "selected_option": bh.get("selected_option"),
+                "pilgrims": bh.get("pilgrims"),
+                "primary_contact": bh.get("primary_contact"),
+                "hotel_selected": bh.get("hotel_selected"),
+                "transport_selected": bh.get("transport_selected"),
+                "own_vehicle": bh.get("own_vehicle"),
+            })(
+                conversation_state.build_canonical_booking_handoff(
+                    session_data={"session_id": session_id, "state": state},
+                    req_override=req,
+                    plan_data=captured_plan or state.get("pending_options"),
+                    selected_hotel=captured_hotel or state.get("hotel"),
+                    itinerary=captured_itinerary or state.get("itinerary"),
+                    budget_evaluation=captured_budget or state.get("budget_evaluation"),
+                )
+            )
+            if captured_action == "NAVIGATE_TO_BOOKING"
+            else {}
+        ),
         "source": "central_agent_langchain",
 
 
@@ -13290,7 +13266,7 @@ def process_conversational_turn(
                     if (
                         _synth_llm is not None
                         and hasattr(_synth_llm, "invoke")
-                        and llm_circuit_breaker.can_attempt()
+                        and (llm is not None or llm_circuit_breaker.can_attempt())
                         and len(_raw_reply) >= 20
                     ):
                         try:
@@ -14069,13 +14045,35 @@ def _process_conversational_turn_impl(
 
     sid = session["session_id"]
 
-    # Detect intent before mutating state to ensure pure informational queries do not contaminate trip requirements
+    # Detect intent using canonicalized multilingual text; run structured extraction for ALL
+    # planning, transport/hotel/date changes, and booking turns (skipping only pure greetings/info/FAQ).
     early_intent = conversation_agent.detect_intent(user_text)
 
-    if early_intent in ("TRIP_PLANNING", "BOOKING_INTENT", "BOOKING", "UNKNOWN"):
+    if early_intent not in (
+        "GREETING",
+        "ACKNOWLEDGMENT",
+        "HELP",
+        "TOURISM",
+        "WEATHER",
+        "ALTITUDE_GUIDANCE",
+        "TREKKING_GUIDANCE",
+        "MY_BOOKINGS",
+        "LIVE_TRAIN_STATUS",
+    ):
         updated_session = conversation_state.update_conversation_state(user_text, current_state=session)
-        merged_req = updated_session.get("state", {}).get("requirements", {})
-        session_store.update_session(sid, updates={"requirements": merged_req})
+        updated_st = updated_session.get("state", {})
+        merged_req = updated_st.get("requirements", {})
+        session_updates = {"requirements": merged_req}
+        for amb_key in ("pending_ambiguity", "pending_date_ambiguity", "pending_transport_ambiguity", "pending_duration_conflict"):
+            if amb_key in updated_st:
+                session_updates[amb_key] = updated_st[amb_key]
+                session["state"][amb_key] = updated_st[amb_key]
+        if merged_req.get("_invalidated_transport"):
+            session_updates["selected_options"] = updated_st.get("selected_options", {})
+            session_updates["pending_options"] = updated_st.get("pending_options", [])
+            session["state"]["selected_options"] = session_updates["selected_options"]
+            session["state"]["pending_options"] = session_updates["pending_options"]
+        session_store.update_session(sid, updates=session_updates)
         session["state"]["requirements"] = merged_req
         current_request = merged_req
     else:
@@ -16941,61 +16939,37 @@ def _execute_llm_tool_calling_turn(
 
 
         "recommendation": captured_recommendation or state.get("recommendation"),
-
-
-
-
-
-
-
         "action": captured_action,
-
-
-
-
-
-
-
         "hotel": captured_hotel or state.get("hotel"),
-
-
-
-
-
-
-
         "budget_evaluation": captured_budget or state.get("budget_evaluation"),
-
-
-
-
-
-
-
         "knowledge_sources": captured_sources,
-
-
-
-
-
-
-
         "last_tourism_place": detected_place,
-
-
-
-
-
-
-
         "last_itinerary_context": last_itinerary_context or state.get("last_itinerary_context"),
-
-
-
-
-
-
-
+        **(
+            (lambda bh: {
+                "booking_handoff": bh,
+                "bookingHandoff": bh,
+                "prefilled_fields": bh["prefilled_fields"],
+                "missing_fields": bh["missing_fields"],
+                "selected_option": bh.get("selected_option"),
+                "pilgrims": bh.get("pilgrims"),
+                "primary_contact": bh.get("primary_contact"),
+                "hotel_selected": bh.get("hotel_selected"),
+                "transport_selected": bh.get("transport_selected"),
+                "own_vehicle": bh.get("own_vehicle"),
+            })(
+                conversation_state.build_canonical_booking_handoff(
+                    session_data={"session_id": sid, "state": state},
+                    req_override=current_request,
+                    plan_data=captured_plan or state.get("pending_options"),
+                    selected_hotel=captured_hotel or state.get("hotel"),
+                    itinerary=captured_itinerary or state.get("itinerary"),
+                    budget_evaluation=captured_budget or state.get("budget_evaluation"),
+                )
+            )
+            if captured_action == "NAVIGATE_TO_BOOKING"
+            else {}
+        ),
         "source": "central_agent_langchain",
 
 

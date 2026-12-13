@@ -4,6 +4,8 @@
  * without any external npm dependencies.
  */
 
+import { getLocalTodayIsoDate } from './bookingDates.js';
+
 export function generatePilgrimPassPDF(bookingData, bookingSummary = {}) {
   const tr = bookingSummary?.option?.transport || bookingSummary?.option?.flight || {};
   const slot = bookingSummary?.option?.slot || {};
@@ -12,7 +14,7 @@ export function generatePilgrimPassPDF(bookingData, bookingSummary = {}) {
   const bid = String(bookingData?.booking_id || 'VD-RPA-DEMO').replace(/[^\w-]/g, '');
   const userName = String(bookingData?.user_name || bookingData?.email || 'Registered Pilgrim Devotee');
   const pax = String(bookingData?.pax_count || bookingSummary?.pax || 1);
-  const slotDate = String(bookingData?.slot_date || slot.slot_date || '2026-10-20');
+  const slotDate = String(bookingData?.slot_date || slot.slot_date || getLocalTodayIsoDate());
   const category = String(bookingData?.category || slot.category || 'Normal Darshan');
   const slotTime = String(bookingData?.slot_time || slot.slot_time || 'Morning Slot (06:00)');
   const origin = bookingSummary?.origin || 'Origin Pending';

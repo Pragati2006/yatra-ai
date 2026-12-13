@@ -97,7 +97,7 @@ _TOURISM_QUESTION_PATTERNS = [
 
 # Words after "from" that are destinations, trek landmarks or grammar, not origin cities.
 _FROM_ORIGIN_STOPWORDS = {
-    "the", "a", "an", "my", "our", "here", "there", "home", "katra", "jammu",
+    "the", "a", "an", "my", "our", "here", "there", "home", "katra",
     "bhawan", "next", "this", "last", "for", "with", "by", "in", "during",
     "and", "to", "or", "there", "here", "banganga", "ban ganga", "ardhkuwari",
     "adhkuwari", "sanjichhat", "bhairon", "bhairavnath", "himkoti", "tarakote",
@@ -373,8 +373,8 @@ def detect_intent(user_text):
       - 'UNKNOWN'          : ambiguous; default to TRIP_PLANNING to preserve existing behaviour
     """
     t = (user_text or "").strip()
-    from agents.multilingual_canonicalizer import augment_query_for_routing
-    tl = augment_query_for_routing(t).lower()
+    from agents.multilingual_canonicalizer import canonicalize_booking_text
+    tl = canonicalize_booking_text(t).lower()
 
     # 1. Informational questions about how to book -> treat as tourism info
     for pat in _BOOKING_INFO_PATTERNS:

@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { AlertTriangle, CheckCircle2, Ticket, Download, Printer, RefreshCw, ArrowRight, Loader2 } from 'lucide-react';
 import { generatePilgrimPassPDF, downloadPilgrimPassPDF } from '../utils/pdfGenerator';
 import { fetchBookingPdf } from '../services/api';
+import { getLocalTodayIsoDate } from '../utils/bookingDates';
 import { useLanguage } from '../i18n/LanguageContext';
 
 export default function BookingConfirmation({ confirmationData, bookingSummary, onReturnHome, onStartNewBooking }) {
@@ -60,7 +61,7 @@ export default function BookingConfirmation({ confirmationData, bookingSummary, 
   const depTime = ownVehicle
     ? 'Self-Drive'
     : (!transportSelected ? 'Self-Arranged' : (tr.departure_time || 'Check schedule'));
-  const travelDate = tr.travel_date || tripRequest?.start_date || '2026-10-20';
+  const travelDate = tr.travel_date || tripRequest?.start_date || getLocalTodayIsoDate();
   const slotCategory = slot.category || confirmationData.category || 'Normal Darshan';
   const slotTime = slot.slot_time || confirmationData.slot_time || 'General Queue (RFID Card)';
   const hotelName = !hotelSelected ? 'Self-arranged lodging (₹0)' : (hotel ? hotel.name : 'Self-arranged Katra stay');

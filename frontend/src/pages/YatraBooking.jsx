@@ -36,6 +36,13 @@ import {
   BOOKING_TRANSPORT_CATEGORIES,
   filterBookingTransportsByCategory,
 } from '../utils/flightCatalog.js';
+import {
+  evaluateDraftTravelDate,
+  getLocalTodayIsoDate,
+} from '../utils/bookingDates.js';
+import {
+  normalizeChatBookingHandoff,
+} from '../utils/bookingHandoff.js';
 
 const STEPS = [
   { id: 1, label: '1. Preferences' },
@@ -173,9 +180,18 @@ export default function YatraBooking({
   });
 
   const [prefilledFields, setPrefilledFields] = useState(() => {
-    const raw = initialSearchParams?.prefilled_fields || initialSearchParams?.booking_handoff?.prefilled_fields || [];
+    const raw = initialSearchParams?.prefilled_fields || initialSearchParams?.prefilledFields || initialSearchParams?.booking_handoff?.prefilled_fields || [];
     return new Set(Array.isArray(raw) ? raw : []);
   });
+  const [fieldSources, setFieldSources] = useState(() => (
+    initialSearchParams?.fieldSources || initialSearchParams?.field_sources || initialSearchParams?.booking_handoff?.field_sources || {}
+  ));
+  const [missingHandoffFields, setMissingHandoffFields] = useState(() => (
+    initialSearchParams?.missingFields || initialSearchParams?.missing_fields || initialSearchParams?.booking_handoff?.missing_fields || []
+  ));
+  const [handoffAmbiguities, setHandoffAmbiguities] = useState(() => (
+    initialSearchParams?.ambiguities || initialSearchParams?.booking_handoff?.ambiguities || []
+  ));
 
   // Accommodation State
   const [hotels, setHotels] = useState([]);
@@ -203,6 +219,12 @@ export default function YatraBooking({
   const dateRequeryInFlightRef = React.useRef(false);
 
   const deriveHotelNights = (reqObj = tripRequest) => {
+    if (reqObj?.hotel_nights !== undefined && reqObj?.hotel_nights !== null && reqObj?.hotel_nights !== '') {
+      const explicitNights = parseInt(reqObj.hotel_nights, 10);
+      if (Number.isFinite(explicitNights) && explicitNights >= 0) {
+        return explicitNights;
+      }
+    }
     const days = parseInt(reqObj?.duration_days ?? reqObj?.duration, 10);
     return Math.max(1, (Number.isFinite(days) && days > 0 ? days : 4) - 1);
   };
@@ -232,10 +254,11 @@ export default function YatraBooking({
       const req = {
         origin: params.origin || (result.request?.origin || ''),
         pax: params.pax || 2,
-        start_date: params.startDate || '2026-10-20',
+        start_date: params.startDate || getLocalTodayIsoDate(),
         mode: params.mode || 'any',
         category: params.category || 'Normal Darshan',
         duration_days: params.duration || 4,
+        hotel_nights: params.hotelNights ?? result.request?.hotel_nights ?? tripRequest?.hotel_nights ?? null,
         total_budget: params.total_budget || null,
         budget_type: params.budget_type || 'total',
         budget_per_person: params.budget_per_person || null,
@@ -248,6 +271,7 @@ export default function YatraBooking({
         pilgrims: params.pilgrims || pilgrims,
         primary_contact: params.primaryContact || primaryContact,
         ...result.request,
+        hotel_nights: params.hotelNights ?? result.request?.hotel_nights ?? tripRequest?.hotel_nights ?? null,
       };
       setTripRequest(req);
 
@@ -359,6 +383,9 @@ export default function YatraBooking({
       phone: activeUser?.phone || '',
     });
     setPrefilledFields(new Set());
+    setFieldSources({});
+    setMissingHandoffFields([]);
+    setHandoffAmbiguities([]);
   };
 
   const applyNavPayload = (payload) => {
@@ -366,19 +393,20 @@ export default function YatraBooking({
     bookingCompletedRef.current = false;
     setConfirmationData(null);
     setResumableDraftNotice(null);
+    const norm = normalizeChatBookingHandoff(payload);
     if (payload.planningMode) {
       setPlanningMode(payload.planningMode);
-    } else if (payload.sessionId || payload.request || payload.itinerary || payload.options || payload.queryText || payload.selected_transport) {
+    } else if (payload.sessionId || norm.request || norm.itinerary || norm.options || payload.queryText || norm.selectedTransport) {
       setPlanningMode('form');
     }
-    if (payload.sessionId) {
-      setSessionId(payload.sessionId);
+    if (norm.sessionId) {
+      setSessionId(norm.sessionId);
     }
-    if (payload.planVersion) {
-      setPlanVersion(payload.planVersion);
+    if (norm.planVersion) {
+      setPlanVersion(norm.planVersion);
     }
-    if (payload.itinerary) {
-      setItineraryDays(payload.itinerary);
+    if (norm.itinerary) {
+      setItineraryDays(norm.itinerary);
     }
     if (payload.feasible_places) {
       setFeasiblePlaces(payload.feasible_places);
@@ -386,34 +414,34 @@ export default function YatraBooking({
     if (payload.infeasible_places) {
       setInfeasiblePlaces(payload.infeasible_places);
     }
-    if (payload.sightseeing_choice) {
-      setSightseeingChoice(payload.sightseeing_choice);
+    if (norm.sightseeingChoice) {
+      setSightseeingChoice(norm.sightseeingChoice);
     }
-    if (payload.request) {
-      setTripRequest(payload.request);
+    if (norm.request) {
+      setTripRequest(norm.request);
     }
-    if (payload.options && Array.isArray(payload.options) && payload.options.length > 0) {
-      setAvailableOptions(payload.options);
-      if (payload.selected_option) {
-        const matched = payload.options.find((o) => isOptionEqual(o, payload.selected_option));
-        setSelectedOption(matched || payload.selected_option);
+    if (norm.options && Array.isArray(norm.options) && norm.options.length > 0) {
+      setAvailableOptions(norm.options);
+      if (norm.selected_option) {
+        const matched = norm.options.find((o) => isOptionEqual(o, norm.selected_option));
+        setSelectedOption(matched || norm.selected_option);
       } else {
-        setSelectedOption(payload.options[0]);
+        setSelectedOption(norm.options[0]);
       }
-    } else if (payload.selected_option) {
-      setSelectedOption(payload.selected_option);
-    } else if (payload.selected_transport) {
-      const tr = payload.selected_transport;
+    } else if (norm.selected_option) {
+      setSelectedOption(norm.selected_option);
+    } else if (norm.selectedTransport) {
+      const tr = norm.selectedTransport;
       const wrappedOption = tr.transport || tr.flight
         ? tr
         : {
             transport: tr,
             slot: {
               category: tripRequest?.category || 'Normal Darshan',
-              slot_date: tripRequest?.start_date || '2026-10-20',
+              slot_date: norm.startDate || tripRequest?.start_date || getLocalTodayIsoDate(),
               price: 0,
             },
-            total_price: Number(tr.pricePerPerson || 0) * Math.max(1, parseInt(tripRequest?.pax || pilgrims.length || 1, 10)),
+            total_price: Number(tr.pricePerPerson || 0) * Math.max(1, parseInt(norm.pax || tripRequest?.pax || pilgrims.length || 1, 10)),
           };
       setSelectedOption(wrappedOption);
       if (availableOptions.length === 0) {
@@ -427,58 +455,36 @@ export default function YatraBooking({
         }));
       }
     }
-    if (payload.hotel) {
-      setSelectedHotel(payload.hotel);
+    if (norm.selectedHotel) {
+      setSelectedHotel(norm.selectedHotel);
     }
-    if (payload.budget_evaluation) {
-      setBudgetEvaluation(payload.budget_evaluation);
+    if (norm.budget_evaluation) {
+      setBudgetEvaluation(norm.budget_evaluation);
     }
-    if (payload.hotelSelected !== undefined) {
-      setIncludeHotel(payload.hotelSelected);
-    } else if (payload.hotel_selected !== undefined) {
-      setIncludeHotel(payload.hotel_selected);
-    } else if (payload.booking_handoff?.hotel_selected !== undefined) {
-      setIncludeHotel(payload.booking_handoff.hotel_selected);
-    }
+    setIncludeHotel(norm.hotelSelected);
+    setIncludeTransport(norm.transportSelected);
+    setOwnVehicle(norm.ownVehicle);
 
-    if (payload.transportSelected !== undefined) {
-      setIncludeTransport(payload.transportSelected);
-    } else if (payload.transport_selected !== undefined) {
-      setIncludeTransport(payload.transport_selected);
-    } else if (payload.booking_handoff?.transport_selected !== undefined) {
-      setIncludeTransport(payload.booking_handoff.transport_selected);
+    if (Array.isArray(norm.pilgrims) && norm.pilgrims.length > 0) {
+      setPilgrims(norm.pilgrims);
+    } else if (norm.pax && norm.pax > 0) {
+      const sized = [];
+      for (let i = 0; i < norm.pax; i++) {
+        sized.push({ full_name: i === 0 ? (norm.primaryContact?.name || '') : '', age: '', gender: 'Male' });
+      }
+      setPilgrims(sized);
     }
-
-    if (payload.ownVehicle !== undefined) {
-      setOwnVehicle(payload.ownVehicle);
-    } else if (payload.own_vehicle !== undefined) {
-      setOwnVehicle(payload.own_vehicle);
-    } else if (payload.booking_handoff?.own_vehicle !== undefined) {
-      setOwnVehicle(payload.booking_handoff.own_vehicle);
+    if (norm.primaryContact && (norm.primaryContact.name || norm.primaryContact.email || norm.primaryContact.phone)) {
+      setPrimaryContact(norm.primaryContact);
     }
-
-    if (Array.isArray(payload.pilgrims) && payload.pilgrims.length > 0) {
-      setPilgrims(payload.pilgrims);
-    } else if (Array.isArray(payload.booking_handoff?.pilgrims) && payload.booking_handoff.pilgrims.length > 0) {
-      setPilgrims(payload.booking_handoff.pilgrims);
-    }
-
-    if (payload.primaryContact) {
-      setPrimaryContact(payload.primaryContact);
-    } else if (payload.primary_contact) {
-      setPrimaryContact(payload.primary_contact);
-    } else if (payload.booking_handoff?.primary_contact) {
-      setPrimaryContact(payload.booking_handoff.primary_contact);
-    }
-
-    if (payload.prefilledFields || payload.prefilled_fields || payload.booking_handoff?.prefilled_fields) {
-      const raw = payload.prefilledFields || payload.prefilled_fields || payload.booking_handoff?.prefilled_fields;
-      setPrefilledFields(new Set(Array.isArray(raw) ? raw : []));
-    }
+    setPrefilledFields(new Set(norm.prefilledFields || []));
+    setFieldSources(norm.fieldSources || {});
+    setMissingHandoffFields(norm.missingFields || []);
+    setHandoffAmbiguities(norm.ambiguities || []);
 
     if (payload.step) {
       setCurrentStep(payload.step);
-    } else if ((payload.options && payload.options.length > 0) || (payload.itinerary && payload.itinerary.length > 0)) {
+    } else if (!norm.clarificationRequired && norm.origin && norm.startDate && ((norm.options && norm.options.length > 0) || (norm.itinerary && norm.itinerary.length > 0))) {
       setCurrentStep(2);
     }
   };
@@ -531,10 +537,16 @@ export default function YatraBooking({
       if (draft.currentStep && Number(draft.currentStep) > 1 && Number(draft.currentStep) < 4) {
         setCurrentStep(draft.currentStep);
       }
+      const draftCheck = evaluateDraftTravelDate(draft.tripRequest?.start_date);
+      if (draftCheck.isStalePast) {
+        setPlanRevisionNotice(draftCheck.notice);
+      }
       setResumableDraftNotice({
         origin: draft.tripRequest?.origin || 'Not set',
         pax: draft.tripRequest?.pax || draft.pilgrims?.length || 1,
         step: draft.currentStep || 1,
+        isStaleDate: draftCheck.isStalePast,
+        staleDate: draftCheck.isStalePast ? draftCheck.date : null,
       });
     } else if (ownerChanged) {
       setResumableDraftNotice(null);
@@ -678,7 +690,7 @@ export default function YatraBooking({
     setLoading(true);
     setErrorMsg('');
     try {
-      const checkIn = tripRequest?.start_date || '2026-10-20';
+      const checkIn = tripRequest?.start_date || getLocalTodayIsoDate();
       const data = await getAccommodation({
         check_in_date: checkIn,
         category: null,
@@ -820,12 +832,28 @@ export default function YatraBooking({
         });
       }
 
-      const userName = activeUser.name || activeUser.email || activeUser.phone || 'Devotee';
-      const formattedPilgrims = pilgrims && pilgrims.length > 0 ? pilgrims.map(p => ({
-        full_name: (p.full_name || '').trim() || 'Devotee',
-        age: parseInt(p.age, 10) || 30,
-        gender: p.gender || 'Male',
-      })) : [{ full_name: userName, age: 35, gender: 'Male' }];
+      const userName = activeUser.name || activeUser.email || activeUser.phone || 'Verified Devotee';
+      if (!pilgrims || pilgrims.length === 0) {
+        setErrorMsg('Please enter pilgrim details before confirming.');
+        setConfirming(false);
+        return;
+      }
+      const formattedPilgrims = [];
+      for (let i = 0; i < pilgrims.length; i++) {
+        const p = pilgrims[i];
+        const cleanName = (p.full_name || '').trim();
+        const ageNum = parseInt(p.age, 10);
+        if (!cleanName || isNaN(ageNum) || ageNum < 1 || ageNum > 125) {
+          setErrorMsg(`Please enter a valid full name and age (1-125) for Pilgrim ${i + 1} before confirming.`);
+          setConfirming(false);
+          return;
+        }
+        formattedPilgrims.push({
+          full_name: cleanName,
+          age: ageNum,
+          gender: p.gender || 'Male',
+        });
+      }
 
       const hasMinorPilgrim = formattedPilgrims.some((p) => Number(p.age) < 18);
       const hasAdultPilgrim = formattedPilgrims.some((p) => Number(p.age) >= 18);
@@ -840,7 +868,7 @@ export default function YatraBooking({
         pax: tripRequest?.pax || formattedPilgrims.length || 1,
         user_name: userName,
         hotel: selectedHotel,
-        hotel_nights: Math.max(1, (tripRequest?.duration_days || 4) - 1),
+        hotel_nights: deriveHotelNights(tripRequest),
         sightseeing_places: selectedPlaces.map((p) => p.name),
         human_authorized: true,
         session_id: sessionId,
@@ -870,7 +898,7 @@ export default function YatraBooking({
             await saveBooking({
               booking_id: data.booking_id,
               pax_count: tripRequest?.pax || formattedPilgrims.length || 1,
-              slot_date: selectedOption?.slot?.slot_date || tripRequest?.start_date || '2026-10-20',
+              slot_date: selectedOption?.slot?.slot_date || tripRequest?.start_date || getLocalTodayIsoDate(),
               category: selectedOption?.slot?.category || 'Normal Darshan',
               slot_time: selectedOption?.slot?.slot_time || 'Morning (06:00)',
               transport_mode: ownVehicle ? 'Own Vehicle' : (!includeTransport ? 'Self-arranged' : (selectedOption?.transport?.mode || 'Train')),
@@ -1629,13 +1657,14 @@ export default function YatraBooking({
                 initialValues={{
                   origin: tripRequest?.origin || '',
                   pax: tripRequest?.pax || pilgrims.length || 2,
-                  startDate: tripRequest?.start_date || '2026-10-20',
+                  startDate: tripRequest?.start_date || getLocalTodayIsoDate(),
                   returnDate: tripRequest?.return_date || '',
                   mode: tripRequest?.mode || 'any',
                   category: tripRequest?.category || 'Normal Darshan',
                   duration: tripRequest?.duration_days || 4,
+                  hotelNights: tripRequest?.hotel_nights ?? null,
                   budgetType: tripRequest?.budget_type || 'total',
-                  budgetAmount: tripRequest?.total_budget || 15000,
+                  budgetAmount: tripRequest?.total_budget ?? '',
                   travelStyle: tripRequest?.travel_style || 'balanced',
                   accommodationPreference: tripRequest?.accommodation_preference || 'Standard',
                   sightseeingChoice: sightseeingChoice || tripRequest?.sightseeing_choice || 'recommend',
@@ -1645,6 +1674,9 @@ export default function YatraBooking({
                   pilgrims: pilgrims,
                   primaryContact: primaryContact,
                   prefilledFields: prefilledFields,
+                  fieldSources: fieldSources,
+                  missingFields: missingHandoffFields,
+                  ambiguities: handoffAmbiguities,
                 }}
               />
             </div>
@@ -1659,6 +1691,7 @@ export default function YatraBooking({
                 selected_option: selectedOption,
                 options: availableOptions,
                 hotel: selectedHotel,
+                available_hotels: hotels.length > 0 ? hotels : CURATED_KATRA_ACCOMMODATIONS,
                 itinerary: itineraryDays,
                 feasible_places: feasiblePlaces,
                 infeasible_places: infeasiblePlaces,
@@ -1679,6 +1712,8 @@ export default function YatraBooking({
               planVersion={planVersion}
               planRevisionNotice={planRevisionNotice}
               onDatesChanged={handleDatesChanged}
+              onHotelChanged={handleSelectHotel}
+              onOptionSelected={handleSelectOption}
               onConfirmSelections={() => {
                 setCurrentStep(3);
                 window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -1854,7 +1889,7 @@ export default function YatraBooking({
                         if (hotels.length === 0) {
                           setLoading(true);
                           try {
-                            const checkIn = tripRequest?.start_date || '2026-10-20';
+                            const checkIn = tripRequest?.start_date || getLocalTodayIsoDate();
                             const data = await getAccommodation({
                               check_in_date: checkIn,
                               category: null,
@@ -1992,7 +2027,7 @@ export default function YatraBooking({
                 option: selectedOption,
                 pax: tripRequest?.pax || pilgrims.length || 1,
                 hotel: selectedHotel,
-                hotelNights: Math.max(1, (tripRequest?.duration_days || 4) - 1),
+                hotelNights: deriveHotelNights(tripRequest),
                 sightseeingPlaces: selectedPlaces,
                 feasiblePlaces: feasiblePlaces,
                 infeasiblePlaces: infeasiblePlaces,
@@ -2008,6 +2043,8 @@ export default function YatraBooking({
                 ownVehicle: ownVehicle,
               }}
               currentUser={activeUser}
+              onUpdatePilgrims={(nextList) => setPilgrims(nextList)}
+              onUpdatePrimaryContact={(nextContact) => setPrimaryContact(nextContact)}
               onRequireAuth={() => {
                 if (propOnRequireAuth) {
                   propOnRequireAuth();
@@ -2025,15 +2062,15 @@ export default function YatraBooking({
                 window.scrollTo({ top: 0, behavior: 'smooth' });
                 if (activeUser && confirmedResult?.booking_id) {
                   const bPrice = confirmedResult.total_price || selectedOption?.total_price || 0;
-                  const formattedPilgrims = pilgrims && pilgrims.length > 0 ? pilgrims.map(p => ({
-                    full_name: (p.full_name || '').trim() || 'Devotee',
-                    age: parseInt(p.age, 10) || 30,
+                  const formattedPilgrims = (pilgrims || []).filter((p) => (p.full_name || '').trim() && parseInt(p.age, 10) >= 1).map(p => ({
+                    full_name: p.full_name.trim(),
+                    age: parseInt(p.age, 10),
                     gender: p.gender || 'Male',
-                  })) : [{ full_name: activeUser?.name || 'Devotee', age: 35, gender: 'Male' }];
+                  }));
                   saveBooking({
                     booking_id: confirmedResult.booking_id,
                     pax_count: tripRequest?.pax || formattedPilgrims.length || 1,
-                    slot_date: selectedOption?.slot?.slot_date || tripRequest?.start_date || '2026-10-20',
+                    slot_date: selectedOption?.slot?.slot_date || tripRequest?.start_date || getLocalTodayIsoDate(),
                     category: selectedOption?.slot?.category || 'Normal Darshan',
                     slot_time: selectedOption?.slot?.slot_time || 'Morning (06:00)',
                     transport_mode: ownVehicle ? 'Own Vehicle' : (!includeTransport ? 'Self-arranged' : (selectedOption?.transport?.mode || 'Train')),
@@ -2057,7 +2094,7 @@ export default function YatraBooking({
                       pax_count: tripRequest?.pax || formattedPilgrims.length || 1,
                       origin: tripRequest?.origin || '',
                       destination: tripRequest?.destination || 'Katra (Shri Mata Vaishno Devi)',
-                      slot_date: selectedOption?.slot?.slot_date || tripRequest?.start_date || '2026-10-20',
+                      slot_date: selectedOption?.slot?.slot_date || tripRequest?.start_date || getLocalTodayIsoDate(),
                       return_date: tripRequest?.return_date,
                       duration: tripRequest?.duration_days,
                       category: selectedOption?.slot?.category || 'Normal Darshan',
@@ -2108,7 +2145,7 @@ export default function YatraBooking({
                 option: selectedOption,
                 pax: tripRequest?.pax || pilgrims.length || 1,
                 hotel: selectedHotel,
-                hotelNights: Math.max(1, (tripRequest?.duration_days || 4) - 1),
+                hotelNights: deriveHotelNights(tripRequest),
                 origin: tripRequest?.origin || '',
                 tripRequest: tripRequest,
                 pilgrims: pilgrims,

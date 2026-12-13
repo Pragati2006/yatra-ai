@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Check, Loader2, X, AlertTriangle, Edit3, Train, Building2, Mountain, Settings, ClipboardList, Calendar, Users, Info, Coins, ShieldCheck, Lock, RefreshCw, Printer, ArrowRight } from 'lucide-react';
 import { authorizePlan, startRPAWorkflow } from '../services/api';
+import { getLocalTodayIsoDate } from '../utils/bookingDates';
 import UserInterventionModal from './UserInterventionModal';
 
 const WORKFLOW_STAGES = [
@@ -112,6 +113,8 @@ export default function Authorization({
   onBack, 
   onNavigateToStep,
   onNavigateToConfirmation,
+  onUpdatePilgrims = null,
+  onUpdatePrimaryContact = null,
   currentUser = null,
   onRequireAuth = null,
   confirming: _confirming = false 
@@ -139,8 +142,45 @@ export default function Authorization({
     itineraryDays: _itineraryDays = [],
   } = bookingSummary;
 
-  const pilgrims = bookingSummary?.pilgrims || tripRequest?.pilgrims || [];
-  const primaryContact = bookingSummary?.primaryContact || tripRequest?.primary_contact || null;
+  const rawPilgrims = bookingSummary?.pilgrims || tripRequest?.pilgrims || [];
+  const [localPilgrims, setLocalPilgrims] = useState(() => {
+    const count = Math.max(1, parseInt(pax, 10) || rawPilgrims.length || 1);
+    const list = rawPilgrims.map((p) => ({
+      full_name: p.full_name || p.name || '',
+      age: p.age !== undefined && p.age !== null && String(p.age).trim() !== '' ? String(p.age) : '',
+      gender: p.gender || 'Male',
+    }));
+    while (list.length < count) {
+      list.push({ full_name: '', age: '', gender: 'Male' });
+    }
+    return list;
+  });
+  const pilgrims = localPilgrims;
+  const rawContact = bookingSummary?.primaryContact || tripRequest?.primary_contact || {};
+  const [localContact, setLocalContact] = useState(() => ({
+    name: rawContact?.name || '',
+    email: rawContact?.email || '',
+    phone: rawContact?.phone || '',
+  }));
+  const primaryContact = localContact;
+  const [showPilgrimEditor, setShowPilgrimEditor] = useState(() =>
+    localPilgrims.some((p) => !String(p.full_name || '').trim() || !String(p.age || '').trim())
+  );
+  const [pilgrimValidationError, setPilgrimValidationError] = useState('');
+
+  const handleStep3PilgrimChange = (idx, field, val) => {
+    setPilgrimValidationError('');
+    setLocalPilgrims((prev) => {
+      const next = prev.map((item, i) => (i === idx ? { ...item, [field]: val } : item));
+      if (onUpdatePilgrims) onUpdatePilgrims(next);
+      if (idx === 0 && field === 'full_name' && onUpdatePrimaryContact) {
+        const nextContact = { ...localContact, name: val };
+        setLocalContact(nextContact);
+        onUpdatePrimaryContact(nextContact);
+      }
+      return next;
+    });
+  };
   const ownVehicle = Boolean(bookingSummary?.ownVehicle || tripRequest?.own_vehicle);
   const transportSelected = bookingSummary?.transportSelected !== undefined ? bookingSummary.transportSelected : (tripRequest?.transport_selected !== undefined ? tripRequest.transport_selected : true);
   const hotelSelected = bookingSummary?.hotelSelected !== undefined ? bookingSummary.hotelSelected : (tripRequest?.hotel_selected !== undefined ? tripRequest.hotel_selected : true);
@@ -159,7 +199,7 @@ export default function Authorization({
   const isTrainTimetableUnverified = isTrain && (tr.timetable_verification?.status === 'unverified' || !tr.timetable_verification);
   const depTime = isTrainTimetableUnverified ? 'Check NTES (139)' : (tr.departure_time || (isBus ? '05:00 - 22:00 Window' : (isFlight ? 'Check flight' : 'Check schedule')));
   const arrTime = isTrainTimetableUnverified ? 'Check NTES (139)' : (tr.arrival_time || (isBus ? 'Regular departures' : (isFlight ? 'Confirm with airline' : 'Enquire at counter')));
-  const travelDate = tr.travel_date || tripRequest?.start_date || '2026-10-20';
+  const travelDate = tr.travel_date || tripRequest?.start_date || getLocalTodayIsoDate();
   const durationStr = !isFlight && !isTrainTimetableUnverified ? (tr.duration_str || (tr.duration_mins ? `${Math.floor(tr.duration_mins / 60)}h ${tr.duration_mins % 60}m` : null)) : null;
 
   // Fares segregation: never display unavailable airfare, train fare, or counter slab as confirmed ₹0
@@ -199,9 +239,41 @@ export default function Authorization({
   const withinBudget = targetBudget ? grandTotal <= targetBudget : null;
   const remainingBudget = targetBudget ? targetBudget - grandTotal : null;
 
+  const validateStep3Pilgrims = () => {
+    if (!localPilgrims || localPilgrims.length === 0) {
+      return 'At least 1 pilgrim record is required before authorization.';
+    }
+    const parsed = [];
+    for (let i = 0; i < localPilgrims.length; i++) {
+      const p = localPilgrims[i];
+      if (!String(p.full_name || '').trim()) {
+        return `Please enter the full legal name for Pilgrim ${i + 1} before confirming.`;
+      }
+      const ageNum = parseInt(p.age, 10);
+      if (isNaN(ageNum) || ageNum < 1 || ageNum > 125) {
+        return `Please enter a valid age (1–125) for Pilgrim ${i + 1} (${p.full_name}).`;
+      }
+      parsed.push({ ...p, ageNum });
+    }
+    const hasMinor = parsed.some((p) => p.ageNum < 18);
+    const hasAdult = parsed.some((p) => p.ageNum >= 18);
+    if (hasMinor && !hasAdult) {
+      return 'Under-18 unaccompanied bookings are restricted. Please include at least one adult pilgrim (18+).';
+    }
+    return '';
+  };
+
   const handleStartUnifiedBooking = async () => {
     if (rpaRunning) return;
-    
+
+    const pErr = validateStep3Pilgrims();
+    if (pErr) {
+      setShowPilgrimEditor(true);
+      setPilgrimValidationError(pErr);
+      setRpaError(pErr);
+      return;
+    }
+
     // Compulsory Authentication Check (Part 2)
     if (!currentUser) {
       if (onRequireAuth) {
@@ -450,20 +522,93 @@ export default function Authorization({
             </div>
             {pilgrims && pilgrims.length > 0 && (
               <div style={{ marginTop: '8px', paddingTop: '8px', borderTop: '1px dashed #E5D2AD' }}>
-                <div style={{ fontSize: '0.72rem', color: 'var(--burgundy)', fontWeight: 700, marginBottom: '4px' }}>
-                  Registered Devotees ({pilgrims.length}):
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '4px' }}>
+                  <div style={{ fontSize: '0.72rem', color: 'var(--burgundy)', fontWeight: 700 }}>
+                    Registered Devotees ({pilgrims.length}):
+                  </div>
+                  <button
+                    type="button"
+                    data-testid="toggle-step3-pilgrim-editor-btn"
+                    onClick={() => setShowPilgrimEditor((prev) => !prev)}
+                    style={{ background: 'none', border: 'none', color: 'var(--burgundy)', fontSize: '0.72rem', fontWeight: 700, cursor: 'pointer', textDecoration: 'underline', padding: 0 }}
+                  >
+                    {showPilgrimEditor ? 'Done Editing' : 'Edit / Complete Details'}
+                  </button>
                 </div>
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-                  {pilgrims.map((p, idx) => (
-                    <div key={idx} style={{ fontSize: '0.78rem', color: 'var(--text-dark)', display: 'flex', justifyContent: 'space-between' }}>
-                      <span><b>{idx + 1}. {p.full_name || `Pilgrim ${idx + 1}`}</b></span>
-                      <span style={{ color: 'var(--text-muted)' }}>Age: {p.age || '—'} · {p.gender || 'Not specified'}</span>
+                {!showPilgrimEditor ? (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                    {pilgrims.map((p, idx) => (
+                      <div key={idx} style={{ fontSize: '0.78rem', color: 'var(--text-dark)', display: 'flex', justifyContent: 'space-between' }}>
+                        <span><b>{idx + 1}. {p.full_name || `Pilgrim ${idx + 1} (Required)`}</b></span>
+                        <span style={{ color: 'var(--text-muted)' }}>Age: {p.age || '—'} · {p.gender || 'Not specified'}</span>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <div data-testid="step3-pilgrim-verification-card" style={{ display: 'flex', flexDirection: 'column', gap: '8px', marginTop: '6px' }}>
+                    {pilgrims.map((p, idx) => (
+                      <div key={idx} style={{ background: '#FAF8F5', border: '1px solid #E5D2AD', borderRadius: '8px', padding: '8px', display: 'grid', gridTemplateColumns: '2fr 80px 90px', gap: '6px', alignItems: 'center' }}>
+                        <input
+                          type="text"
+                          placeholder={`Pilgrim ${idx + 1} Full Name *`}
+                          value={p.full_name}
+                          onChange={(e) => handleStep3PilgrimChange(idx, 'full_name', e.target.value)}
+                          style={{ padding: '0.4rem 0.55rem', fontSize: '0.78rem' }}
+                        />
+                        <input
+                          type="number"
+                          min="1"
+                          max="125"
+                          placeholder="Age *"
+                          value={p.age}
+                          onChange={(e) => handleStep3PilgrimChange(idx, 'age', e.target.value)}
+                          style={{ padding: '0.4rem 0.5rem', fontSize: '0.78rem' }}
+                        />
+                        <select
+                          value={p.gender || 'Male'}
+                          onChange={(e) => handleStep3PilgrimChange(idx, 'gender', e.target.value)}
+                          style={{ padding: '0.4rem 0.45rem', fontSize: '0.78rem' }}
+                        >
+                          <option value="Male">Male</option>
+                          <option value="Female">Female</option>
+                          <option value="Other">Other</option>
+                        </select>
+                      </div>
+                    ))}
+                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '6px' }}>
+                      <input
+                        type="tel"
+                        placeholder="Contact Phone (Optional)"
+                        value={primaryContact?.phone || ''}
+                        onChange={(e) => {
+                          const next = { ...localContact, phone: e.target.value };
+                          setLocalContact(next);
+                          if (onUpdatePrimaryContact) onUpdatePrimaryContact(next);
+                        }}
+                        style={{ padding: '0.4rem 0.55rem', fontSize: '0.76rem' }}
+                      />
+                      <input
+                        type="email"
+                        placeholder="Contact Email (Optional)"
+                        value={primaryContact?.email || ''}
+                        onChange={(e) => {
+                          const next = { ...localContact, email: e.target.value };
+                          setLocalContact(next);
+                          if (onUpdatePrimaryContact) onUpdatePrimaryContact(next);
+                        }}
+                        style={{ padding: '0.4rem 0.55rem', fontSize: '0.76rem' }}
+                      />
                     </div>
-                  ))}
-                </div>
+                  </div>
+                )}
+                {pilgrimValidationError && (
+                  <div style={{ marginTop: '6px', padding: '6px 8px', background: '#FEE2E2', color: '#991B1B', borderRadius: '6px', fontSize: '0.74rem', fontWeight: 700 }}>
+                    {pilgrimValidationError}
+                  </div>
+                )}
                 {primaryContact && (primaryContact.name || primaryContact.phone || primaryContact.email) && (
                   <div style={{ marginTop: '6px', fontSize: '0.74rem', color: '#666', borderTop: '1px solid #F0ECE1', paddingTop: '4px' }}>
-                    Primary Contact: <b>{primaryContact.name}</b> {primaryContact.phone ? `· ${primaryContact.phone}` : ''} {primaryContact.email ? `· ${primaryContact.email}` : ''}
+                    Primary Contact: <b>{primaryContact.name || pilgrims[0]?.full_name || 'Primary Pilgrim'}</b> {primaryContact.phone ? `· ${primaryContact.phone}` : ''} {primaryContact.email ? `· ${primaryContact.email}` : ''}
                   </div>
                 )}
               </div>

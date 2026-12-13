@@ -772,7 +772,7 @@ export const getAccommodation = async (accommodationData = {}) => {
     method: 'POST',
     timeoutMs: DEFAULT_REQUEST_TIMEOUT_MS,
     body: {
-      check_in_date: accommodationData.check_in_date || '2026-10-20',
+      check_in_date: accommodationData.check_in_date || getApiIstDateString(),
       category: accommodationData.category || null,
       min_rooms: accommodationData.min_rooms || 1,
     },

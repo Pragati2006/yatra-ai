@@ -17,8 +17,12 @@ import {
   Trash2,
   AlertCircle,
   Sparkles,
+  SlidersHorizontal,
+  ChevronDown,
+  ChevronUp,
 } from 'lucide-react';
 import InteractiveDatePicker from './common/InteractiveDatePicker';
+import { getFieldStatusMeta } from '../utils/bookingHandoff';
 import { useLanguage } from '../i18n/LanguageContext';
 
 const POPULAR_HUBS = [
@@ -45,16 +49,29 @@ export default function TravelSearch({ onSearch, loading = false, initialValues 
   const [mode, setMode] = useState(initialValues.mode || 'any');
   const [category, setCategory] = useState(initialValues.category || 'Normal Darshan');
   const [duration, setDuration] = useState(initialValues.duration || initialValues.duration_days || 4);
-  const [budgetType, setBudgetType] = useState(initialValues.budget_type || 'total');
+  const [budgetType, setBudgetType] = useState(initialValues.budgetType || initialValues.budget_type || 'total');
   const [budgetAmount, setBudgetAmount] = useState(() => {
+    if (initialValues.budgetAmount !== undefined && initialValues.budgetAmount !== null && initialValues.budgetAmount !== '') {
+      return String(initialValues.budgetAmount);
+    }
     if (initialValues.total_budget) return String(initialValues.total_budget);
     if (initialValues.budget_per_person) return String(initialValues.budget_per_person);
     return '';
   });
-  const [travelStyle, setTravelStyle] = useState(initialValues.travel_style || 'balanced');
-  const [accommodationPreference, setAccommodationPreference] = useState(initialValues.accommodation_preference || 'Standard');
-  const [sightseeingChoice, setSightseeingChoice] = useState(initialValues.sightseeing_choice || 'recommend');
-  const [mobilityPreference, setMobilityPreference] = useState(initialValues.mobility_preference || 'Standard Walking Trek');
+  const [travelStyle, setTravelStyle] = useState(initialValues.travelStyle || initialValues.travel_style || 'balanced');
+  const [accommodationPreference, setAccommodationPreference] = useState(
+    initialValues.accommodationPreference || initialValues.accommodation_preference || 'Standard'
+  );
+  const [sightseeingChoice, setSightseeingChoice] = useState(
+    initialValues.sightseeingChoice || initialValues.sightseeing_choice || 'recommend'
+  );
+  const [mobilityPreference, setMobilityPreference] = useState(
+    initialValues.mobilityPreference || initialValues.mobility_preference || 'Standard Walking Trek'
+  );
+  const [showAdvancedPreferences, setShowAdvancedPreferences] = useState(false);
+  const [showStep1Pilgrims, setShowStep1Pilgrims] = useState(() =>
+    Array.isArray(initialValues.pilgrims) && initialValues.pilgrims.some((p) => (p.full_name || p.name) && p.age)
+  );
 
   // Flexible Service Preferences (Part 1)
   const [includeHotel, setIncludeHotel] = useState(
@@ -100,6 +117,26 @@ export default function TravelSearch({ onSearch, loading = false, initialValues 
     const raw = initialValues.prefilledFields || initialValues.prefilled_fields || [];
     return new Set(Array.isArray(raw) ? raw : []);
   });
+  const fieldSources = initialValues.fieldSources || initialValues.field_sources || {};
+  const missingFields = Array.isArray(initialValues.missingFields) ? initialValues.missingFields : [];
+  const ambiguities = Array.isArray(initialValues.ambiguities) ? initialValues.ambiguities : [];
+
+  const renderFieldStatusPill = (fieldKey) => {
+    const meta = getFieldStatusMeta(fieldKey, fieldSources, prefilledFields, ambiguities);
+    if (!meta.isPrefilled && !meta.isClarification && !meta.isMissing) return null;
+    if (meta.isMissing && !(missingFields.includes(fieldKey))) return null;
+    const bg = meta.isClarification ? '#FEF3C7' : (meta.isMissing ? '#FEE2E2' : undefined);
+    const color = meta.isClarification ? '#92400E' : (meta.isMissing ? '#991B1B' : undefined);
+    return (
+      <span
+        data-testid={`field-status-pill-${fieldKey}`}
+        className={meta.isPrefilled ? 'pill pill-gold' : 'pill'}
+        style={{ fontSize: '0.62rem', padding: '1px 6px', ...(bg ? { background: bg, color } : {}) }}
+      >
+        {meta.label}
+      </span>
+    );
+  };
 
   const [validationError, setValidationError] = useState('');
   const [duplicateWarning, setDuplicateWarning] = useState('');
@@ -193,7 +230,7 @@ export default function TravelSearch({ onSearch, loading = false, initialValues 
         age: p.age ? String(p.age) : '',
         gender: p.gender || 'Male',
       })));
-      setPax(initialValues.pilgrims.length);
+      setPax(Math.max(parseInt(initialValues.pax, 10) || 1, initialValues.pilgrims.length));
     }
     if (initialValues.prefilledFields || initialValues.prefilled_fields) {
       const raw = initialValues.prefilledFields || initialValues.prefilled_fields;
@@ -273,27 +310,41 @@ export default function TravelSearch({ onSearch, loading = false, initialValues 
       return;
     }
 
-    // Pilgrims validation (Part 3 & 4)
+    const needsIntercityOrigin = Boolean(includeTransport && !ownVehicle);
+    if (needsIntercityOrigin && !String(origin || '').trim()) {
+      setValidationError('Please enter your departure city (origin) to search intercity transport options.');
+      return;
+    }
+
+    // Pilgrims validation on Step 1: allow deferring blank personal details until Step 3 confirmation,
+    // while catching invalid ages or unaccompanied minors if already filled on Step 1.
     if (!pilgrims || pilgrims.length === 0) {
       setValidationError('At least 1 pilgrim is required.');
       return;
     }
 
+    const enteredPilgrims = [];
     for (let i = 0; i < pilgrims.length; i++) {
       const p = pilgrims[i];
-      if (!p.full_name || !p.full_name.trim()) {
-        setValidationError(`Please enter the full name for Pilgrim ${i + 1}.`);
-        return;
+      const hasName = Boolean(p.full_name && p.full_name.trim());
+      const hasAge = p.age !== undefined && p.age !== null && String(p.age).trim() !== '';
+      if (hasAge) {
+        const ageNum = parseInt(p.age, 10);
+        if (isNaN(ageNum) || ageNum < 1 || ageNum > 125) {
+          setValidationError(`Please enter a valid age (1-125) for Pilgrim ${i + 1}${hasName ? ` (${p.full_name})` : ''}.`);
+          return;
+        }
+        enteredPilgrims.push({ age: ageNum });
       }
-      const ageNum = parseInt(p.age, 10);
-      if (!p.age || isNaN(ageNum) || ageNum < 1 || ageNum > 125) {
-        setValidationError(`Please enter a valid age (1-125) for Pilgrim ${i + 1} (${p.full_name || 'Pilgrim'}).`);
-        return;
-      }
+    }
+    if (enteredPilgrims.length === pilgrims.length && enteredPilgrims.some((p) => p.age < 18) && !enteredPilgrims.some((p) => p.age >= 18)) {
+      setValidationError('Under-18 unaccompanied bookings are restricted. Please include at least one adult pilgrim (18+).');
+      return;
     }
 
     const effectiveTransportSelected = Boolean(includeTransport && !ownVehicle);
     const effectiveHotelSelected = Boolean(includeHotel);
+    const cleanOrigin = String(origin || '').trim();
 
     const bAmt = budgetAmount ? parseFloat(budgetAmount) : null;
     const bType = budgetType || 'total';
@@ -316,18 +367,20 @@ export default function TravelSearch({ onSearch, loading = false, initialValues 
 
     let hotelStr = includeHotel ? `, ${accommodationPreference} stay` : ', without hotel (self-arranged accommodation)';
 
-    const queryText = `Plan a trip for ${pax} people from ${origin || 'Delhi'} travelling to Katra on ${startDate} for ${duration} days with ${category}${transportStr}${budgetStr}, ${travelStyle} pace${hotelStr}, mobility: ${mobilityPreference}`;
+    const originPhrase = cleanOrigin ? ` from ${cleanOrigin}` : '';
+    const queryText = `Plan a trip for ${pax} people${originPhrase} travelling to Katra on ${startDate} for ${duration} days with ${category}${transportStr}${budgetStr}, ${travelStyle} pace${hotelStr}, mobility: ${mobilityPreference}`;
     
     onSearch({
       queryText,
-      origin: origin || 'Delhi',
+      origin: cleanOrigin,
       startDate,
       returnDate,
       return_date: returnDate,
       pax: parseInt(pax, 10),
-      mode: ownVehicle ? 'own_vehicle' : mode,
+      mode: ownVehicle ? 'own_vehicle' : (effectiveTransportSelected ? mode : 'none'),
       category,
       duration: parseInt(duration, 10),
+      hotelNights: initialValues.hotelNights ?? initialValues.hotel_nights ?? null,
       total_budget: totalB,
       budget_type: bType,
       budget_per_person: perPersonB,
@@ -339,8 +392,8 @@ export default function TravelSearch({ onSearch, loading = false, initialValues 
       transportSelected: effectiveTransportSelected,
       ownVehicle: ownVehicle,
       pilgrims: pilgrims.map(p => ({
-        full_name: p.full_name.trim(),
-        age: parseInt(p.age, 10),
+        full_name: (p.full_name || '').trim(),
+        age: (p.age !== undefined && p.age !== null && String(p.age).trim() !== '') ? parseInt(p.age, 10) : '',
         gender: p.gender || 'Male',
       })),
       primaryContact: {
@@ -385,12 +438,8 @@ export default function TravelSearch({ onSearch, loading = false, initialValues 
           {/* Origin */}
           <div>
             <label htmlFor="travel-origin" style={{ display: 'flex', alignItems: 'center', gap: '5px', fontSize: '0.78rem', fontWeight: 700, color: 'var(--burgundy)', marginBottom: '4px' }}>
-              <MapPin size={14} /> {t('booking.originLabel', 'Departure City')}
-              {prefilledFields.has('origin') && (
-                <span className="pill pill-gold" style={{ fontSize: '0.62rem', padding: '1px 5px' }}>
-                  ✨ From Chat
-                </span>
-              )}
+              <MapPin size={14} /> {t('booking.originLabel', 'Departure City')}{(!includeTransport || ownVehicle) ? ' (Optional)' : ' *'}
+              {renderFieldStatusPill('origin')}
             </label>
             <input
               id="travel-origin"
@@ -413,11 +462,7 @@ export default function TravelSearch({ onSearch, loading = false, initialValues 
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '4px' }}>
               <label htmlFor="travel-start-date" style={{ display: 'flex', alignItems: 'center', gap: '5px', fontSize: '0.78rem', fontWeight: 700, color: 'var(--burgundy)', margin: 0 }}>
                 <Calendar size={14} /> {t('booking.departureDate', 'Yatra Start Date')}
-                {prefilledFields.has('startDate') || prefilledFields.has('travel_dates') ? (
-                  <span className="pill pill-gold" style={{ fontSize: '0.62rem', padding: '1px 5px' }}>
-                    ✨ From Chat
-                  </span>
-                ) : null}
+                {renderFieldStatusPill('start_date') || renderFieldStatusPill('startDate')}
               </label>
               <button
                 type="button"
@@ -452,6 +497,43 @@ export default function TravelSearch({ onSearch, loading = false, initialValues 
                 style={{ flex: 1, padding: '0.55rem 0.75rem' }}
               />
             </div>
+            {startDate && startDate < todayISO && (
+              <div
+                data-testid="travel-search-past-date-warning"
+                style={{
+                  marginTop: '6px',
+                  padding: '6px 8px',
+                  borderRadius: '8px',
+                  background: '#FFF4E5',
+                  border: '1px solid #E6A23C',
+                  color: '#7C4A03',
+                  fontSize: '0.72rem',
+                  fontWeight: 600,
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: '8px',
+                }}
+              >
+                <span>Date ({startDate}) is in the past.</span>
+                <button
+                  type="button"
+                  onClick={() => setStartDate(todayISO)}
+                  style={{
+                    background: 'var(--burgundy)',
+                    color: '#fff',
+                    border: 'none',
+                    borderRadius: '6px',
+                    padding: '2px 8px',
+                    fontSize: '0.7rem',
+                    fontWeight: 700,
+                    cursor: 'pointer',
+                  }}
+                >
+                  Use Today
+                </button>
+              </div>
+            )}
             {showDatePicker && (
               <div
                 style={{
@@ -483,11 +565,7 @@ export default function TravelSearch({ onSearch, loading = false, initialValues 
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '4px' }}>
               <label htmlFor="travel-pax" style={{ display: 'flex', alignItems: 'center', gap: '5px', fontSize: '0.78rem', fontWeight: 700, color: 'var(--burgundy)', margin: 0 }}>
                 <Users size={14} /> Pilgrims (Pax)
-                {prefilledFields.has('pax') && (
-                  <span className="pill pill-gold" style={{ fontSize: '0.62rem', padding: '1px 5px' }}>
-                    ✨ From Chat
-                  </span>
-                )}
+                {renderFieldStatusPill('pax')}
               </label>
             </div>
             <div style={{ display: 'flex', gap: '6px' }}>
@@ -562,33 +640,12 @@ export default function TravelSearch({ onSearch, loading = false, initialValues 
             </select>
           </div>
 
-          {/* Darshan Slot */}
-          <div>
-            <label htmlFor="travel-category" style={{ display: 'flex', alignItems: 'center', gap: '5px', fontSize: '0.78rem', fontWeight: 700, color: 'var(--burgundy)', marginBottom: '4px' }}>
-              <CheckCircle2 size={14} /> Darshan Category
-            </label>
-            <select
-              id="travel-category"
-              value={category}
-              onChange={(e) => setCategory(e.target.value)}
-              style={{ padding: '0.55rem 0.75rem' }}
-            >
-              <option value="Normal Darshan">Normal Darshan</option>
-              <option value="VIP Darshan">VIP Darshan</option>
-              <option value="Helicopter Darshan">Helicopter Darshan</option>
-            </select>
-          </div>
-
-          {/* Duration */}
+          {/* Trip Duration */}
           <div>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '4px' }}>
               <label htmlFor="travel-duration" style={{ display: 'flex', alignItems: 'center', gap: '5px', fontSize: '0.78rem', fontWeight: 700, color: 'var(--burgundy)', margin: 0 }}>
                 <Clock size={14} /> Trip Duration
-                {prefilledFields.has('duration') && (
-                  <span className="pill pill-gold" style={{ fontSize: '0.62rem', padding: '1px 5px' }}>
-                    ✨ From Chat
-                  </span>
-                )}
+                {renderFieldStatusPill('duration') || renderFieldStatusPill('hotel_nights')}
               </label>
             </div>
             <div style={{ display: 'flex', gap: '6px' }}>
@@ -633,119 +690,176 @@ export default function TravelSearch({ onSearch, loading = false, initialValues 
             </div>
           </div>
 
-          {/* Budget Scope */}
-          <div>
-            <label htmlFor="travel-budget-type" style={{ display: 'flex', alignItems: 'center', gap: '5px', fontSize: '0.78rem', fontWeight: 700, color: 'var(--burgundy)', marginBottom: '4px' }}>
-              <Coins size={14} /> Budget Scope
-            </label>
-            <select
-              id="travel-budget-type"
-              value={budgetType}
-              onChange={(e) => setBudgetType(e.target.value)}
-              style={{ padding: '0.55rem 0.75rem' }}
-            >
-              <option value="total">Total Group Budget</option>
-              <option value="per_person">Per-Person Budget</option>
-            </select>
-          </div>
-
           {/* Budget Amount */}
           <div>
             <label htmlFor="travel-budget-amount" style={{ display: 'flex', alignItems: 'center', gap: '5px', fontSize: '0.78rem', fontWeight: 700, color: 'var(--burgundy)', marginBottom: '4px' }}>
               <Coins size={14} /> Budget Amount (₹)
-              {prefilledFields.has('budget') && (
-                <span className="pill pill-gold" style={{ fontSize: '0.62rem', padding: '1px 5px' }}>
-                  ✨ From Chat
-                </span>
-              )}
+              {renderFieldStatusPill('budget')}
             </label>
             <input
               id="travel-budget-amount"
               type="number"
-              placeholder={budgetType === 'total' ? 'e.g. 15000' : 'e.g. 7500'}
+              placeholder={budgetType === 'total' ? 'e.g. 20000' : 'e.g. 7500'}
               value={budgetAmount}
               onChange={(e) => setBudgetAmount(e.target.value)}
               min="0"
               step="500"
-              style={{ padding: '0.55rem 0.75rem' }}
+              style={{ padding: '0.55rem 0.75rem', width: '100%', boxSizing: 'border-box' }}
             />
           </div>
+        </div>
 
-          {/* Travel Pace */}
-          <div>
-            <label htmlFor="travel-pace" style={{ display: 'flex', alignItems: 'center', gap: '5px', fontSize: '0.78rem', fontWeight: 700, color: 'var(--burgundy)', marginBottom: '4px' }}>
-              <Footprints size={14} /> Travel Pace / Style
-            </label>
-            <select
-              id="travel-pace"
-              value={travelStyle}
-              onChange={(e) => setTravelStyle(e.target.value)}
-              style={{ padding: '0.55rem 0.75rem' }}
-            >
-              <option value="balanced">Balanced & Moderate</option>
-              <option value="relaxed">Relaxed & Leisurely</option>
-              <option value="packed">Packed & Full Exploration</option>
-            </select>
-          </div>
+        {/* Progressive Disclosure: Secondary / Advanced Preferences */}
+        <div style={{ marginBottom: '1rem' }}>
+          <button
+            type="button"
+            data-testid="toggle-advanced-preferences-btn"
+            onClick={() => setShowAdvancedPreferences((prev) => !prev)}
+            className="btn btn-outline"
+            style={{
+              width: '100%',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              padding: '0.55rem 0.9rem',
+              fontSize: '0.8rem',
+              fontWeight: 700,
+              background: '#FAF8F5',
+            }}
+          >
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+              <SlidersHorizontal size={14} /> Advanced Preferences (Darshan, Stay Category, Pace & Mobility)
+            </span>
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: '0.72rem', color: 'var(--text-muted)' }}>
+              <span>{category} · {accommodationPreference}</span>
+              {showAdvancedPreferences ? <ChevronUp size={15} /> : <ChevronDown size={15} />}
+            </span>
+          </button>
 
-          {/* Accommodation Preference */}
-          <div>
-            <label htmlFor="travel-accommodation" style={{ display: 'flex', alignItems: 'center', gap: '5px', fontSize: '0.78rem', fontWeight: 700, color: 'var(--burgundy)', marginBottom: '4px' }}>
-              <Building2 size={14} /> Stay Preference
-              {!includeHotel && <span className="pill" style={{ fontSize: '0.62rem', padding: '1px 5px', background: '#F1F5F9' }}>Excluded</span>}
-            </label>
-            <select
-              id="travel-accommodation"
-              value={includeHotel ? accommodationPreference : 'None'}
-              disabled={!includeHotel}
-              onChange={(e) => setAccommodationPreference(e.target.value)}
-              style={{ padding: '0.55rem 0.75rem', opacity: includeHotel ? 1 : 0.7 }}
+          {showAdvancedPreferences && (
+            <div
+              data-testid="advanced-preferences-panel"
+              style={{
+                display: 'grid',
+                gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))',
+                gap: '12px',
+                marginTop: '10px',
+                padding: '12px',
+                background: '#FAF8F5',
+                border: '1px solid #E5D2AD',
+                borderRadius: '12px',
+              }}
             >
-              {!includeHotel ? (
-                <option value="None">No Hotel (Self-Arranged)</option>
-              ) : (
-                <>
-                  <option value="Standard">Standard (Comfort Guest House)</option>
-                  <option value="Deluxe">Deluxe (Premium Rooms)</option>
-                  <option value="Heritage">Heritage (Luxury Resort)</option>
-                </>
-              )}
-            </select>
-          </div>
+              {/* Darshan Slot */}
+              <div>
+                <label htmlFor="travel-category" style={{ display: 'flex', alignItems: 'center', gap: '5px', fontSize: '0.78rem', fontWeight: 700, color: 'var(--burgundy)', marginBottom: '4px' }}>
+                  <CheckCircle2 size={14} /> Darshan Category
+                </label>
+                <select
+                  id="travel-category"
+                  value={category}
+                  onChange={(e) => setCategory(e.target.value)}
+                  style={{ padding: '0.55rem 0.75rem', width: '100%' }}
+                >
+                  <option value="Normal Darshan">Normal Darshan</option>
+                  <option value="VIP Darshan">VIP Darshan</option>
+                  <option value="Helicopter Darshan">Helicopter Darshan</option>
+                </select>
+              </div>
 
-          {/* Sightseeing Approach */}
-          <div>
-            <label htmlFor="travel-sightseeing" style={{ display: 'flex', alignItems: 'center', gap: '5px', fontSize: '0.78rem', fontWeight: 700, color: 'var(--burgundy)', marginBottom: '4px' }}>
-              <Mountain size={14} /> Sightseeing Plan
-            </label>
-            <select
-              id="travel-sightseeing"
-              value={sightseeingChoice}
-              onChange={(e) => setSightseeingChoice(e.target.value)}
-              style={{ padding: '0.55rem 0.75rem' }}
-            >
-              <option value="recommend">AI Recommended Highlights</option>
-              <option value="later">Decide Later in Katra</option>
-            </select>
-          </div>
+              {/* Budget Scope */}
+              <div>
+                <label htmlFor="travel-budget-type" style={{ display: 'flex', alignItems: 'center', gap: '5px', fontSize: '0.78rem', fontWeight: 700, color: 'var(--burgundy)', marginBottom: '4px' }}>
+                  <Coins size={14} /> Budget Scope
+                </label>
+                <select
+                  id="travel-budget-type"
+                  value={budgetType}
+                  onChange={(e) => setBudgetType(e.target.value)}
+                  style={{ padding: '0.55rem 0.75rem', width: '100%' }}
+                >
+                  <option value="total">Total Group Budget</option>
+                  <option value="per_person">Per-Person Budget</option>
+                </select>
+              </div>
 
-          {/* Mobility & Accessibility Preference */}
-          <div>
-            <label htmlFor="travel-mobility" style={{ display: 'flex', alignItems: 'center', gap: '5px', fontSize: '0.78rem', fontWeight: 700, color: 'var(--burgundy)', marginBottom: '4px' }}>
-              <Footprints size={14} /> Mobility Support
-            </label>
-            <select
-              id="travel-mobility"
-              value={mobilityPreference}
-              onChange={(e) => setMobilityPreference(e.target.value)}
-              style={{ padding: '0.55rem 0.75rem' }}
-            >
-              <option value="Standard Walking Trek">Standard Walking Trek</option>
-              <option value="Senior Citizen (Battery Car)">Senior Citizen (Battery Car)</option>
-              <option value="Palki / Pony Support">Palki / Pony Support</option>
-              <option value="Helicopter Priority">Helicopter Priority</option>
-            </select>
-          </div>
+              {/* Travel Pace */}
+              <div>
+                <label htmlFor="travel-pace" style={{ display: 'flex', alignItems: 'center', gap: '5px', fontSize: '0.78rem', fontWeight: 700, color: 'var(--burgundy)', marginBottom: '4px' }}>
+                  <Footprints size={14} /> Travel Pace / Style
+                </label>
+                <select
+                  id="travel-pace"
+                  value={travelStyle}
+                  onChange={(e) => setTravelStyle(e.target.value)}
+                  style={{ padding: '0.55rem 0.75rem', width: '100%' }}
+                >
+                  <option value="balanced">Balanced & Moderate</option>
+                  <option value="relaxed">Relaxed & Leisurely</option>
+                  <option value="packed">Packed & Full Exploration</option>
+                </select>
+              </div>
+
+              {/* Accommodation Preference */}
+              <div>
+                <label htmlFor="travel-accommodation" style={{ display: 'flex', alignItems: 'center', gap: '5px', fontSize: '0.78rem', fontWeight: 700, color: 'var(--burgundy)', marginBottom: '4px' }}>
+                  <Building2 size={14} /> Stay Preference
+                  {!includeHotel && <span className="pill" style={{ fontSize: '0.62rem', padding: '1px 5px', background: '#F1F5F9' }}>Excluded</span>}
+                </label>
+                <select
+                  id="travel-accommodation"
+                  value={includeHotel ? accommodationPreference : 'None'}
+                  disabled={!includeHotel}
+                  onChange={(e) => setAccommodationPreference(e.target.value)}
+                  style={{ padding: '0.55rem 0.75rem', width: '100%', opacity: includeHotel ? 1 : 0.7 }}
+                >
+                  {!includeHotel ? (
+                    <option value="None">No Hotel (Self-Arranged)</option>
+                  ) : (
+                    <>
+                      <option value="Standard">Standard (Comfort Guest House)</option>
+                      <option value="Deluxe">Deluxe (Premium Rooms)</option>
+                      <option value="Heritage">Heritage (Luxury Resort)</option>
+                    </>
+                  )}
+                </select>
+              </div>
+
+              {/* Sightseeing Approach */}
+              <div>
+                <label htmlFor="travel-sightseeing" style={{ display: 'flex', alignItems: 'center', gap: '5px', fontSize: '0.78rem', fontWeight: 700, color: 'var(--burgundy)', marginBottom: '4px' }}>
+                  <Mountain size={14} /> Sightseeing Plan
+                </label>
+                <select
+                  id="travel-sightseeing"
+                  value={sightseeingChoice}
+                  onChange={(e) => setSightseeingChoice(e.target.value)}
+                  style={{ padding: '0.55rem 0.75rem', width: '100%' }}
+                >
+                  <option value="recommend">AI Recommended Highlights</option>
+                  <option value="later">Decide Later in Katra</option>
+                </select>
+              </div>
+
+              {/* Mobility & Accessibility Preference */}
+              <div>
+                <label htmlFor="travel-mobility" style={{ display: 'flex', alignItems: 'center', gap: '5px', fontSize: '0.78rem', fontWeight: 700, color: 'var(--burgundy)', marginBottom: '4px' }}>
+                  <Footprints size={14} /> Mobility Support
+                </label>
+                <select
+                  id="travel-mobility"
+                  value={mobilityPreference}
+                  onChange={(e) => setMobilityPreference(e.target.value)}
+                  style={{ padding: '0.55rem 0.75rem', width: '100%' }}
+                >
+                  <option value="Standard Walking Trek">Standard Walking Trek</option>
+                  <option value="Senior Citizen (Battery Car)">Senior Citizen (Battery Car)</option>
+                  <option value="Palki / Pony Support">Palki / Pony Support</option>
+                  <option value="Helicopter Priority">Helicopter Priority</option>
+                </select>
+              </div>
+            </div>
+          )}
         </div>
 
         {/* ========================================================= */}
@@ -889,36 +1003,50 @@ export default function TravelSearch({ onSearch, loading = false, initialValues 
         </div>
 
         {/* ========================================================= */}
-        {/* PART 3: INDIVIDUAL PILGRIM DETAILS & GROUP MANAGEMENT     */}
+        {/* PART 3: OPTIONAL NOW — DEFERRED UNTIL STEP 3 CONFIRMATION */}
         {/* ========================================================= */}
         <div style={{
           background: '#FFFFFF',
           border: '1.5px solid var(--gold-border)',
           borderRadius: '14px',
-          padding: '16px',
+          padding: '14px 16px',
           marginBottom: '1.25rem',
         }}>
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '8px', marginBottom: '12px' }}>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '8px' }}>
             <div>
-              <div style={{ fontWeight: 800, fontSize: '0.94rem', color: 'var(--burgundy)', display: 'flex', alignItems: 'center', gap: '6px' }}>
+              <div style={{ fontWeight: 800, fontSize: '0.92rem', color: 'var(--burgundy)', display: 'flex', alignItems: 'center', gap: '6px' }}>
                 <Users size={16} /> Individual Pilgrim Records ({pilgrims.length} Devotees)
               </div>
               <div style={{ fontSize: '0.74rem', color: 'var(--text-muted)' }}>
-                Shrine Board registration requires the individual full name and age of every pilgrim in your party.
+                Optional while comparing plans — names & ages will be required in Step 3 before final authorization.
               </div>
             </div>
-            <button
-              type="button"
-              onClick={handleAddPilgrim}
-              className="btn btn-outline"
-              style={{ fontSize: '0.76rem', padding: '5px 12px', display: 'inline-flex', alignItems: 'center', gap: '5px' }}
-            >
-              <Plus size={13} /> Add Pilgrim
-            </button>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+              <button
+                type="button"
+                data-testid="toggle-step1-pilgrims-btn"
+                onClick={() => setShowStep1Pilgrims((prev) => !prev)}
+                className="btn btn-outline"
+                style={{ fontSize: '0.76rem', padding: '5px 12px', display: 'inline-flex', alignItems: 'center', gap: '5px' }}
+              >
+                {showStep1Pilgrims ? 'Hide Pilgrim Details' : 'Fill Pilgrim Details Now (Optional)'}
+                {showStep1Pilgrims ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+              </button>
+              {showStep1Pilgrims && (
+                <button
+                  type="button"
+                  onClick={handleAddPilgrim}
+                  className="btn btn-outline"
+                  style={{ fontSize: '0.76rem', padding: '5px 12px', display: 'inline-flex', alignItems: 'center', gap: '5px' }}
+                >
+                  <Plus size={13} /> Add Pilgrim
+                </button>
+              )}
+            </div>
           </div>
 
-          {/* Pilgrim Cards List */}
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: '12px' }}>
+          {showStep1Pilgrims && (
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: '12px', marginTop: '12px' }}>
             {pilgrims.map((p, idx) => (
               <div
                 key={idx}
@@ -1025,6 +1153,7 @@ export default function TravelSearch({ onSearch, loading = false, initialValues 
               </div>
             ))}
           </div>
+          )}
 
           {/* Duplicate Name Warning */}
           {duplicateWarning && (

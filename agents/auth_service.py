@@ -2180,7 +2180,7 @@ class AuthService:
         created_at = booking_data.get("created_at") or now_iso
         user_name = booking_data.get("user_name") or "Guest-Pilgrim"
         pax_count = int(booking_data.get("pax_count") or 1)
-        slot_date = str(booking_data.get("slot_date") or "2026-10-20")
+        slot_date = str(booking_data.get("slot_date") or datetime.now().date().isoformat())
         category = str(booking_data.get("category") or "Normal Darshan")
         slot_time = booking_data.get("slot_time") or "Morning (06:00)"
         transport_mode = booking_data.get("transport_mode") or "Train"
@@ -2753,7 +2753,7 @@ class AuthService:
                     "plan_version": state.get("plan_version", 1),
                     "user_name": state.get("authorization", {}).get("user_name") or "Guest-Pilgrim",
                     "pax_count": state.get("requirements", {}).get("pax", 1),
-                    "slot_date": (state.get("selected_options", {}).get("darshan_slot") or {}).get("slot_date", "2026-10-20"),
+                    "slot_date": (state.get("selected_options", {}).get("darshan_slot") or {}).get("slot_date", datetime.now().date().isoformat()),
                     "category": (state.get("selected_options", {}).get("darshan_slot") or {}).get("category", "Normal Darshan"),
                     "total_price": float((state.get("selected_options", {}).get("transport") or {}).get("price", 0.0)),
                     "receipt": rpa_ex,

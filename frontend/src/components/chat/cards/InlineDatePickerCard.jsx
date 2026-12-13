@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import InteractiveDatePicker from '../../common/InteractiveDatePicker';
+import { addDaysLocalIsoDate, getLocalTodayIsoDate } from '../../../utils/bookingDates';
 import { Calendar, CheckCircle2 } from 'lucide-react';
 
 /**
@@ -8,11 +9,13 @@ import { Calendar, CheckCircle2 } from 'lucide-react';
  * directly in chat and apply them to the booking plan.
  */
 export default function InlineDatePickerCard({
-  initialDeparture = '2026-11-25',
-  initialReturn = '2026-11-28',
+  initialDeparture = '',
+  initialReturn = '',
   onApplyDates,
   onSend,
 }) {
+  const effectiveDeparture = initialDeparture || getLocalTodayIsoDate();
+  const effectiveReturn = initialReturn || addDaysLocalIsoDate(effectiveDeparture, 3);
   const [applied, setApplied] = useState(false);
   const [appliedInfo, setAppliedInfo] = useState(null);
 
@@ -55,8 +58,8 @@ export default function InlineDatePickerCard({
     <div data-testid="inline-date-picker" style={{ marginTop: '0.75rem', width: '100%', maxWidth: '380px' }}>
       <InteractiveDatePicker
         inline
-        initialDeparture={initialDeparture}
-        initialReturn={initialReturn}
+        initialDeparture={effectiveDeparture}
+        initialReturn={effectiveReturn}
         onSelectDates={handleSelect}
       />
     </div>

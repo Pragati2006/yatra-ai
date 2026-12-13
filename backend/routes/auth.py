@@ -246,7 +246,12 @@ class SaveConversationRequest(BaseModel):
 class SaveBookingRequest(BaseModel):
     booking_id: str = Field(..., min_length=1, max_length=128, description="Simulated booking reference")
     pax_count: int = Field(default=1, ge=1, le=50, description="Number of pilgrims")
-    slot_date: str = Field(default="2026-10-20", min_length=1, max_length=64, description="Darshan slot date")
+    slot_date: str = Field(
+        default_factory=lambda: __import__("datetime").date.today().isoformat(),
+        min_length=1,
+        max_length=64,
+        description="Darshan slot date",
+    )
     category: str = Field(default="Normal Darshan", min_length=1, max_length=128, description="Darshan category")
     slot_time: Optional[str] = Field(default=None, max_length=64, description="Darshan slot time")
     transport_mode: Optional[str] = Field(default="Train", max_length=64, description="Transport mode")

@@ -23,6 +23,7 @@ import {
   getLocalChatMessages,
 } from '../utils/storage.js';
 import { resolveDestinationImages } from '../utils/destinationImages.js';
+import { normalizeChatBookingHandoff } from '../utils/bookingHandoff.js';
 
 export const INITIAL_WELCOME_MESSAGE = {
   id: 'welcome-1',
@@ -160,9 +161,9 @@ class ChatManager {
           ? {
               budget_evaluation: {
                 grand_total:
-                  m.plan.budget_evaluation?.grand_total ||
-                  m.recommendation?.estimated_total_budget ||
-                  14500,
+                  m.plan.budget_evaluation?.grand_total ??
+                  m.recommendation?.estimated_total_budget ??
+                  null,
               },
               itinerary: m.itinerary || m.plan.itinerary || null,
             }
@@ -231,7 +232,10 @@ class ChatManager {
             m.metadata?.tts_locale ||
             m.meta?.tts_locale ||
             null,
-          bookingHandoff: m.bookingHandoff || null,
+          bookingHandoff: m.bookingHandoff || m.booking_handoff || null,
+          booking_handoff: m.booking_handoff || m.bookingHandoff || null,
+          action: m.action || null,
+          status: m.status || null,
           timestamp:
             m.timestamp ||
             (m.created_at
@@ -303,7 +307,11 @@ class ChatManager {
           this.activeTripRequest = response.request;
         }
 
+        const backendHandoff = response.booking_handoff || response.bookingHandoff || null;
         const hasBooking =
+          response.action === 'NAVIGATE_TO_BOOKING' ||
+          response.status === 'NAVIGATE_TO_BOOKING' ||
+          Boolean(backendHandoff) ||
           cleanText.toLowerCase().includes('book') ||
           cleanText.toLowerCase().includes('parchi') ||
           cleanText.toLowerCase().includes('ticket') ||
@@ -314,11 +322,13 @@ class ChatManager {
         // Compact massive nested backend responses to avoid Hermes OOM & Android SQLite CursorWindow crash
         const compactPlan = response.plan
           ? {
+              selected_option: response.selected_option || response.plan.selected_option || null,
+              hotel: response.hotel || response.plan.hotel || null,
               budget_evaluation: {
                 grand_total:
-                  response.plan.budget_evaluation?.grand_total ||
-                  response.recommendation?.estimated_total_budget ||
-                  14500,
+                  response.plan.budget_evaluation?.grand_total ??
+                  response.recommendation?.estimated_total_budget ??
+                  null,
               },
               itinerary: response.itinerary || response.plan.itinerary || null,
             }
@@ -331,8 +341,8 @@ class ChatManager {
                 ? response.recommendation.suggested_places
                 : [],
               estimated_total_budget:
-                response.recommendation.estimated_total_budget ||
-                response.plan?.budget_evaluation?.grand_total ||
+                response.recommendation.estimated_total_budget ??
+                response.plan?.budget_evaluation?.grand_total ??
                 null,
             }
           : null;
@@ -343,9 +353,23 @@ class ChatManager {
               destination: response.request.destination || null,
               start_date: response.request.start_date || null,
               end_date: response.request.end_date || null,
-              duration_days: response.request.duration_days || null,
-              pax: response.request.pax || null,
+              return_date: response.request.return_date || null,
+              duration_days: response.request.duration_days ?? null,
+              hotel_nights: response.request.hotel_nights ?? null,
+              pax: response.request.pax ?? null,
+              adult_count: response.request.adult_count ?? null,
+              child_count: response.request.child_count ?? null,
+              senior_count: response.request.senior_count ?? null,
               group_type: response.request.group_type || null,
+              total_budget: response.request.total_budget ?? response.request.budget ?? null,
+              mode: response.request.mode || null,
+              hotel_selected: response.request.hotel_selected,
+              transport_selected: response.request.transport_selected,
+              own_vehicle: response.request.own_vehicle,
+              hotel_category: response.request.hotel_category || response.request.accommodation_preference || null,
+              pilgrims: Array.isArray(response.request.pilgrims) ? response.request.pilgrims : [],
+              primary_contact: response.request.primary_contact || null,
+              _explicit_fields: Array.isArray(response.request._explicit_fields) ? response.request._explicit_fields : [],
             }
           : null;
 
@@ -397,21 +421,38 @@ class ChatManager {
           },
         }[handoffLang];
 
+        const structuredHandoff = hasBooking
+          ? {
+              ...normalizeChatBookingHandoff(response, {
+                session_id: this.activeSessionId,
+                request: compactRequest,
+              }),
+              ...handoffLabels,
+            }
+          : null;
+
         const aiMessage = {
           id: `ai-${Date.now()}`,
           role: 'assistant',
           content: response.response,
+          action: response.action || null,
+          status: response.status || null,
+          isLiveTurnHandoff:
+            response.action === 'NAVIGATE_TO_BOOKING' || response.status === 'NAVIGATE_TO_BOOKING',
           recommendation: compactRecommendation,
           itinerary: response.itinerary || (compactPlan ? compactPlan.itinerary : null),
           plan: compactPlan,
           request: compactRequest,
+          selected_option: response.selected_option || compactPlan?.selected_option || null,
+          hotel: response.hotel || compactPlan?.hotel || null,
           destination_images: destImages,
           matched_destination: destMeta,
           detected_language: response.detected_language || null,
           response_language: response.response_language || null,
           tts_locale: response.tts_locale || null,
           timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-          bookingHandoff: hasBooking ? handoffLabels : null,
+          bookingHandoff: structuredHandoff,
+          booking_handoff: backendHandoff || structuredHandoff,
         };
 
         this.messages = [...this.messages, aiMessage];

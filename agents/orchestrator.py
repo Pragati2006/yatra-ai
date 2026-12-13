@@ -32,6 +32,11 @@ import explore_data
 from agents import budget_engine, content_agent, conversation_agent, itinerary_agent, recommendation_agent, rpa_agent, session_store
 
 
+def _default_today_iso() -> str:
+    """Returns today's local calendar date in ISO format (YYYY-MM-DD)."""
+    return date.today().isoformat()
+
+
 # -----------------------------------------------------------------------------
 # 1. Requirement & Preference Extraction Helpers
 # -----------------------------------------------------------------------------
@@ -250,60 +255,57 @@ def extract_trip_requirements(user_text: str, current_req: Optional[Dict[str, An
     """
     req = dict(current_req) if current_req else {}
 
-    # 1. Structured extraction via conversation_state
+    # 1. Base extraction from legacy agent ONLY for fields not safely overridden below
+    parsed = legacy_agent.parse_request(user_text, current_request=req)
+    for k, v in (parsed or {}).items():
+        if v is not None and v != "" and k not in ("origin", "destination", "pax", "mode", "start_date", "end_date", "return_date", "duration_days"):
+            req[k] = v
+
+    # 2. Authoritative structured extraction via conversation_state (handles multilingual,
+    # Jammu origin, nights vs pax separation, destination preservation, and ambiguities)
     try:
         from agents import conversation_state
-        state_wrap = {"requirements": req, "pending_ambiguity": req.get("pending_ambiguity")}
+        state_wrap = {
+            "requirements": req,
+            "pending_ambiguity": req.get("pending_ambiguity"),
+            "pending_date_ambiguity": req.get("pending_date_ambiguity"),
+            "pending_transport_ambiguity": req.get("pending_transport_ambiguity"),
+            "pending_duration_conflict": req.get("pending_duration_conflict"),
+        }
         updated_wrap = conversation_state.update_conversation_state(user_text, current_state=state_wrap)
         req.update(updated_wrap["requirements"])
-        if updated_wrap.get("pending_ambiguity") is None and "pending_ambiguity" in req:
-            req["pending_ambiguity"] = None
+        for amb_key in ("pending_ambiguity", "pending_date_ambiguity", "pending_transport_ambiguity", "pending_duration_conflict"):
+            if updated_wrap.get(amb_key) is None and amb_key in req:
+                req[amb_key] = updated_wrap["requirements"].get(amb_key)
     except Exception:
         pass
 
-    # 2. Base extraction from legacy/conversation agent
-    parsed = legacy_agent.parse_request(user_text, current_request=req)
-    req.update(parsed)
-
-    # 3. Check if pax was explicitly provided in user text
-    pax_extracted = legacy_agent._extract_pax(user_text)
-    if pax_extracted is not None:
-        req["pax"] = pax_extracted
-        req["pilgrim_count"] = pax_extracted
-        req["_pax_explicit"] = True
-    elif req.get("_pax_explicit"):
-        pass  # retain prior explicit mark
-    elif req.get("pax") and req.get("pax") > 1:
+    # 3. Ensure _pax_explicit flag reflects authoritative extraction without corrupting night counts
+    if req.get("_pax_explicit"):
+        pass
+    elif req.get("pax") and int(req.get("pax") or 0) > 1 and "pax" in (req.get("_explicit_fields") or []):
         req["_pax_explicit"] = True
     else:
         req["_pax_explicit"] = False
 
-    # 4. Check explicit origin
-    origin_extracted = legacy_agent._extract_origin(user_text)
-    if origin_extracted:
-        has_explicit_phrase = bool(re.search(
-            r"\b(?:from|out\s+of|leaving|travelling\s+from|traveling\s+from|departing\s+from|starting\s+from|starting\s+city\s+to|departure\s+city|departure\s+from|change\s+(?:my\s+)?(?:departure\s+city|starting\s+city|origin)\s+to)\s+([A-Za-z]+)",
-            user_text,
-            re.IGNORECASE,
-        ))
-        if not req.get("origin") or (has_explicit_phrase and "," not in req.get("origin", "")):
+    # 4. Legacy fallback origin/date ONLY when conversation_state left them unresolved and unambiguous
+    if not req.get("origin"):
+        origin_extracted = legacy_agent._extract_origin(user_text)
+        if origin_extracted:
             req["origin"] = origin_extracted
 
-    # 5. Check explicit duration
-    dur_extracted = legacy_agent._extract_duration(user_text)
-    if dur_extracted:
-        req["duration_days"] = dur_extracted
-
-    # 6. Check explicit dates
-    if legacy_agent.has_explicit_date(user_text):
-        st_date, en_date = legacy_agent._extract_date_range(user_text)
-        req["start_date"] = st_date
-        req["end_date"] = en_date
-        req["_date_explicit"] = True
-    elif req.get("_date_explicit"):
-        pass
-    else:
-        req["_date_explicit"] = False
+    if not req.get("pending_date_ambiguity"):
+        if req.get("start_date") and req.get("_date_explicit"):
+            pass
+        elif legacy_agent.has_explicit_date(user_text):
+            st_date, en_date = legacy_agent._extract_date_range(user_text)
+            if not req.get("start_date"):
+                req["start_date"] = st_date
+            if not req.get("end_date") and en_date:
+                req["end_date"] = en_date
+            req["_date_explicit"] = True
+        elif not req.get("_date_explicit"):
+            req["_date_explicit"] = False
 
     # 7. Check budget (total vs per person)
     tot_b, b_type, per_p_b = extract_budget_details(user_text, pax=req.get("pax", 1))
@@ -1252,8 +1254,8 @@ def _format_consolidated_reply(
 
 def format_concise_edit_reply(diff: Dict[str, Any], req: Dict[str, Any], updated_plan: Dict[str, Any], new_version: int) -> str:
     """Formats a natural, conversational response for trip modifications without information overload."""
-    pax = req.get("pax", 1)
-    duration = req.get("duration_days", 4)
+    pax = req.get("pax") or 1
+    duration = int(req.get("duration_days") or 4)
     origin = req.get("origin") or "your departure city"
     mode = (req.get("mode") or "train").title()
     b_eval = updated_plan.get("budget_evaluation") or {}
@@ -1360,8 +1362,8 @@ def format_itemized_cost_breakdown(session_data: Dict[str, Any]) -> str:
     slot = opts.get("darshan_slot") or {}
     hotel = opts.get("accommodation") or {}
 
-    pax = max(1, req.get("pax", 1))
-    duration = req.get("duration_days", 4)
+    pax = max(1, int(req.get("pax") or 1))
+    duration = int(req.get("duration_days") or 4)
     origin_val = req.get("origin") or tr.get("origin")
     tr_route = tr.get("display_route") or (f"{origin_val} → Katra" if origin_val else "Katra Journey")
     mode = (tr.get("mode") or "train").title()
@@ -1847,7 +1849,7 @@ def handle_booking_navigation_intent(
                 itin_res = coordinator.generate_itinerary(
                     option=selected_option,
                     hotel=hotel,
-                    hotel_nights=max(1, req.get("duration_days", 4) - 1),
+                    hotel_nights=max(1, int(req.get("duration_days") or 4) - 1),
                     sightseeing_places=places,
                     request=req,
                 )
@@ -1855,7 +1857,7 @@ def handle_booking_navigation_intent(
                 itin_res = coordinator.build_final_itinerary(
                     option=selected_option,
                     hotel=hotel,
-                    hotel_nights=max(1, req.get("duration_days", 4) - 1),
+                    hotel_nights=max(1, int(req.get("duration_days") or 4) - 1),
                     sightseeing_places=places,
                     request=req,
                 )
@@ -1863,7 +1865,7 @@ def handle_booking_navigation_intent(
                 itin_res = itinerary_agent.build_itinerary(
                     selected_option,
                     hotel=hotel,
-                    hotel_nights=max(1, req.get("duration_days", 4) - 1),
+                    hotel_nights=max(1, int(req.get("duration_days") or 4) - 1),
                     sightseeing_places=places,
                     request=req,
                 )
@@ -1935,25 +1937,45 @@ def handle_booking_navigation_intent(
     if trans_sel is None:
         trans_sel = False if own_veh else True
 
-    booking_handoff = {
-        "primary_contact": req.get("primary_contact") or {"name": "", "phone": "", "email": ""},
-        "pax": pax_count,
-        "pilgrims": req.get("pilgrims") or [],
-        "start_date": req.get("start_date") or req.get("travel_date") or "2026-11-10",
-        "return_date": req.get("return_date"),
-        "duration": req.get("duration_days") or 4,
-        "origin": req.get("origin") or "Delhi",
-        "destination": req.get("destination") or "Katra",
-        "hotel_selected": hotel_sel,
-        "selected_hotel": hotel if (hotel_sel and hotel and isinstance(hotel, dict) and hotel.get("name")) else None,
-        "hotel_nights": req.get("hotel_nights") or max(1, (req.get("duration_days") or 4) - 1),
-        "transport_selected": trans_sel,
-        "selected_transport": (selected_option.get("transport") or selected_option.get("flight")) if (trans_sel and not own_veh and selected_option) else None,
-        "own_vehicle": own_veh,
-        "budget": req.get("total_budget") or budget_eval.get("grand_total"),
-        "accessibility": req.get("accessibility_requirements") or [],
-        "prefilled_fields": list(req.get("_explicit_fields") or []),
+    from agents import conversation_state as _cs
+    _canonical_session = {
+        "session_id": sid,
+        "plan_version": curr_version,
+        "state": {
+            "requirements": req,
+            "selected_options": sel_opt,
+            "hotel": hotel,
+            "itinerary": itin,
+            "pending_ambiguity": state.get("pending_ambiguity"),
+            "pending_date_ambiguity": state.get("pending_date_ambiguity"),
+            "pending_transport_ambiguity": state.get("pending_transport_ambiguity"),
+            "pending_duration_conflict": state.get("pending_duration_conflict"),
+        },
     }
+    booking_handoff = _cs.build_canonical_booking_handoff(
+        session_data=_canonical_session,
+        plan_data=plan_dict,
+        selected_option=selected_option,
+        selected_hotel=hotel,
+        itinerary=itin,
+        budget_evaluation=budget_eval,
+    )
+    if not booking_handoff.get("start_date") and not req.get("pending_date_ambiguity"):
+        default_st = _default_today_iso()
+        booking_handoff["start_date"] = default_st
+        booking_handoff["field_sources"]["start_date"] = "default"
+        dur_safe = int(booking_handoff.get("duration") or 4)
+        nights_safe = int(booking_handoff.get("hotel_nights") or max(1, dur_safe - 1))
+        booking_handoff["duration"] = dur_safe
+        booking_handoff["duration_days"] = dur_safe
+        booking_handoff["hotel_nights"] = nights_safe
+        try:
+            booking_handoff["return_date"] = (date.fromisoformat(default_st) + timedelta(days=nights_safe)).isoformat()
+        except Exception:
+            pass
+    if "pax" not in booking_handoff or booking_handoff["pax"] is None:
+        if req.get("pax"):
+            booking_handoff["pax"] = int(req["pax"])
 
     return {
         "intent": "BOOKING_INTENT",
@@ -1967,18 +1989,20 @@ def handle_booking_navigation_intent(
         "itinerary": itin,
         "selected_option": selected_option,
         "options": options_list,
-        "hotel": hotel if (hotel and isinstance(hotel, dict) and hotel.get("name")) else None,
+        "hotel": booking_handoff.get("selected_hotel"),
         "budget_evaluation": budget_eval,
         "feasible_places": feasible,
         "infeasible_places": infeasible,
         "booking_handoff": booking_handoff,
         "bookingHandoff": booking_handoff,
+        "prefilled_fields": booking_handoff["prefilled_fields"],
+        "missing_fields": booking_handoff["missing_fields"],
         "primary_contact": booking_handoff["primary_contact"],
         "pilgrims": booking_handoff["pilgrims"],
         "own_vehicle": own_veh,
         "hotel_selected": hotel_sel,
         "transport_selected": trans_sel,
-        "step": 2,
+        "step": 2 if not booking_handoff.get("ambiguities") and booking_handoff.get("origin") else 1,
     }
 
 
@@ -4281,7 +4305,7 @@ def handle_transport_change(
 
     if sel_tr.get("mode") == "bus":
         op_type = f" ({sel_tr.get('operator_type', 'Stage Carriage').title()})" if sel_tr.get("operator_type") else ""
-        b_pts = ", ".join(sel_tr.get("boarding_points", [])) if sel_tr.get("boarding_points") else sel_tr.get("origin_bus_stand", req.get("origin", "Delhi"))
+        b_pts = ", ".join(sel_tr.get("boarding_points", [])) if sel_tr.get("boarding_points") else sel_tr.get("origin_bus_stand", req.get("origin") or "Departure Stand")
         d_pts = ", ".join(sel_tr.get("dropping_points", [])) if sel_tr.get("dropping_points") else sel_tr.get("destination_bus_stand", "Katra Central Bus Stand")
         bk_url = sel_tr.get("booking_url") or "Bus Stand Counter / Operator Portal"
         f_min = sel_tr.get("indicative_fare_min")
@@ -4376,7 +4400,7 @@ def handle_date_change(
     if not req.get("origin"):
         st_disp = req.get("start_date", "Upcoming")
         en_disp = req.get("end_date", "")
-        dur_disp = req.get("duration_days", 4)
+        dur_disp = int(req.get("duration_days") or 4)
         reply = (
             f"🗓️ **Travel Dates Updated**\n\n"
             f"• **Window:** {st_disp} to {en_disp} ({dur_disp} days)\n\n"
@@ -4420,7 +4444,7 @@ def handle_date_change(
 
     st_disp = req.get("start_date", "Upcoming")
     en_disp = req.get("end_date", "")
-    dur_disp = req.get("duration_days", 4)
+    dur_disp = int(req.get("duration_days") or 4)
     grand_tot = plan_res.get("budget_evaluation", {}).get("grand_total")
     tot_str = f"₹{grand_tot:,.0f}" if grand_tot else "Calculated"
 
@@ -4470,9 +4494,14 @@ def handle_booking_review(
         saved_origin = session.get("state", {}).get("requirements", {}).get("origin")
         origin = saved_origin or "Pending Origin"
     pax = int(req.get("pax") or 2)
-    st_date = req.get("start_date") or "2026-11-25"
-    en_date = req.get("end_date") or "2026-11-28"
+    st_date = req.get("start_date") or _default_today_iso()
     dur = int(req.get("duration_days") or 4)
+    try:
+        st_parsed = date.fromisoformat(str(st_date)[:10])
+    except Exception:
+        st_parsed = date.today()
+        st_date = st_parsed.isoformat()
+    en_date = req.get("end_date") or (st_parsed + timedelta(days=max(1, dur - 1))).isoformat()
     nights = max(1, dur - 1)
     rooms = budget_engine.calculate_rooms_required(pax)
 

@@ -23,6 +23,8 @@ import YatraLogo from '../components/YatraLogo';
 import * as Speech from 'expo-speech';
 import { chatManager } from '../services/chatManager';
 import { registerSpeechEngine, stopAndroidSpeech } from '../utils/tts';
+import { getLocalTodayIsoDate } from '../utils/bookingDates';
+import { normalizeChatBookingHandoff } from '../utils/bookingHandoff';
 import { useLanguage } from '../i18n/LanguageContext';
 import { useAuth } from '../context/AuthContext';
 
@@ -89,6 +91,7 @@ export default function ChatScreen({ navigation, route }) {
   const [sessionId, setSessionId] = useState(() => chatManager.getState().activeSessionId);
   const [activeTripRequest, setActiveTripRequest] = useState(() => chatManager.getState().activeTripRequest);
   const flatListRef = useRef(null);
+  const lastAutoNavMsgIdRef = useRef(null);
 
   const formatIncomingMessages = (rawList) => {
     return chatManager.formatIncomingMessages(rawList);
@@ -272,30 +275,68 @@ export default function ChatScreen({ navigation, route }) {
 
   const handleBookingHandoff = (bookingData) => {
     Keyboard.dismiss();
-    const handoff = bookingData?.booking_handoff || bookingData?.bookingHandoff || (bookingData?.action === 'NAVIGATE_TO_BOOKING' ? bookingData : null);
+    const norm = normalizeChatBookingHandoff(bookingData, {
+      session_id: sessionId,
+      request: activeTripRequest,
+    });
+    const shouldStartStep2 = Boolean(
+      !norm.clarificationRequired &&
+      norm.origin &&
+      norm.startDate &&
+      ((Array.isArray(norm.options) && norm.options.length > 0) ||
+        norm.selectedTransport ||
+        norm.selectedHotel ||
+        (Array.isArray(norm.itinerary) && norm.itinerary.length > 0))
+    );
     navigation.navigate('Booking', {
-      initialService: bookingData?.service || 'Yatra Parchi',
-      origin: handoff?.origin || bookingData?.origin || activeTripRequest?.origin || 'Delhi',
-      destination: handoff?.destination || bookingData?.destination || activeTripRequest?.destination || 'Katra (Shri Mata Vaishno Devi)',
-      startDate: handoff?.start_date || bookingData?.startDate || activeTripRequest?.start_date || '2026-11-10',
-      returnDate: handoff?.return_date || null,
-      duration: handoff?.duration || bookingData?.duration || activeTripRequest?.duration_days || 4,
-      pax: handoff?.pax || bookingData?.pax || activeTripRequest?.pax || 2,
-      budget: handoff?.budget || bookingData?.grandTotal || 15000,
-      step: 1,
+      initialService: bookingData?.service || norm.bookingHandoff?.service || 'Yatra Parchi',
+      sessionId: norm.sessionId,
+      planVersion: norm.planVersion,
+      origin: norm.origin || '',
+      destination: norm.destination || 'Katra (Shri Mata Vaishno Devi)',
+      startDate: norm.startDate || getLocalTodayIsoDate(),
+      returnDate: norm.returnDate || null,
+      duration: norm.duration || 4,
+      hotelNights: norm.hotelNights,
+      pax: norm.pax || 2,
+      budget: norm.budget ?? '',
+      step: shouldStartStep2 ? 2 : 1,
       overrideDraft: true,
-      selectedTransport: bookingData?.selectedTransport,
-      selectedHotel: bookingData?.selectedHotel,
-      itinerary: bookingData?.itinerary,
-      booking_handoff: handoff,
-      pilgrims: handoff?.pilgrims || null,
-      primary_contact: handoff?.primary_contact || null,
-      hotel_selected: handoff?.hotel_selected,
-      transport_selected: handoff?.transport_selected,
-      own_vehicle: handoff?.own_vehicle,
-      prefilled_fields: handoff?.prefilled_fields || [],
+      handoffId: Date.now(),
+      selectedTransport: norm.selectedTransport,
+      selectedHotel: norm.selectedHotel,
+      itinerary: norm.itinerary,
+      booking_handoff: norm.booking_handoff || norm,
+      pilgrims: norm.pilgrims,
+      primary_contact: norm.primaryContact,
+      primaryContact: norm.primaryContact,
+      includeHotel: norm.hotelSelected,
+      hotel_selected: norm.hotelSelected,
+      includeTransport: norm.transportSelected,
+      transport_selected: norm.transportSelected,
+      ownVehicle: norm.ownVehicle,
+      own_vehicle: norm.ownVehicle,
+      prefilledFields: norm.prefilledFields,
+      prefilled_fields: norm.prefilledFields,
+      missingBookingFields: norm.missingFields,
+      fieldSources: norm.fieldSources,
+      ambiguities: norm.ambiguities,
     });
   };
+
+  useEffect(() => {
+    const latest = Array.isArray(messages) && messages.length > 0 ? messages[messages.length - 1] : null;
+    if (
+      latest &&
+      latest.role === 'assistant' &&
+      latest.isLiveTurnHandoff &&
+      (latest.action === 'NAVIGATE_TO_BOOKING' || latest.status === 'NAVIGATE_TO_BOOKING') &&
+      lastAutoNavMsgIdRef.current !== latest.id
+    ) {
+      lastAutoNavMsgIdRef.current = latest.id;
+      handleBookingHandoff(latest);
+    }
+  }, [messages]);
 
   // Check if there are active user messages in the chat
   const hasUserMessage = messages.some((m) => m.role === 'user');

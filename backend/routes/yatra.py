@@ -537,7 +537,7 @@ def confirm_booking(request: ConfirmBookingRequest, http_request: Request = None
                         "plan_version": curr_version,
                         "user_name": request.user_name,
                         "pax_count": validated_pax,
-                        "slot_date": (request.option.get("slot") or {}).get("slot_date") or request.option.get("slot_date") or request.start_date or "2026-10-20",
+                        "slot_date": (request.option.get("slot") or {}).get("slot_date") or request.option.get("slot_date") or request.start_date or datetime.now().date().isoformat(),
                         "category": (request.option.get("slot") or {}).get("category") or request.option.get("category") or "Normal Darshan",
                         "slot_time": (request.option.get("slot") or {}).get("slot_time") or request.option.get("slot_time") or "Morning (06:00)",
                         "transport_mode": "Own Vehicle" if request.own_vehicle else ((request.option.get("transport") or {}).get("mode") or ("Train" if request.transport_selected is not False else "None")),
@@ -572,7 +572,7 @@ def confirm_booking(request: ConfirmBookingRequest, http_request: Request = None
                             "durationDays": request.duration,
                             "ascentMode": {"name": request.ascent_mode} if request.ascent_mode else None,
                             "itemized": request.itemized or {},
-                            "slot_date": (request.option.get("slot") or {}).get("slot_date") or request.option.get("slot_date") or request.start_date or "2026-10-20",
+                            "slot_date": (request.option.get("slot") or {}).get("slot_date") or request.option.get("slot_date") or request.start_date or datetime.now().date().isoformat(),
                             "category": (request.option.get("slot") or {}).get("category") or request.option.get("category") or "Normal Darshan",
                             "total_price": float(request.option.get("total_price") or 0.0),
                             "confirmed_at": datetime.now(timezone.utc).isoformat(),
@@ -723,7 +723,7 @@ def run_rpa(request: RPARequest, http_request: Request = None):
 
 
 class RPAAvailabilityRequest(BaseModel):
-    date: str | None = Field(default="2026-10-20", max_length=32)
+    date: str | None = Field(default_factory=lambda: datetime.now().date().isoformat(), max_length=32)
     category: str | None = Field(default=None, max_length=64)
     headless: bool = True
     max_attempts: int = Field(default=3, ge=1, le=10)
@@ -909,7 +909,7 @@ def start_user_controlled_workflow_route(request: StartWorkflowRequest, http_req
                     sess_reqs = sess_state.get("requirements") or session_rec.get("requirements") or {}
                     sess_hotel = sess_state.get("hotel") or session_rec.get("hotel") or {}
 
-                    b_slot_date = (sess_opt.get("slot") or {}).get("slot_date") or sess_reqs.get("start_date") or "2026-10-20"
+                    b_slot_date = (sess_opt.get("slot") or {}).get("slot_date") or sess_reqs.get("start_date") or datetime.now().date().isoformat()
                     b_category = (sess_opt.get("slot") or {}).get("category") or "Normal Darshan"
                     b_slot_time = (sess_opt.get("slot") or {}).get("slot_time") or "Morning (06:00)"
                     b_hotel_name = sess_hotel.get("name") or "Devi Darshan Hotel (Katra)"
@@ -1088,7 +1088,7 @@ def resume_workflow_route(request: ResumeWorkflowRequest, http_request: Request 
                     or cp_data.get("slot_date")
                     or (sess_opt.get("slot") or {}).get("slot_date")
                     or sess_reqs.get("start_date")
-                    or "2026-10-20"
+                    or datetime.now().date().isoformat()
                 )
                 b_category = (
                     result.get("category")
@@ -1197,7 +1197,7 @@ def download_booking_pdf_endpoint(booking_id: str, request: Request):
             "booking_id": safe_booking_id,
             "user_name": "Test Pilgrim",
             "pax_count": 2,
-            "slot_date": "2026-10-20",
+            "slot_date": datetime.now().date().isoformat(),
             "category": "Normal Darshan",
             "slot_time": "Morning (06:00)",
             "transport_mode": "Train",
