@@ -241,3 +241,90 @@ export function normalizeChatBookingHandoff(rawPayload = {}, context = {}) {
     bookingHandoff: Object.keys(bh).length > 0 ? bh : p.bookingHandoff || null,
   };
 }
+
+/**
+ * Validates strict calendar YYYY-MM-DD dates for cross-screen transport handoff.
+ */
+function sanitizeIsoTravelDate(rawDate) {
+  const clean = typeof rawDate === 'string' ? rawDate.trim() : '';
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(clean)) return null;
+  const [y, m, d] = clean.split('-').map((n) => Number(n));
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  if (
+    dt.getUTCFullYear() !== y ||
+    dt.getUTCMonth() + 1 !== m ||
+    dt.getUTCDate() !== d
+  ) {
+    return null;
+  }
+  return clean;
+}
+
+/**
+ * Builds Transport navigation params from a non-Katra Booking handoff while
+ * preserving origin, requested non-Katra destination, and valid travelDate.
+ */
+export function buildNonKatraTransportHandoffParams({
+  handoff = null,
+  origin = '',
+  travelDate = null,
+} = {}) {
+  const cleanOrigin = String(handoff?.origin || origin || '').trim() || 'Delhi';
+  const cleanDest = String(handoff?.destination || '').trim() || 'Jammu';
+  const validDate =
+    sanitizeIsoTravelDate(handoff?.travelDate || handoff?.startDate || handoff?.start_date) ||
+    sanitizeIsoTravelDate(travelDate);
+  return {
+    origin: cleanOrigin,
+    destination: cleanDest,
+    travelDate: validDate,
+  };
+}
+
+/**
+ * Computes step, handoff warning state, and draft notice fields when restoring
+ * an Android booking draft. Ensures non-Katra drafts always stay on Step 1.
+ */
+export function resolveRestoredBookingDraftState(
+  draft,
+  {
+    routeParams = {},
+    katraDestination = 'Katra (Shri Mata Vaishno Devi)',
+    isKatraDestination = (dest) => !dest || !String(dest).trim() || /katra|vaishno|bhawan|svdk/i.test(String(dest)),
+  } = {}
+) {
+  if (!draft || typeof draft !== 'object') {
+    return {
+      origin: '',
+      destination: katraDestination,
+      nonKatraHandoff: null,
+      isNonKatraDraft: false,
+      step: 1,
+      noticeDestination: katraDestination,
+      noticeStep: 1,
+    };
+  }
+  const cleanOrigin = typeof draft.origin === 'string' && draft.origin.trim() ? draft.origin.trim() : '';
+  const rawDraftDest = typeof draft.destination === 'string' ? draft.destination.trim() : '';
+  const isNonKatraDraft = Boolean(rawDraftDest && !isKatraDestination(rawDraftDest));
+  const hasExplicitRouteStep = Boolean(routeParams?.step || routeParams?.returnStep);
+  const parsedDraftStep = Number(draft.step);
+  const validSavedStep =
+    !isNonKatraDraft &&
+    Number.isFinite(parsedDraftStep) &&
+    parsedDraftStep > 1 &&
+    parsedDraftStep < 4 &&
+    !hasExplicitRouteStep
+      ? parsedDraftStep
+      : 1;
+
+  return {
+    origin: cleanOrigin,
+    destination: katraDestination,
+    nonKatraHandoff: isNonKatraDraft ? { destination: rawDraftDest, origin: cleanOrigin } : null,
+    isNonKatraDraft,
+    step: validSavedStep,
+    noticeDestination: isNonKatraDraft ? rawDraftDest : katraDestination,
+    noticeStep: isNonKatraDraft ? 1 : (Number.isFinite(parsedDraftStep) && parsedDraftStep >= 1 ? parsedDraftStep : 1),
+  };
+}

@@ -1,11 +1,10 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import {
   Train,
   Bus,
   Plane,
   ArrowLeft,
   ArrowRightLeft,
-  Search,
   Clock,
   MapPin,
   AlertTriangle,
@@ -17,10 +16,14 @@ import {
   TRANSPORT_SCREEN_CATEGORIES,
   SUPPORTED_ORIGIN_CITIES,
   SUPPORTED_DESTINATION_CITIES,
+  groupCitiesByRegion,
+  normalizeTransportCity,
   searchTransportCatalog,
+  buildTransportUnavailableGuidance,
   toBookingOptionFromTransport,
   buildJourneyDetailsViewModel,
 } from '../utils/transportCatalog';
+import RegionCityPickerModal from './common/RegionCityPickerModal';
 
 const getDataTierBadge = (tier) => {
   switch (tier) {
@@ -40,14 +43,39 @@ const getDataTierBadge = (tier) => {
  * Route-filtered From/To selector + 4 categories (All, Flights, Trains, Buses),
  * canonical Jammu/IXJ vs Katra/SVDK distinction, connecting-itinerary handling, and details modal.
  */
-export default function TransportView({ onReturnToAssistant, onBookTransport }) {
+export default function TransportView({
+  onReturnToAssistant,
+  onBookTransport,
+  initialOrigin = null,
+  initialDestination = null,
+  initialTravelDate = null,
+  handoffKey = null,
+  hasProviderError = false,
+}) {
   const { isRTL, t } = useLanguage();
-  const [originCity, setOriginCity] = useState('Delhi');
-  const [destinationCity, setDestinationCity] = useState('Katra');
+  const [originCity, setOriginCity] = useState(() => normalizeTransportCity(initialOrigin) || (initialOrigin ? String(initialOrigin).trim() : 'Delhi'));
+  const [destinationCity, setDestinationCity] = useState(() => normalizeTransportCity(initialDestination) || (initialDestination ? String(initialDestination).trim() : 'Katra'));
+  const [travelDate, setTravelDate] = useState(initialTravelDate || null);
   const [selectedCat, setSelectedCat] = useState('All');
+  const [switchedFromOrigin, setSwitchedFromOrigin] = useState(null);
   const [cityPickerField, setCityPickerField] = useState(null); // 'origin' | 'destination' | null
-  const [citySearchQuery, setCitySearchQuery] = useState('');
   const [detailTransport, setDetailTransport] = useState(null);
+
+  useEffect(() => {
+    if (!initialOrigin && !initialDestination && !initialTravelDate) return;
+    if (initialOrigin) {
+      const normalizedOrigin = normalizeTransportCity(initialOrigin) || String(initialOrigin).trim();
+      if (normalizedOrigin) setOriginCity(normalizedOrigin);
+    }
+    if (initialDestination) {
+      const normalizedDest = normalizeTransportCity(initialDestination) || String(initialDestination).trim();
+      if (normalizedDest) setDestinationCity(normalizedDest);
+    }
+    if (initialTravelDate !== undefined) {
+      setTravelDate(initialTravelDate || null);
+    }
+    setSwitchedFromOrigin(null);
+  }, [handoffKey, initialOrigin, initialDestination, initialTravelDate]);
 
   const routeResult = useMemo(
     () =>
@@ -55,28 +83,38 @@ export default function TransportView({ onReturnToAssistant, onBookTransport }) 
         origin: originCity,
         destination: destinationCity,
         category: selectedCat,
+        travelDate,
       }),
-    [originCity, destinationCity, selectedCat]
+    [originCity, destinationCity, selectedCat, travelDate]
   );
+
+  const unavailableGuidance = useMemo(() => {
+    if (routeResult.items.length > 0) return null;
+    return buildTransportUnavailableGuidance({
+      origin: originCity,
+      destination: destinationCity,
+      category: selectedCat,
+      travelDate,
+      hasProviderError: Boolean(hasProviderError),
+      canVerifyAvailability: true,
+      emptyGuidance: routeResult.emptyGuidance,
+    });
+  }, [routeResult, originCity, destinationCity, selectedCat, travelDate, hasProviderError]);
 
   const detailsModel = useMemo(
     () => (detailTransport ? buildJourneyDetailsViewModel(detailTransport) : null),
     [detailTransport]
   );
 
-  const pickerCities = useMemo(() => {
-    const base =
-      cityPickerField === 'origin'
-        ? SUPPORTED_ORIGIN_CITIES
-        : SUPPORTED_DESTINATION_CITIES;
-    const q = citySearchQuery.trim().toLowerCase();
-    if (!q) return base;
-    return base.filter(
-      (c) =>
-        c.label.toLowerCase().includes(q) ||
-        (c.subtitle && c.subtitle.toLowerCase().includes(q))
-    );
-  }, [cityPickerField, citySearchQuery]);
+  const pickerRegionGroups = useMemo(
+    () =>
+      groupCitiesByRegion(
+        cityPickerField === 'origin'
+          ? SUPPORTED_ORIGIN_CITIES
+          : SUPPORTED_DESTINATION_CITIES
+      ),
+    [cityPickerField]
+  );
 
   const showKatraAirportNotice =
     Boolean(routeResult.flightAirportInfo?.transferRequired) &&
@@ -100,6 +138,19 @@ export default function TransportView({ onReturnToAssistant, onBookTransport }) 
     const prevOrigin = originCity;
     setOriginCity(destinationCity);
     setDestinationCity(prevOrigin);
+    setSwitchedFromOrigin(null);
+  };
+
+  const handleSwitchToNearbyOrigin = (altCity) => {
+    if (!altCity || altCity === originCity) return;
+    setSwitchedFromOrigin((prev) => prev || originCity);
+    setOriginCity(altCity);
+  };
+
+  const handleReturnToOriginalOrigin = () => {
+    if (!switchedFromOrigin) return;
+    setOriginCity(switchedFromOrigin);
+    setSwitchedFromOrigin(null);
   };
 
   const handleSelectItemInBooking = (item) => {
@@ -219,7 +270,6 @@ export default function TransportView({ onReturnToAssistant, onBookTransport }) 
             type="button"
             data-testid="transport-from-btn"
             onClick={() => {
-              setCitySearchQuery('');
               setCityPickerField('origin');
             }}
             style={{
@@ -269,7 +319,6 @@ export default function TransportView({ onReturnToAssistant, onBookTransport }) 
             type="button"
             data-testid="transport-to-btn"
             onClick={() => {
-              setCitySearchQuery('');
               setCityPickerField('destination');
             }}
             style={{
@@ -368,7 +417,85 @@ export default function TransportView({ onReturnToAssistant, onBookTransport }) 
         </div>
       )}
 
-      {/* Empty Route Guidance */}
+      {/* Switched Origin Context Banner */}
+      {switchedFromOrigin && (
+        <div
+          data-testid="transport-switched-origin-banner"
+          style={{
+            background: '#FAF5EE',
+            border: '1px solid #C8B4A3',
+            borderRadius: '12px',
+            padding: '10px 14px',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            flexWrap: 'wrap',
+            gap: '8px',
+          }}
+        >
+          <span style={{ fontSize: '0.82rem', color: '#54152D', fontWeight: 700 }}>
+            Showing departures from {originCity} instead of {switchedFromOrigin}
+            {travelDate ? ` · ${travelDate}` : ''}.
+          </span>
+          <button
+            type="button"
+            data-testid="transport-return-origin-btn"
+            onClick={handleReturnToOriginalOrigin}
+            style={{
+              background: '#FFFFFF',
+              border: '1px solid #A3826C',
+              borderRadius: '8px',
+              padding: '5px 11px',
+              fontSize: '0.78rem',
+              fontWeight: 700,
+              color: '#54152D',
+              cursor: 'pointer',
+            }}
+          >
+            Return to {switchedFromOrigin}
+          </button>
+        </div>
+      )}
+
+      {/* Optional Travel Date Filter Pill from Handoff */}
+      {travelDate && (
+        <div
+          data-testid="transport-date-filter-banner"
+          style={{
+            background: '#FFFCF9',
+            border: '1px solid #E9DED6',
+            borderRadius: '10px',
+            padding: '6px 12px',
+            display: 'inline-flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: '10px',
+            fontSize: '0.78rem',
+            color: '#54152D',
+            fontWeight: 700,
+            alignSelf: 'flex-start',
+          }}
+        >
+          <span>Filtering schedules for travel date: {travelDate}</span>
+          <button
+            type="button"
+            data-testid="transport-clear-date-filter-btn"
+            onClick={() => setTravelDate(null)}
+            style={{
+              background: 'transparent',
+              border: 'none',
+              color: '#A3826C',
+              fontWeight: 800,
+              cursor: 'pointer',
+              padding: '0 4px',
+            }}
+          >
+            Clear
+          </button>
+        </div>
+      )}
+
+      {/* Empty Route Guidance + Polite Apology + Nearby Supported Alternatives */}
       {routeResult.items.length === 0 ? (
         <div
           data-testid="transport-empty-guidance"
@@ -379,15 +506,146 @@ export default function TransportView({ onReturnToAssistant, onBookTransport }) 
             padding: '1.35rem',
             display: 'flex',
             flexDirection: 'column',
-            gap: '8px',
+            gap: '10px',
           }}
         >
-          <div style={{ fontSize: '0.96rem', fontWeight: 800, color: '#54152D' }}>
-            No curated {selectedCat === 'All' ? 'transport' : selectedCat.toLowerCase()} options on {originCity} → {destinationCity}
+          <div data-testid="transport-empty-apology" style={{ fontSize: '0.98rem', fontWeight: 800, color: '#54152D' }}>
+            {unavailableGuidance?.apologyTitle || `No curated ${selectedCat === 'All' ? 'transport' : selectedCat.toLowerCase()} options on ${originCity} → ${destinationCity}`}
           </div>
           <p style={{ margin: 0, fontSize: '0.84rem', color: '#6E5A50', lineHeight: 1.5 }}>
-            {routeResult.emptyGuidance}
+            {unavailableGuidance?.apologySubtitle || routeResult.emptyGuidance}
           </p>
+          {unavailableGuidance?.detailNote ? (
+            <p style={{ margin: 0, fontSize: '0.8rem', color: '#796D69', lineHeight: 1.45 }}>
+              {unavailableGuidance.detailNote}
+            </p>
+          ) : null}
+
+          {!unavailableGuidance?.isProviderError && (
+            <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+              {selectedCat !== 'All' && routeResult.counts.All > 0 ? (
+                <button
+                  type="button"
+                  data-testid="transport-show-all-btn"
+                  onClick={() => setSelectedCat('All')}
+                  style={{
+                    background: '#54152D',
+                    color: '#F7F1EB',
+                    border: 'none',
+                    borderRadius: '8px',
+                    padding: '7px 14px',
+                    fontSize: '0.8rem',
+                    fontWeight: 700,
+                    cursor: 'pointer',
+                  }}
+                >
+                  Show All ({routeResult.counts.All})
+                </button>
+              ) : null}
+              {destinationCity === 'Katra' ? (
+                <button
+                  type="button"
+                  data-testid="transport-check-jammu-btn"
+                  onClick={() => setDestinationCity('Jammu')}
+                  style={{
+                    background: '#F7F1EB',
+                    color: '#54152D',
+                    border: '1px solid #A3826C',
+                    borderRadius: '8px',
+                    padding: '7px 14px',
+                    fontSize: '0.8rem',
+                    fontWeight: 700,
+                    cursor: 'pointer',
+                  }}
+                >
+                  Check Jammu (JAT / IXJ)
+                </button>
+              ) : null}
+            </div>
+          )}
+
+          {!unavailableGuidance?.isProviderError && unavailableGuidance?.alternatives?.length > 0 ? (
+            <div
+              data-testid="transport-nearby-alternatives"
+              style={{
+                marginTop: '6px',
+                paddingTop: '12px',
+                borderTop: '1px solid #EAE0D6',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: '8px',
+              }}
+            >
+              <div style={{ fontSize: '0.86rem', fontWeight: 800, color: '#54152D' }}>
+                {unavailableGuidance.followUpPrompt}
+              </div>
+              <div
+                style={{
+                  display: 'grid',
+                  gridTemplateColumns: 'repeat(auto-fill, minmax(230px, 1fr))',
+                  gap: '10px',
+                }}
+              >
+                {unavailableGuidance.alternatives.map((alt) => (
+                  <div
+                    key={alt.city}
+                    data-testid={`transport-nearby-alt-${alt.city.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`}
+                    style={{
+                      background: '#FAF5EE',
+                      border: '1px solid #DFCFC1',
+                      borderRadius: '10px',
+                      padding: '10px 12px',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: '6px',
+                      justifyContent: 'space-between',
+                    }}
+                  >
+                    <div>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '6px' }}>
+                        <span style={{ fontSize: '0.88rem', fontWeight: 800, color: '#54152D' }}>
+                          {alt.label || alt.city}
+                        </span>
+                        <span style={{ fontSize: '0.72rem', fontWeight: 700, color: '#A3826C' }}>
+                          {alt.distanceLabel}
+                        </span>
+                      </div>
+                      <div style={{ fontSize: '0.74rem', color: '#796D69', marginTop: '2px' }}>
+                        {alt.region}{alt.subtitle ? ` · ${alt.subtitle}` : ''}
+                      </div>
+                      <div
+                        style={{
+                          marginTop: '4px',
+                          fontSize: '0.74rem',
+                          fontWeight: 700,
+                          color: alt.availabilityStatus === 'available' ? '#155724' : '#856404',
+                        }}
+                      >
+                        {alt.availabilityLabel}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      data-testid={`transport-switch-origin-${alt.city.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`}
+                      onClick={() => handleSwitchToNearbyOrigin(alt.city)}
+                      style={{
+                        background: alt.availabilityStatus === 'available' ? '#54152D' : '#F7F1EB',
+                        color: alt.availabilityStatus === 'available' ? '#F7F1EB' : '#54152D',
+                        border: '1px solid #54152D',
+                        borderRadius: '8px',
+                        padding: '6px 10px',
+                        fontSize: '0.78rem',
+                        fontWeight: 700,
+                        cursor: 'pointer',
+                      }}
+                    >
+                      Search from {alt.city}
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </div>
+          ) : null}
         </div>
       ) : (
         <div
@@ -537,135 +795,26 @@ export default function TransportView({ onReturnToAssistant, onBookTransport }) 
         </div>
       )}
 
-      {/* City Selection Modal (From / To with custom search support) */}
-      {cityPickerField && (
-        <div
-          data-testid="transport-city-picker-modal"
-          onClick={() => setCityPickerField(null)}
-          style={{
-            position: 'fixed',
-            inset: 0,
-            background: 'rgba(26, 10, 16, 0.55)',
-            zIndex: 9998,
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            padding: '16px',
-          }}
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            style={{
-              background: '#FFFCF9',
-              borderRadius: '16px',
-              maxWidth: '460px',
-              width: '100%',
-              maxHeight: '80vh',
-              overflowY: 'auto',
-              padding: '1.15rem',
-              border: '1px solid #DFCFC1',
-              display: 'flex',
-              flexDirection: 'column',
-              gap: '10px',
-            }}
-          >
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <h3 style={{ margin: 0, fontSize: '1.05rem', fontWeight: 800, color: '#54152D' }}>
-                Select {cityPickerField === 'origin' ? 'Departure Origin' : 'Destination'}
-              </h3>
-              <button
-                type="button"
-                aria-label="Close city picker"
-                onClick={() => setCityPickerField(null)}
-                style={{ background: '#F7F1EB', border: '1px solid #A3826C', borderRadius: '999px', width: '30px', height: '30px', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer', color: '#54152D' }}
-              >
-                <X size={15} />
-              </button>
-            </div>
-
-            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', background: '#F7F1EB', border: '1px solid #DFCFC1', borderRadius: '10px', padding: '7px 10px' }}>
-              <Search size={15} color="#796D69" />
-              <input
-                type="text"
-                autoFocus
-                data-testid="transport-city-search-input"
-                placeholder="Search or enter city name..."
-                value={citySearchQuery}
-                onChange={(e) => setCitySearchQuery(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' && citySearchQuery.trim()) {
-                    const customCity = citySearchQuery.trim();
-                    if (cityPickerField === 'origin') setOriginCity(customCity);
-                    else setDestinationCity(customCity);
-                    setCityPickerField(null);
-                  }
-                }}
-                style={{ border: 'none', background: 'transparent', outline: 'none', width: '100%', fontSize: '0.86rem', color: '#30272A' }}
-              />
-            </div>
-
-            {citySearchQuery.trim() && (
-              <button
-                type="button"
-                onClick={() => {
-                  const customCity = citySearchQuery.trim();
-                  if (cityPickerField === 'origin') setOriginCity(customCity);
-                  else setDestinationCity(customCity);
-                  setCityPickerField(null);
-                }}
-                style={{
-                  textAlign: 'left',
-                  background: '#F7F1EB',
-                  border: '1px dashed #A3826C',
-                  borderRadius: '8px',
-                  padding: '8px 10px',
-                  fontSize: '0.82rem',
-                  fontWeight: 700,
-                  color: '#54152D',
-                  cursor: 'pointer',
-                }}
-              >
-                Use "{citySearchQuery.trim()}"
-              </button>
-            )}
-
-            <div style={{ display: 'grid', gap: '6px' }}>
-              {pickerCities.map((c) => {
-                const isSelected =
-                  (cityPickerField === 'origin' ? originCity : destinationCity) === c.value;
-                return (
-                  <button
-                    key={c.value}
-                    type="button"
-                    onClick={() => {
-                      if (cityPickerField === 'origin') setOriginCity(c.value);
-                      else setDestinationCity(c.value);
-                      setCityPickerField(null);
-                    }}
-                    style={{
-                      textAlign: 'left',
-                      background: isSelected ? '#54152D' : '#FFFCF9',
-                      border: `1px solid ${isSelected ? '#54152D' : '#E9DED6'}`,
-                      borderRadius: '10px',
-                      padding: '8px 12px',
-                      cursor: 'pointer',
-                    }}
-                  >
-                    <div style={{ fontSize: '0.88rem', fontWeight: 700, color: isSelected ? '#F7F1EB' : '#54152D' }}>
-                      {c.label}
-                    </div>
-                    {c.subtitle ? (
-                      <div style={{ fontSize: '0.73rem', color: isSelected ? '#E7D8C9' : '#796D69' }}>
-                        {c.subtitle}
-                      </div>
-                    ) : null}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-        </div>
-      )}
+      {/* Region-Grouped City Selection Modal (From / To with custom search support) */}
+      <RegionCityPickerModal
+        isOpen={Boolean(cityPickerField)}
+        title={`Select ${cityPickerField === 'origin' ? 'Departure Origin' : 'Destination'}`}
+        selectedValue={cityPickerField === 'origin' ? originCity : destinationCity}
+        regionGroups={pickerRegionGroups}
+        allowCustomEntry={true}
+        searchPlaceholder="Search city, region, or station/airport code..."
+        modalTestId="transport-city-picker-modal"
+        searchTestId="transport-city-search-input"
+        onSelect={(chosenCity) => {
+          if (cityPickerField === 'origin') {
+            setOriginCity(chosenCity);
+            setSwitchedFromOrigin(null);
+          } else {
+            setDestinationCity(chosenCity);
+          }
+        }}
+        onClose={() => setCityPickerField(null)}
+      />
 
       {/* Transport Details Modal (powered by buildJourneyDetailsViewModel) */}
       {detailsModel && (

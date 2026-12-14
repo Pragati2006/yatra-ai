@@ -81,12 +81,12 @@ test('AUD-005: Web API client enforces anti-CSRF X-Requested-With header across 
   }
 });
 
-test('AUD-008: Guest capability token stored in sessionStorage (not localStorage) and cleared on signout', () => {
+test('AUD-008: Guest capability token stored in single-copy bounded localStorage (no sessionStorage duplication) and cleared on signout', () => {
   api.clearGuestSessionToken();
   api.setGuestSessionToken('guest-web-09', 'gst_web_tok_009');
   assert.equal(api.getGuestSessionToken('guest-web-09'), 'gst_web_tok_009');
-  assert.equal(globalThis.localStorage.getItem('yatra_guest_session_tokens'), null);
-  assert.ok(globalThis.sessionStorage.getItem('yatra_guest_session_tokens'));
+  assert.ok(globalThis.localStorage.getItem('yatra_guest_session_tokens'));
+  assert.equal(globalThis.sessionStorage.getItem('yatra_guest_session_tokens'), null);
 
   api.setAuthToken(null);
   assert.equal(api.getGuestSessionToken('guest-web-09'), null);

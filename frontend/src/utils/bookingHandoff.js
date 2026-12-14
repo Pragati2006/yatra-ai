@@ -257,3 +257,39 @@ export function normalizeChatBookingHandoff(rawPayload = {}, context = {}) {
     },
   };
 }
+
+function sanitizeIsoTravelDate(rawDate) {
+  const clean = typeof rawDate === 'string' ? rawDate.trim() : '';
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(clean)) return null;
+  const [y, m, d] = clean.split('-').map((n) => Number(n));
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  if (
+    dt.getUTCFullYear() !== y ||
+    dt.getUTCMonth() + 1 !== m ||
+    dt.getUTCDate() !== d
+  ) {
+    return null;
+  }
+  return clean;
+}
+
+/**
+ * Builds Transport handoff parameters from a non-Katra Booking notice while
+ * preserving origin, requested destination, and valid ISO travelDate.
+ */
+export function buildNonKatraTransportHandoffParams({
+  handoff = null,
+  origin = '',
+  travelDate = null,
+} = {}) {
+  const cleanOrigin = String(handoff?.origin || origin || '').trim() || 'Delhi';
+  const cleanDest = String(handoff?.destination || '').trim() || 'Jammu';
+  const validDate =
+    sanitizeIsoTravelDate(handoff?.travelDate || handoff?.startDate || handoff?.start_date) ||
+    sanitizeIsoTravelDate(travelDate);
+  return {
+    origin: cleanOrigin,
+    destination: cleanDest,
+    travelDate: validDate,
+  };
+}

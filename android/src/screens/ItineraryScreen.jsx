@@ -51,17 +51,21 @@ import {
   revokeItineraryMember,
   revokeItineraryInvite,
   getAuthMe,
+  getMobileGuestSessionId,
   previewGuestItineraryEdit,
   getGuestItinerarySession,
   setGuestItinerarySession,
   clearGuestItinerarySession,
   recordPolicyConsent,
+  ensureGuestSession,
 } from '../services/api';
 import {
   AI_DISCLOSURE_VERSION,
   DEFAULT_PRIVACY_BUNDLE,
+  buildAiConsentScope,
+  clearInvalidMobileAiConsentRecord,
+  extractAiConsentRequiredError,
   hasAcceptedCurrentAiDisclosure,
-  setMobileAiDisclosureAck,
 } from '../utils/privacyConfig';
 import { useLanguage } from '../i18n/LanguageContext';
 import { useAuth } from '../context/AuthContext';
@@ -190,6 +194,8 @@ export default function ItineraryScreen({ route, navigation }) {
   const [confirmImpact, setConfirmImpact] = useState(false);
   const [aiDisclosureVisible, setAiDisclosureVisible] = useState(false);
   const [aiAckChecked, setAiAckChecked] = useState(false);
+  const [aiDisclosureError, setAiDisclosureError] = useState('');
+  const [aiDisclosureBusy, setAiDisclosureBusy] = useState(false);
   const [pendingAiPreviewPayload, setPendingAiPreviewPayload] = useState(null);
 
   // Interactive Sightseeing & Holy Sites Editor state (Phase 8.8.92)
@@ -380,7 +386,7 @@ export default function ItineraryScreen({ route, navigation }) {
     }
   };
 
-  const triggerEditPreview = async (explicitPayload = null, { bypassAiAck = false } = {}) => {
+  const triggerEditPreview = async (explicitPayload = null, { bypassAiAck = false, overrideGuestSessionId = null } = {}) => {
     const payload =
       explicitPayload ||
       (editOp === 'regenerate_itinerary'
@@ -403,11 +409,22 @@ export default function ItineraryScreen({ route, navigation }) {
         : editOp === 'update_notes'
         ? { operation: 'update_notes', day_number: selectedDayNum, notes: notesInput.trim() }
         : { operation: 'adjust_duration', duration_days: parseInt(durDaysInput, 10) || duration });
+    const isGuestMode = !savedRecord?.itinerary_id;
+    const activeGuestSid = overrideGuestSessionId || params.sessionId || null;
+    const guestIdentitySid =
+      isGuestMode && typeof getMobileGuestSessionId === 'function'
+        ? await getMobileGuestSessionId().catch(() => null)
+        : null;
+    const expectedScope = buildAiConsentScope({
+      user: !isGuestMode ? authUser : null,
+      sessionId: isGuestMode ? guestIdentitySid : null,
+    });
     const usesGroqAi = payload.operation === 'regenerate_day' && payload.use_ai !== false;
     if (usesGroqAi && !bypassAiAck) {
-      const acked = await hasAcceptedCurrentAiDisclosure();
+      const acked = await hasAcceptedCurrentAiDisclosure(expectedScope);
       if (!acked) {
         setPendingAiPreviewPayload(payload);
+        setAiDisclosureError('');
         setAiAckChecked(false);
         setAiDisclosureVisible(true);
         return;
@@ -418,15 +435,18 @@ export default function ItineraryScreen({ route, navigation }) {
       if (!savedRecord?.itinerary_id) {
         const currentObj = buildCurrentDraftPayload();
         try {
-          const res = await previewGuestItineraryEdit(currentObj, payload);
+          const guestPayload = activeGuestSid ? { ...payload, session_id: activeGuestSid } : payload;
+          const res = await previewGuestItineraryEdit(currentObj, guestPayload);
           if (!res?.preview) {
             throw new Error('Preview response was incomplete.');
           }
           setPreviewState(res.preview);
           setPendingPayload(payload);
         } catch (guestErr) {
-          if (guestErr?.status === 403 && String(guestErr?.message || '').toLowerCase().includes('disclosure')) {
+          if (extractAiConsentRequiredError(guestErr)) {
+            await clearInvalidMobileAiConsentRecord(expectedScope);
             setPendingAiPreviewPayload(payload);
+            setAiDisclosureError('');
             setAiAckChecked(false);
             setAiDisclosureVisible(true);
             return;
@@ -452,6 +472,14 @@ export default function ItineraryScreen({ route, navigation }) {
       setPreviewState(res.preview);
       setPendingPayload(payload);
     } catch (err) {
+      if (extractAiConsentRequiredError(err)) {
+        await clearInvalidMobileAiConsentRecord(expectedScope);
+        setPendingAiPreviewPayload(payload);
+        setAiDisclosureError('');
+        setAiAckChecked(false);
+        setAiDisclosureVisible(true);
+        return;
+      }
       Alert.alert('Preview Error', err?.message || 'Unable to compute preview.');
     }
   };
@@ -1804,12 +1832,21 @@ export default function ItineraryScreen({ route, navigation }) {
                 {DEFAULT_PRIVACY_BUNDLE.ai_disclosure.acknowledgment_label}
               </Text>
             </TouchableOpacity>
+            {aiDisclosureError ? (
+              <View style={{ backgroundColor: '#FEF2F2', borderWidth: 1, borderColor: '#FECACA', borderRadius: 8, padding: 8, marginBottom: 10 }}>
+                <Text style={{ color: '#991B1B', fontSize: 12, fontWeight: '600' }}>
+                  {aiDisclosureError}
+                </Text>
+              </View>
+            ) : null}
             <View style={{ flexDirection: 'row', justifyContent: 'flex-end', gap: 10 }}>
               <TouchableOpacity
+                disabled={aiDisclosureBusy}
                 onPress={() => {
                   setAiDisclosureVisible(false);
                   setPendingAiPreviewPayload(null);
                   setAiAckChecked(false);
+                  setAiDisclosureError('');
                 }}
                 style={{ paddingVertical: 8, paddingHorizontal: 12, borderRadius: 8, borderWidth: 1, borderColor: '#D1D5DB' }}
               >
@@ -1817,32 +1854,65 @@ export default function ItineraryScreen({ route, navigation }) {
               </TouchableOpacity>
               <TouchableOpacity
                 testID="android-itin-ai-disclosure-accept-btn"
-                disabled={!aiAckChecked}
+                disabled={!aiAckChecked || aiDisclosureBusy}
                 onPress={async () => {
-                  let consentToken = null;
+                  if (aiDisclosureBusy) return;
+                  setAiDisclosureError('');
+                  setAiDisclosureBusy(true);
+                  const isAuthFlow = Boolean(savedRecord?.itinerary_id && authUser?.user_id);
+                  let boundSid = !isAuthFlow && typeof getMobileGuestSessionId === 'function'
+                    ? await getMobileGuestSessionId().catch(() => null)
+                    : null;
                   try {
+                    if (!isAuthFlow) {
+                      const gs = await ensureGuestSession(boundSid);
+                      if (gs?.session_id) {
+                        boundSid = gs.session_id;
+                      }
+                      if (!boundSid) {
+                        throw new Error('Unable to initialize a guest session for consent verification.');
+                      }
+                    }
                     const cRes = await recordPolicyConsent({
                       ai_disclosure_accepted: true,
                       ai_disclosure_version: AI_DISCLOSURE_VERSION,
-                      session_id: params.sessionId || undefined,
+                      user_id: isAuthFlow ? authUser?.user_id : undefined,
+                      session_id: !isAuthFlow ? boundSid : undefined,
                       scope: 'external_ai_groq',
                     });
-                    consentToken = cRes?.consent?.ai_consent_token || null;
-                  } catch {
-                    // server validates consent token when live
-                  }
-                  await setMobileAiDisclosureAck(AI_DISCLOSURE_VERSION, consentToken);
-                  const payloadToRun = pendingAiPreviewPayload;
-                  setAiDisclosureVisible(false);
-                  setPendingAiPreviewPayload(null);
-                  setAiAckChecked(false);
-                  if (payloadToRun) {
-                    await triggerEditPreview(payloadToRun, { bypassAiAck: true });
+                    if (!isAuthFlow) {
+                      boundSid = cRes?.consent?.session_id || boundSid;
+                      if (!cRes?.consent?.ai_consent_token || !boundSid) {
+                        throw new Error('Guest AI disclosure consent did not return a valid session token.');
+                      }
+                    }
+                    const payloadToRun = pendingAiPreviewPayload;
+                    setAiDisclosureVisible(false);
+                    setPendingAiPreviewPayload(null);
+                    setAiAckChecked(false);
+                    setAiDisclosureError('');
+                    if (payloadToRun) {
+                      await triggerEditPreview(payloadToRun, {
+                        bypassAiAck: true,
+                      });
+                    }
+                  } catch (persistErr) {
+                    const msg =
+                      (typeof persistErr?.detail?.message === 'string' && persistErr.detail.message.trim()) ||
+                      (typeof persistErr?.message === 'string' && persistErr.message.trim() && !persistErr.message.startsWith('HTTP Error')
+                        ? persistErr.message.trim()
+                        : '') ||
+                      'Could not save AI disclosure consent. Please check your connection and retry.';
+                    setAiDisclosureError(msg);
+                  } finally {
+                    setAiDisclosureBusy(false);
                   }
                 }}
-                style={{ paddingVertical: 8, paddingHorizontal: 14, borderRadius: 8, backgroundColor: aiAckChecked ? (colors.royalPlum || '#54152D') : '#D1D5DB' }}
+                style={{ paddingVertical: 8, paddingHorizontal: 14, borderRadius: 8, backgroundColor: aiAckChecked && !aiDisclosureBusy ? (colors.royalPlum || '#54152D') : '#D1D5DB' }}
               >
-                <Text style={{ fontWeight: '800', color: '#FFFFFF', fontSize: 12.5 }}>Accept &amp; Continue</Text>
+                <Text style={{ fontWeight: '800', color: '#FFFFFF', fontSize: 12.5 }}>
+                  {aiDisclosureBusy ? 'Saving...' : 'Accept & Continue'}
+                </Text>
               </TouchableOpacity>
             </View>
           </View>

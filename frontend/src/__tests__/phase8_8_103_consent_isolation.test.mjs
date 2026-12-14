@@ -57,6 +57,10 @@ test('Phase 8.8.103 Web: api.js binds guest AI consent to ensureGuestSession and
   assert.ok(apiCode.includes('export const ensureGuestSession ='), 'api.js must export ensureGuestSession');
   assert.ok(apiCode.includes("'/api/auth/guest-session'"), 'ensureGuestSession must call POST /api/auth/guest-session');
   assert.ok(apiCode.includes('clearGuestAiConsentRecord('), 'api.js must clear guest AI consent record on login');
-  assert.ok(apiCode.includes("const scopeKey = currentToken ? 'auth'"), 'api.js must separate auth vs guest AI consent token scopes');
+  assert.ok(
+    apiCode.includes('const isAuthenticatedCaller = Boolean(currentToken || activeAuthUserId)') &&
+      apiCode.includes('? (activeAuthUserId ? `auth:${activeAuthUserId}`'),
+    'api.js must separate auth vs guest AI consent token scopes'
+  );
   assert.ok(!apiCode.includes("subject_key: 'guest'"), 'api.js / components must not rely on global subject_key guest consent');
 });

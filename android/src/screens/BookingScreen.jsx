@@ -40,9 +40,19 @@ import {
   saveBooking,
   getSavedBookings,
   getAuthMe,
+  getMobileGuestSessionId,
   searchYatra,
   subscribeAuthInvalidation,
+  recordPolicyConsent,
+  ensureGuestSession,
 } from '../services/api';
+import {
+  AI_DISCLOSURE_VERSION,
+  DEFAULT_PRIVACY_BUNDLE,
+  buildAiConsentScope,
+  clearInvalidMobileAiConsentRecord,
+  extractAiConsentRequiredError,
+} from '../utils/privacyConfig';
 import {
   getStoredUser,
   setStoredUser,
@@ -58,7 +68,14 @@ import {
   BOOKING_TRANSPORT_CATEGORIES,
   filterBookingTransportsByCategory,
 } from '../utils/flightCatalog';
-import { buildBookingRouteOptions } from '../utils/transportCatalog';
+import {
+  buildBookingRouteOptions,
+  KATRA_FIXED_DESTINATION,
+  SUPPORTED_ORIGIN_CITIES,
+  SUPPORTED_ORIGIN_REGIONS,
+  isKatraPilgrimageDestination,
+} from '../utils/transportCatalog';
+import RegionCityPickerModal from '../components/RegionCityPickerModal';
 import { buildUnifiedTravelDetails } from '../utils/travelDetails';
 import { CURATED_KATRA_ACCOMMODATIONS } from '../utils/accommodationCatalog';
 import {
@@ -69,6 +86,8 @@ import {
 import {
   normalizeChatBookingHandoff,
   getFieldStatusMeta,
+  resolveRestoredBookingDraftState,
+  buildNonKatraTransportHandoffParams,
 } from '../utils/bookingHandoff';
 import { useLanguage } from '../i18n/LanguageContext';
 
@@ -396,7 +415,7 @@ export const ACCOMMODATION_CATALOGUE = [
     })),
 ];
 
-export const POPULAR_ORIGINS = ['Delhi', 'Jammu', 'Amritsar', 'Srinagar', 'Mumbai', 'Ahmedabad', 'Pune', 'Chandigarh'];
+export const POPULAR_ORIGINS = SUPPORTED_ORIGIN_CITIES.map((c) => c.value);
 
 export default function BookingScreen({ route, navigation }) {
   const { t } = useLanguage();
@@ -404,15 +423,43 @@ export default function BookingScreen({ route, navigation }) {
   // Navigation tabs: 'wizard' (Plan & Book) | 'my-bookings' (Saved Bookings)
   const [activeView, setActiveView] = useState('wizard');
 
-  // Step state: 1: Intake & Details, 2: Itinerary & Selections, 3: Review & Auth Gate, 4: Pass Generated
-  const [step, setStep] = useState(route?.params?.step ? Number(route.params.step) : (route?.params?.initialStep ? Number(route.params.initialStep) : 1));
-  const [loading, setLoading] = useState(false);
-  const [currentUser, setCurrentUser] = useState(authUser || null);
+  const extractRawIncomingDest = (p) => {
+    if (!p || typeof p !== 'object') return '';
+    const bh = p.booking_handoff || p.bookingHandoff || {};
+    const raw = bh.destination || p.request?.destination || p.destination || '';
+    return typeof raw === 'string' ? raw.trim() : '';
+  };
 
   const initialHandoff = React.useMemo(
     () => normalizeChatBookingHandoff(route?.params || {}),
     []
   );
+
+  const initialRawDest = extractRawIncomingDest(route?.params);
+  const initialNonKatra =
+    initialRawDest && !isKatraPilgrimageDestination(initialRawDest)
+      ? { destination: initialRawDest, origin: initialHandoff.origin || '' }
+      : null;
+
+  // Step state: 1: Intake & Details, 2: Itinerary & Selections, 3: Review & Auth Gate, 4: Pass Generated
+  const [step, setStep] = useState(
+    initialNonKatra
+      ? 1
+      : route?.params?.step
+      ? Number(route.params.step)
+      : route?.params?.initialStep
+      ? Number(route.params.initialStep)
+      : 1
+  );
+  const [nonKatraHandoff, setNonKatraHandoff] = useState(initialNonKatra);
+  const [loading, setLoading] = useState(false);
+  const [currentUser, setCurrentUser] = useState(authUser || null);
+  const [aiDisclosureVisible, setAiDisclosureVisible] = useState(false);
+  const [aiAckChecked, setAiAckChecked] = useState(false);
+  const [aiDisclosureError, setAiDisclosureError] = useState('');
+  const [aiDisclosureBusy, setAiDisclosureBusy] = useState(false);
+  const [pendingAiConfirmRetry, setPendingAiConfirmRetry] = useState(false);
+  const postConsentConfirmRetryRef = useRef(false);
 
   // Flexible Service Toggles
   const [includeHotel, setIncludeHotel] = useState(
@@ -432,9 +479,7 @@ export default function BookingScreen({ route, navigation }) {
   const [origin, setOrigin] = useState(
     route?.params ? (initialHandoff.origin || '') : ''
   );
-  const [destination, setDestination] = useState(
-    initialHandoff.destination || 'Katra (Shri Mata Vaishno Devi)'
-  );
+  const [destination, setDestination] = useState(KATRA_FIXED_DESTINATION);
   const [startDate, setStartDate] = useState(
     initialHandoff.startDate || getLocalTodayIsoDate()
   );
@@ -495,7 +540,7 @@ export default function BookingScreen({ route, navigation }) {
     () =>
       buildBookingRouteOptions({
         origin: initialHandoff.origin || '',
-        destination: initialHandoff.destination || 'Katra (Shri Mata Vaishno Devi)',
+        destination: KATRA_FIXED_DESTINATION,
         startDate: initialHandoff.startDate || getLocalTodayIsoDate(),
         realisticTransports: REALISTIC_TRANSPORTS,
       }),
@@ -507,13 +552,14 @@ export default function BookingScreen({ route, navigation }) {
   const [transportCategory, setTransportCategory] = useState('All');
   const [staleFlightNotice, setStaleFlightNotice] = useState('');
   const [transportNeedsReview, setTransportNeedsReview] = useState(false);
-  const prevRouteRef = useRef({ origin, startDate });
+  const prevRouteRef = useRef({ origin, destination, startDate });
   const [selectedAscent, setSelectedAscent] = useState(route?.params?.selectedAscent || ASCENT_MODES[0]);
   const [selectedHotel, setSelectedHotel] = useState(route?.params?.selectedHotel || ACCOMMODATION_CATALOGUE[2]); // Hotel Asia
   const [itemDetailTarget, setItemDetailTarget] = useState(null);
   const [showHotelSelectorModal, setShowHotelSelectorModal] = useState(false);
   const [showTransportSelectorModal, setShowTransportSelectorModal] = useState(false);
   const [showAscentSelectorModal, setShowAscentSelectorModal] = useState(false);
+  const [cityPickerField, setCityPickerField] = useState(null); // 'origin' | null
   const [showItineraryExpanded, setShowItineraryExpanded] = useState(false);
   const [staleDateNotice, setStaleDateNotice] = useState(() => {
     const incomingDate = route?.params?.startDate || route?.params?.travelDate || '';
@@ -544,13 +590,25 @@ export default function BookingScreen({ route, navigation }) {
     [allTransports, transportCategory]
   );
 
-  // Invalidate or flag stale transport selections across ALL modes whenever origin or travel date changes
+  // Invalidate or flag stale transport selections across ALL modes whenever origin, destination, or travel date changes
   useEffect(() => {
     const prevOrigin = prevRouteRef.current.origin;
+    const prevDest = prevRouteRef.current.destination;
     const prevDate = prevRouteRef.current.startDate;
     const originChanged = prevOrigin !== origin;
+    const destChanged = prevDest !== destination;
     const dateChanged = prevDate !== startDate;
-    prevRouteRef.current = { origin, startDate };
+    prevRouteRef.current = { origin, destination, startDate };
+
+    if (destChanged) {
+      setSelectedTransport(null);
+      setTransportNeedsReview(false);
+      setStaleFlightNotice('');
+      if (!isKatraPilgrimageDestination(destination)) {
+        setSelectedHotel(null);
+        setAttachedItinerary(null);
+      }
+    }
 
     const matchingSelection = selectedTransport
       ? allTransports.find(
@@ -593,6 +651,8 @@ export default function BookingScreen({ route, navigation }) {
     const params = route?.params;
     if (!params) return;
     const norm = normalizeChatBookingHandoff(params);
+    const incomingRawDest = extractRawIncomingDest(params);
+    const incomingIsNonKatra = Boolean(incomingRawDest && !isKatraPilgrimageDestination(incomingRawDest));
 
     const isFreshHandoff = Boolean(
       params.overrideDraft || params.handoffId || norm.itinerary || norm.destination || params.booking_handoff
@@ -603,39 +663,45 @@ export default function BookingScreen({ route, navigation }) {
       setGeneratedPass(null);
       setAuthorized(false);
       setActiveDraftPassId(null);
+      postConsentConfirmRetryRef.current = false;
       setResumableDraftNotice(null);
       setPdfFeedback(null);
-      if (!params.step && !params.returnStep) {
+      if (incomingIsNonKatra || (!params.step && !params.returnStep)) {
         setStep(1);
       }
     }
 
-    if (params.step) {
-      setStep(Number(params.step));
+    if (incomingIsNonKatra) {
+      setNonKatraHandoff({
+        destination: incomingRawDest,
+        origin: norm.origin || origin || '',
+      });
+      setDestination(KATRA_FIXED_DESTINATION);
+      setStep(1);
+    } else {
+      setNonKatraHandoff(null);
+      if (params.step) {
+        setStep(Number(params.step));
+      }
+      setDestination(KATRA_FIXED_DESTINATION);
     }
-    const destChanged = Boolean(
-      norm.destination && destination && norm.destination.toLowerCase() !== destination.toLowerCase()
-    );
-    if (norm.destination) {
-      setDestination(norm.destination);
-    }
-    if (destChanged) {
-      if (!norm.selectedHotel) setSelectedHotel(ACCOMMODATION_CATALOGUE[2]);
-      if (!norm.selectedTransport) setSelectedTransport(null);
-      if (norm.itinerary === undefined) setAttachedItinerary(null);
-    }
-    if (norm.itinerary !== undefined) {
+
+    if (norm.itinerary !== undefined && !incomingIsNonKatra) {
       setAttachedItinerary(norm.itinerary || null);
+    } else if (incomingIsNonKatra) {
+      setAttachedItinerary(null);
     }
     if (Array.isArray(params.missingBookingFields)) {
       setMissingBookingFields(params.missingBookingFields);
     } else if (Array.isArray(norm.missingFields)) {
       setMissingBookingFields(norm.missingFields);
     }
-    if (norm.selectedTransport) {
+    if (norm.selectedTransport && !incomingIsNonKatra) {
       setSelectedTransport(norm.selectedTransport);
+    } else if (incomingIsNonKatra) {
+      setSelectedTransport(null);
     }
-    if (norm.selectedHotel) {
+    if (norm.selectedHotel && !incomingIsNonKatra) {
       setSelectedHotel(norm.selectedHotel);
     }
     if (params.selectedAscent) {
@@ -717,6 +783,7 @@ export default function BookingScreen({ route, navigation }) {
       setAuthorized(false);
       setActiveDraftPassId(null);
       setGeneratedPass(null);
+      postConsentConfirmRetryRef.current = false;
       setResumableDraftNotice(null);
       bookingCompletedRef.current = false;
       loadDraftIfAvailable(nextUser?.user_id || null);
@@ -736,6 +803,7 @@ export default function BookingScreen({ route, navigation }) {
       setAuthorized(false);
       setActiveDraftPassId(null);
       setGeneratedPass(null);
+      postConsentConfirmRetryRef.current = false;
       setResumableDraftNotice(null);
       setFullName('');
       setAge('');
@@ -835,8 +903,17 @@ export default function BookingScreen({ route, navigation }) {
       if (draft) {
         skipNextDraftSaveRef.current = true;
         const cleanDraftOrigin = typeof draft.origin === 'string' && draft.origin.trim() ? draft.origin.trim() : '';
+        const restoredDraft = resolveRestoredBookingDraftState(draft, {
+          routeParams: route?.params,
+          katraDestination: KATRA_FIXED_DESTINATION,
+          isKatraDestination: isKatraPilgrimageDestination,
+        });
         setOrigin(cleanDraftOrigin);
-        if (draft.destination) setDestination(draft.destination);
+        setDestination(restoredDraft.destination);
+        if (restoredDraft.isNonKatraDraft) {
+          setNonKatraHandoff(restoredDraft.nonKatraHandoff);
+          setStep(1);
+        }
         if (draft.startDate) {
           setStartDate(draft.startDate);
           const draftEval = evaluateDraftTravelDate(draft.startDate);
@@ -860,18 +937,19 @@ export default function BookingScreen({ route, navigation }) {
         if (draft.selectedAscent) setSelectedAscent(draft.selectedAscent);
         if (draft.budgetAmount) setBudgetAmount(draft.budgetAmount);
         if (draft.itinerary) setAttachedItinerary(draft.itinerary);
-        if (draft.step && draft.step > 1 && draft.step < 4 && !route?.params?.step && !route?.params?.returnStep) {
-          setStep(draft.step);
+        if (!restoredDraft.isNonKatraDraft && restoredDraft.step > 1) {
+          setStep(restoredDraft.step);
         }
         setResumableDraftNotice({
-          origin: typeof draft.origin === 'string' && draft.origin.trim() ? draft.origin.trim() : '',
-          destination: draft.destination || 'Katra (Shri Mata Vaishno Devi)',
+          origin: restoredDraft.origin,
+          destination: restoredDraft.noticeDestination,
           pax: draft.pax || 1,
-          step: draft.step || 1,
+          step: restoredDraft.noticeStep,
           updatedAt: draft.updatedAt || null,
         });
       } else {
-        setResumableDraftNotice(null);
+        postConsentConfirmRetryRef.current = false;
+      setResumableDraftNotice(null);
       }
     } catch {
       // ignore
@@ -976,7 +1054,7 @@ export default function BookingScreen({ route, navigation }) {
   const paxCount = Math.max(1, parseInt(pax, 10) || 1);
   const roomsCount = Math.ceil(paxCount / 2);
 
-  // Dynamic Financial Breakdown with flexible service toggles
+  // Dynamic Financial Breakdown with flexible service toggles (Katra Pilgrimage)
   const isTransportActive = includeTransport && !ownVehicle;
   const transportCost = isTransportActive ? ((selectedTransport?.pricePerPerson || 0) * paxCount) : 0;
   const ascentCost = (selectedAscent?.pricePerPerson || 0) * paxCount;
@@ -1118,6 +1196,13 @@ export default function BookingScreen({ route, navigation }) {
   };
 
   const handleProceedToItinerary = () => {
+    if (nonKatraHandoff?.destination) {
+      Alert.alert(
+        'Katra-Only Guided Booking',
+        `Your request targets ${nonKatraHandoff.destination}, and guided Shrine Pass booking currently supports Katra (Shri Mata Vaishno Devi) only. Tap "Continue with Katra Pilgrimage" or open Transport Search for ${nonKatraHandoff.destination}.`
+      );
+      return;
+    }
     const needsIntercityOrigin = Boolean(includeTransport && !ownVehicle);
     if (needsIntercityOrigin && !origin.trim()) {
       Alert.alert('Missing Field', 'Please enter your departure city / origin to search intercity transport.');
@@ -1206,6 +1291,13 @@ export default function BookingScreen({ route, navigation }) {
 
   // Step 2 -> Step 3
   const handleProceedToReview = () => {
+    if (nonKatraHandoff?.destination || !isKatraPilgrimageDestination(destination)) {
+      Alert.alert(
+        'Katra-Only Guided Pass',
+        'Shrine Darshan passes, Katra hotel stays, and simulated pilgrimage confirmation apply exclusively to Katra (Shri Mata Vaishno Devi).'
+      );
+      return;
+    }
     if (isTransportActive && !selectedTransport) {
       Alert.alert(
         'Transport Selection Required',
@@ -1409,6 +1501,31 @@ export default function BookingScreen({ route, navigation }) {
         if (orchestratorErr?.status === 401) {
           throw orchestratorErr;
         }
+        if (extractAiConsentRequiredError(orchestratorErr)) {
+          const activeUserObj = currentUser || authUser || null;
+          const guestIdentitySid = !activeUserObj && typeof getMobileGuestSessionId === 'function'
+            ? await getMobileGuestSessionId().catch(() => null)
+            : null;
+          const scope = buildAiConsentScope({
+            user: activeUserObj,
+            sessionId: guestIdentitySid,
+          });
+          await clearInvalidMobileAiConsentRecord(scope);
+          if (postConsentConfirmRetryRef.current) {
+            postConsentConfirmRetryRef.current = false;
+            setPendingAiConfirmRetry(false);
+            Alert.alert(
+              'AI Consent Verification Required',
+              'Unable to verify AI disclosure consent for this booking request. Please retry in a moment.'
+            );
+            return;
+          }
+          setPendingAiConfirmRetry(true);
+          setAiDisclosureError('');
+          setAiAckChecked(false);
+          setAiDisclosureVisible(true);
+          return;
+        }
         // Fallback to explicit user-scoped persistence endpoint below when route/session is outside Vaishno Devi catalog
       }
 
@@ -1443,6 +1560,7 @@ export default function BookingScreen({ route, navigation }) {
       bookingCompletedRef.current = true;
       skipNextDraftSaveRef.current = true;
       await clearBookingDraft(currentUser?.user_id || null);
+      postConsentConfirmRetryRef.current = false;
       setResumableDraftNotice(null);
       setMissingBookingFields([]);
       setGeneratedPass(finalBookingRecord);
@@ -1524,6 +1642,8 @@ export default function BookingScreen({ route, navigation }) {
     setShowHotelSelectorModal(false);
     setShowTransportSelectorModal(false);
     setShowAscentSelectorModal(false);
+    setCityPickerField(null);
+    setNonKatraHandoff(null);
     setShowItineraryExpanded(false);
     setDuration(4);
     setExplicitHotelNights(null);
@@ -1867,6 +1987,45 @@ export default function BookingScreen({ route, navigation }) {
                   Provide journey particulars, duration, dates, and devotee details.
                 </Text>
 
+                {nonKatraHandoff?.destination ? (
+                  <View style={styles.nonKatraHandoffBox} testID="android-non-katra-handoff-notice">
+                    <Text style={styles.nonKatraHandoffTitle}>
+                      Katra-Only Guided Pilgrimage Booking
+                    </Text>
+                    <Text style={styles.nonKatraHandoffSub}>
+                      Your handed-off request targets {nonKatraHandoff.destination}. Guided Shrine Pass, Darshan slot, and hotel booking currently support Katra (Shri Mata Vaishno Devi) only.
+                      {nonKatraHandoff.origin ? ` Your departure city (${nonKatraHandoff.origin}) and travel dates remain preserved.` : ''}
+                    </Text>
+                    <View style={styles.nonKatraHandoffActions}>
+                      <TouchableOpacity
+                        style={styles.nonKatraContinueBtn}
+                        onPress={() => {
+                          setNonKatraHandoff(null);
+                          setDestination(KATRA_FIXED_DESTINATION);
+                        }}
+                        activeOpacity={0.85}
+                      >
+                        <Text style={styles.nonKatraContinueBtnText}>Continue with Katra Pilgrimage</Text>
+                      </TouchableOpacity>
+                      <TouchableOpacity
+                        style={styles.nonKatraTransportBtn}
+                        onPress={() => {
+                          navigation.navigate('Transport', buildNonKatraTransportHandoffParams({
+                            handoff: nonKatraHandoff,
+                            origin,
+                            travelDate: startDate,
+                          }));
+                        }}
+                        activeOpacity={0.85}
+                      >
+                        <Text style={styles.nonKatraTransportBtnText}>
+                          Explore Transport to {nonKatraHandoff.destination}
+                        </Text>
+                      </TouchableOpacity>
+                    </View>
+                  </View>
+                ) : null}
+
                 {/* Departure Hub / Origin */}
                 <View style={styles.sectionHeaderRow}>
                   <Text style={styles.inputLabel}>
@@ -1887,31 +2046,37 @@ export default function BookingScreen({ route, navigation }) {
                     );
                   })()}
                 </View>
-                <View style={styles.originChipsRow}>
-                  {POPULAR_ORIGINS.map((hub) => (
-                    <TouchableOpacity
-                      key={hub}
-                      style={[styles.hubChip, origin === hub && styles.hubChipActive]}
-                      onPress={() => setOrigin(hub)}
-                    >
-                      <Text style={[styles.hubChipText, origin === hub && styles.hubChipTextActive]}>
-                        {hub}
-                      </Text>
-                    </TouchableOpacity>
-                  ))}
-                </View>
+                <TouchableOpacity
+                  style={styles.regionPickerTriggerBtn}
+                  onPress={() => setCityPickerField('origin')}
+                  activeOpacity={0.8}
+                  accessibilityRole="button"
+                  accessibilityLabel={origin ? `Origin city ${origin}. Tap to browse regions.` : 'Select departure city by region'}
+                >
+                  <Text style={styles.regionPickerTriggerText} numberOfLines={1}>
+                    {origin.trim() ? `Selected: ${origin} — Tap to browse regions` : 'Browse Departure Cities by Region (30 places)'}
+                  </Text>
+                  <Text style={styles.regionPickerChevron}>▾</Text>
+                </TouchableOpacity>
                 <TextInput
                   style={styles.input}
                   value={origin}
                   onChangeText={setOrigin}
-                  placeholder="e.g. Delhi, Mandi, Palampur, Reasi, Pune..."
+                  placeholder="Or type custom city / town (optional if hotel-only)..."
                   placeholderTextColor={colors.textLight}
                 />
 
-                {/* Destination Badge */}
-                <Text style={styles.inputLabel}>Sacred Destination</Text>
-                <View style={styles.destinationBadge}>
-                  <Text style={styles.destinationBadgeText}>🔱 {destination}</Text>
+                {/* Fixed Sacred Destination (Katra Only) */}
+                <Text style={styles.inputLabel}>Sacred Destination *</Text>
+                <View
+                  style={styles.destinationBadge}
+                  testID="android-booking-fixed-katra-destination"
+                  accessibilityLabel={`Fixed pilgrimage destination: ${KATRA_FIXED_DESTINATION}`}
+                >
+                  <Text style={styles.destinationBadgeText} numberOfLines={1}>
+                    🔱 {KATRA_FIXED_DESTINATION}
+                  </Text>
+                  <Text style={styles.fixedDestTag}>Pilgrimage Only</Text>
                 </View>
 
                 {/* Dates & Duration with Auto Return Date */}
@@ -2839,7 +3004,7 @@ export default function BookingScreen({ route, navigation }) {
                     • Intercity Transport: {ownVehicle ? 'Own Vehicle / Private Conveyance (₹0 Fare)' : (!includeTransport ? 'Self-Arranged (₹0 Fare)' : (!selectedTransport ? 'Pending review / No carrier selected (₹0)' : `${selectedTransport.name}: ${selectedTransport.isIndicativeFare ? 'Est. ' : ''}₹${transportCost} (₹${selectedTransport.pricePerPerson} × ${paxCount})`))}
                   </Text>
                   <Text style={styles.budgetBreakdownText}>
-                    • Holy Ascent ({selectedAscent.name}): ₹{ascentCost} (₹{selectedAscent.pricePerPerson} × ${paxCount})
+                    • Holy Ascent ({selectedAscent.name}): ₹{ascentCost} (₹{selectedAscent.pricePerPerson} × {paxCount})
                   </Text>
                   <Text style={styles.budgetBreakdownText}>
                     • Accommodation: {!includeHotel ? 'Self-Arranged Lodging (₹0 Rate)' : `${selectedHotel.name}: ₹${hotelCost} (₹${selectedHotel.pricePerNight} × ${roomsCount} rm × ${nightsCount} n)`}
@@ -3695,6 +3860,144 @@ export default function BookingScreen({ route, navigation }) {
           </View>
         </View>
       </Modal>
+
+      {/* SHARED REGION-GROUPED DEPARTURE ORIGIN PICKER MODAL (30 CITIES / 7 REGIONS) */}
+      <RegionCityPickerModal
+        visible={cityPickerField === 'origin'}
+        title="Select Departure City"
+        selectedValue={origin}
+        regionGroups={SUPPORTED_ORIGIN_REGIONS}
+        allowCustomEntry={true}
+        searchPlaceholder="Search city, region, or station/airport code..."
+        onSelect={(chosenCity) => setOrigin(chosenCity)}
+        onClose={() => setCityPickerField(null)}
+      />
+
+      {/* External AI (Groq) Disclosure Modal for AI-Backed Booking Orchestration */}
+      <Modal
+        visible={aiDisclosureVisible}
+        transparent={true}
+        animationType="fade"
+        onRequestClose={() => {
+          if (aiDisclosureBusy) return;
+          postConsentConfirmRetryRef.current = false;
+          setAiDisclosureVisible(false);
+          setPendingAiConfirmRetry(false);
+          setAiAckChecked(false);
+          setAiDisclosureError('');
+        }}
+      >
+        <View style={{ flex: 1, backgroundColor: 'rgba(20, 6, 10, 0.65)', justifyContent: 'center', padding: 18 }}>
+          <View style={{ backgroundColor: '#FFFFFF', borderRadius: 16, padding: 18, borderWidth: 1.5, borderColor: '#E5D2AD' }}>
+            <Text style={{ fontSize: 16, fontWeight: '800', color: colors.primary, marginBottom: 6 }}>
+              {DEFAULT_PRIVACY_BUNDLE.ai_disclosure.title}
+            </Text>
+            <Text style={{ fontSize: 12.5, color: '#2A2020', lineHeight: 18, marginBottom: 8 }}>
+              {DEFAULT_PRIVACY_BUNDLE.ai_disclosure.summary}
+            </Text>
+            {DEFAULT_PRIVACY_BUNDLE.ai_disclosure.what_is_sent.map((line, i) => (
+              <Text key={i} style={{ fontSize: 11.5, color: '#4A3B32', lineHeight: 17, marginBottom: 4 }}>
+                • {line}
+              </Text>
+            ))}
+            <TouchableOpacity
+              testID="android-booking-ai-disclosure-checkbox"
+              onPress={() => setAiAckChecked((v) => !v)}
+              activeOpacity={0.75}
+              style={{ flexDirection: 'row', alignItems: 'flex-start', gap: 10, backgroundColor: '#F8F4EC', borderRadius: 10, borderWidth: 1, borderColor: '#E5D2AD', padding: 10, marginTop: 8, marginBottom: 12 }}
+            >
+              <View style={{ width: 20, height: 20, borderRadius: 5, borderWidth: 1.5, borderColor: aiAckChecked ? colors.primary : '#9C8A7A', backgroundColor: aiAckChecked ? colors.primary : '#FFFFFF', alignItems: 'center', justifyContent: 'center', marginTop: 2 }}>
+                {aiAckChecked && <Text style={{ color: '#FFFFFF', fontSize: 12, fontWeight: '800' }}>✓</Text>}
+              </View>
+              <Text style={{ flex: 1, fontSize: 11.5, color: '#4A3B32', lineHeight: 17 }}>
+                {DEFAULT_PRIVACY_BUNDLE.ai_disclosure.acknowledgment_label}
+              </Text>
+            </TouchableOpacity>
+            {aiDisclosureError ? (
+              <View style={{ backgroundColor: '#FEF2F2', borderWidth: 1, borderColor: '#FECACA', borderRadius: 8, padding: 8, marginBottom: 10 }}>
+                <Text style={{ color: '#991B1B', fontSize: 12, fontWeight: '600' }}>
+                  {aiDisclosureError}
+                </Text>
+              </View>
+            ) : null}
+            <View style={{ flexDirection: 'row', justifyContent: 'flex-end', gap: 10 }}>
+              <TouchableOpacity
+                disabled={aiDisclosureBusy}
+                onPress={() => {
+                  postConsentConfirmRetryRef.current = false;
+                  setAiDisclosureVisible(false);
+                  setPendingAiConfirmRetry(false);
+                  setAiAckChecked(false);
+                  setAiDisclosureError('');
+                }}
+                style={{ paddingVertical: 8, paddingHorizontal: 12, borderRadius: 8, borderWidth: 1, borderColor: '#D1D5DB' }}
+              >
+                <Text style={{ fontWeight: '700', color: '#374151', fontSize: 12.5 }}>Cancel</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                testID="android-booking-ai-disclosure-accept-btn"
+                disabled={!aiAckChecked || aiDisclosureBusy}
+                onPress={async () => {
+                  if (aiDisclosureBusy) return;
+                  setAiDisclosureError('');
+                  setAiDisclosureBusy(true);
+                  const activeUser = currentUser || authUser || null;
+                  let boundSid = !activeUser && typeof getMobileGuestSessionId === 'function'
+                    ? await getMobileGuestSessionId().catch(() => null)
+                    : null;
+                  try {
+                    if (!activeUser) {
+                      const gs = await ensureGuestSession(boundSid);
+                      boundSid = gs?.session_id || null;
+                      if (!boundSid) {
+                        throw new Error('Unable to initialize a guest session for consent verification.');
+                      }
+                    }
+                    const cRes = await recordPolicyConsent({
+                      ai_disclosure_accepted: true,
+                      ai_disclosure_version: AI_DISCLOSURE_VERSION,
+                      user_id: activeUser?.user_id || undefined,
+                      session_id: !activeUser ? boundSid : undefined,
+                      scope: 'external_ai_groq',
+                    });
+                    if (!activeUser && (!cRes?.consent?.ai_consent_token || !(cRes?.consent?.session_id || boundSid))) {
+                      throw new Error('Guest AI disclosure consent did not return a valid session token.');
+                    }
+                    const shouldRetry = pendingAiConfirmRetry;
+                    setAiDisclosureVisible(false);
+                    setPendingAiConfirmRetry(false);
+                    setAiAckChecked(false);
+                    setAiDisclosureError('');
+                    if (shouldRetry) {
+                      postConsentConfirmRetryRef.current = true;
+                      try {
+                        await handleConfirmBookingExecution();
+                      } finally {
+                        postConsentConfirmRetryRef.current = false;
+                      }
+                    }
+                  } catch (persistErr) {
+                    const msg =
+                      (typeof persistErr?.detail?.message === 'string' && persistErr.detail.message.trim()) ||
+                      (typeof persistErr?.message === 'string' && persistErr.message.trim() && !persistErr.message.startsWith('HTTP Error')
+                        ? persistErr.message.trim()
+                        : '') ||
+                      'Could not save AI disclosure consent. Please check your connection and retry.';
+                    setAiDisclosureError(msg);
+                  } finally {
+                    setAiDisclosureBusy(false);
+                  }
+                }}
+                style={{ paddingVertical: 8, paddingHorizontal: 14, borderRadius: 8, backgroundColor: aiAckChecked && !aiDisclosureBusy ? colors.primary : '#D1D5DB' }}
+              >
+                <Text style={{ fontWeight: '800', color: '#FFFFFF', fontSize: 12.5 }}>
+                  {aiDisclosureBusy ? 'Saving...' : 'Accept & Continue'}
+                </Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+      </Modal>
     </View>
   );
 }
@@ -3858,11 +4161,96 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: colors.goldBorder,
     marginBottom: 6,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
   },
   destinationBadgeText: {
     fontSize: 13.5,
     fontWeight: '700',
     color: colors.primary,
+    flex: 1,
+  },
+  regionPickerTriggerBtn: {
+    backgroundColor: '#F7F1EB',
+    borderWidth: 1.2,
+    borderColor: '#A3826C',
+    borderRadius: 9,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    marginBottom: 8,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  regionPickerTriggerText: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: '#54152D',
+    flex: 1,
+  },
+  regionPickerChevron: {
+    fontSize: 12,
+    fontWeight: '800',
+    color: '#54152D',
+  },
+  fixedDestTag: {
+    fontSize: 10.5,
+    fontWeight: '700',
+    color: '#A3826C',
+    textTransform: 'uppercase',
+    letterSpacing: 0.4,
+  },
+  nonKatraHandoffBox: {
+    backgroundColor: '#FFF7ED',
+    borderWidth: 1.5,
+    borderColor: '#FDBA74',
+    borderRadius: 12,
+    padding: 12,
+    marginBottom: 14,
+  },
+  nonKatraHandoffTitle: {
+    fontSize: 13.5,
+    fontWeight: '800',
+    color: '#9A3412',
+    marginBottom: 4,
+  },
+  nonKatraHandoffSub: {
+    fontSize: 12,
+    color: '#7C2D12',
+    lineHeight: 17,
+    marginBottom: 10,
+  },
+  nonKatraHandoffActions: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+  },
+  nonKatraContinueBtn: {
+    backgroundColor: colors.primary,
+    paddingVertical: 8,
+    paddingHorizontal: 12,
+    borderRadius: 8,
+  },
+  nonKatraContinueBtnText: {
+    color: '#FFFFFF',
+    fontSize: 12,
+    fontWeight: '800',
+  },
+  nonKatraTransportBtn: {
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1,
+    borderColor: '#A3826C',
+    paddingVertical: 8,
+    paddingHorizontal: 12,
+    borderRadius: 8,
+  },
+  nonKatraTransportBtnText: {
+    color: '#54152D',
+    fontSize: 12,
+    fontWeight: '700',
   },
   row: {
     flexDirection: 'row',

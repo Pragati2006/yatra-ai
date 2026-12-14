@@ -6,6 +6,7 @@ import {
   getChatHistory,
   ensureGuestSession,
   getGuestSessionToken,
+  getActiveGuestSessionId,
   clearGuestSessionToken,
   saveConversation,
   saveLocalGuestConversation,
@@ -14,12 +15,15 @@ import {
 import {
   AI_DISCLOSURE_VERSION,
   DEFAULT_PRIVACY_BUNDLE,
+  buildAiConsentScope,
+  clearInvalidAiConsentRecord,
   hasAcceptedCurrentAiDisclosure,
-  setLocalAiDisclosureAck,
 } from '../utils/privacyConfig';
 import { useLanguage } from '../i18n/LanguageContext';
 import {
   buildChatRecoveryMessage,
+  extractAiConsentRequiredError,
+  resolveErrorLangForChat,
   shouldFallbackToNonStreamingChat,
 } from '../utils/chatErrorRecovery';
 import { stopWebSpeech } from '../utils/tts';
@@ -56,6 +60,8 @@ export default function AIChat({
   const [showAiDisclosureModal, setShowAiDisclosureModal] = useState(false);
   const [pendingAiPrompt, setPendingAiPrompt] = useState(null);
   const [aiDisclosureChecked, setAiDisclosureChecked] = useState(false);
+  const [aiDisclosureError, setAiDisclosureError] = useState('');
+  const [aiDisclosureBusy, setAiDisclosureBusy] = useState(false);
   const [messages, setMessages] = useState(() => {
     try {
       const targetSessionId = sharedSessionId || sessionStorage.getItem('yatra_session_id');
@@ -429,14 +435,16 @@ export default function AIChat({
     const text = (textToSend || '').trim();
     if (!text || loading) return;
 
-    const effectiveSid = overrideSessionId || chatState.session_id;
-    const expectedScope = user?.user_id
-      ? 'auth'
-      : effectiveSid
-      ? `guest:${effectiveSid}`
-      : 'guest:__uninitialized__';
+    const consentGuestSid = !user ? (getActiveGuestSessionId() || null) : null;
+    const conversationSid = overrideSessionId || chatState.session_id || null;
+    const expectedScope = buildAiConsentScope({
+      user,
+      sessionId: consentGuestSid,
+    });
     if (!bypassAiAck && !hasAcceptedCurrentAiDisclosure(expectedScope)) {
       setPendingAiPrompt(text);
+      setAiDisclosureError('');
+      setAiDisclosureChecked(false);
       setShowAiDisclosureModal(true);
       return;
     }
@@ -457,8 +465,8 @@ export default function AIChat({
     setMessages((prev) => [...prev, userMsg]);
     setLoading(true);
 
+    const assistantMsgId = createLocalMessageId();
     try {
-      const assistantMsgId = createLocalMessageId();
       let streamedText = '';
       let hasStreamedToken = false;
 
@@ -467,7 +475,7 @@ export default function AIChat({
         data = await streamChat(
           {
             message: text,
-            session_id: effectiveSid,
+            session_id: conversationSid,
             current_request: chatState.current_request,
             current_itinerary: chatState.current_itinerary,
             last_tourism_place: chatState.last_tourism_place,
@@ -508,7 +516,7 @@ export default function AIChat({
         console.warn('Stream failed or unavailable, falling back to POST /api/chat:', streamErr);
         data = await sendChat({
           message: text,
-          session_id: chatState.session_id,
+          session_id: conversationSid,
           current_request: chatState.current_request,
           current_itinerary: chatState.current_itinerary,
           last_tourism_place: chatState.last_tourism_place,
@@ -650,6 +658,16 @@ export default function AIChat({
       }
     } catch (err) {
       console.error('Chat error:', err);
+      const consentErr = extractAiConsentRequiredError(err);
+      if (consentErr) {
+        clearInvalidAiConsentRecord(expectedScope);
+        setMessages((prev) => prev.filter((m) => m.id !== userMsg.id && m.id !== assistantMsgId));
+        setPendingAiPrompt(text);
+        setAiDisclosureError('');
+        setAiDisclosureChecked(false);
+        setShowAiDisclosureModal(true);
+        return;
+      }
       const isTimeout = err?.code === 'ECONNABORTED' || (err?.message && err.message.toLowerCase().includes('timeout'));
       const isMisconfigured = err?.message && (
         err.message.includes('Production API URL') ||
@@ -1045,13 +1063,33 @@ export default function AIChat({
               />
               <span>{DEFAULT_PRIVACY_BUNDLE.ai_disclosure.acknowledgment_label}</span>
             </label>
+            {aiDisclosureError && (
+              <div
+                role="alert"
+                data-testid="ai-disclosure-error"
+                style={{
+                  background: '#FEF2F2',
+                  border: '1px solid #FECACA',
+                  color: '#991B1B',
+                  borderRadius: '8px',
+                  padding: '0.55rem 0.75rem',
+                  fontSize: '0.78rem',
+                  fontWeight: 600,
+                  marginBottom: '0.85rem',
+                }}
+              >
+                {aiDisclosureError}
+              </div>
+            )}
             <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px' }}>
               <button
                 type="button"
+                disabled={aiDisclosureBusy}
                 onClick={() => {
                   setShowAiDisclosureModal(false);
                   setPendingAiPrompt(null);
                   setAiDisclosureChecked(false);
+                  setAiDisclosureError('');
                 }}
                 style={{
                   background: '#FFFFFF',
@@ -1059,7 +1097,7 @@ export default function AIChat({
                   borderRadius: '8px',
                   padding: '6px 14px',
                   fontWeight: 700,
-                  cursor: 'pointer',
+                  cursor: aiDisclosureBusy ? 'not-allowed' : 'pointer',
                 }}
               >
                 Cancel
@@ -1067,57 +1105,79 @@ export default function AIChat({
               <button
                 type="button"
                 data-testid="ai-disclosure-accept-btn"
-                disabled={!aiDisclosureChecked}
+                disabled={!aiDisclosureChecked || aiDisclosureBusy}
                 onClick={async () => {
-                  let consentToken = null;
-                  let boundSid = chatState?.session_id || null;
-                  if (!user) {
-                    try {
+                  if (aiDisclosureBusy) return;
+                  setAiDisclosureError('');
+                  setAiDisclosureBusy(true);
+                  let boundSid = !user ? (getActiveGuestSessionId() || null) : null;
+                  try {
+                    if (!user) {
                       const gs = await ensureGuestSession(boundSid);
                       if (gs?.session_id) {
                         boundSid = gs.session_id;
-                        setChatState((prev) => ({ ...prev, session_id: gs.session_id }));
                       }
-                    } catch {
-                      // ignore offline session init failures
+                      if (!boundSid) {
+                        throw new Error('Unable to initialize a guest session for consent verification.');
+                      }
                     }
-                  }
-                  try {
                     const consentRes = await recordPolicyConsent({
                       ai_disclosure_accepted: true,
                       ai_disclosure_version: AI_DISCLOSURE_VERSION,
+                      user_id: user?.user_id || undefined,
                       session_id: !user ? boundSid : undefined,
                       scope: 'external_ai_groq',
                     });
-                    consentToken = consentRes?.consent?.ai_consent_token || null;
-                    if (!user && consentRes?.consent?.session_id) {
-                      boundSid = consentRes.consent.session_id;
+                    if (!user) {
+                      if (consentRes?.consent?.session_id) {
+                        boundSid = consentRes.consent.session_id;
+                      }
+                      if (!consentRes?.consent?.ai_consent_token || !boundSid) {
+                        throw new Error('Consent persistence succeeded without a valid guest consent token.');
+                      }
                     }
-                  } catch {
-                    // local ack still stored cleanly if backend offline; server enforces when live
-                  }
-                  setLocalAiDisclosureAck(AI_DISCLOSURE_VERSION, consentToken, {
-                    scopeKey: user ? 'auth' : (boundSid ? `guest:${boundSid}` : null),
-                  });
-                  const promptToDispatch = pendingAiPrompt;
-                  setShowAiDisclosureModal(false);
-                  setPendingAiPrompt(null);
-                  setAiDisclosureChecked(false);
-                  if (promptToDispatch) {
-                    handleSend(promptToDispatch, { bypassAiAck: true, overrideSessionId: boundSid });
+                    const promptToDispatch = pendingAiPrompt;
+                    setShowAiDisclosureModal(false);
+                    setPendingAiPrompt(null);
+                    setAiDisclosureChecked(false);
+                    setAiDisclosureError('');
+                    if (promptToDispatch) {
+                      handleSend(promptToDispatch, { bypassAiAck: true });
+                    }
+                  } catch (persistErr) {
+                    const lang = resolveErrorLangForChat(chatLanguagePref, pendingAiPrompt || '');
+                    const fallbackCopy = {
+                      hi: 'सहमति सुरक्षित नहीं हो सकी। कृपया कनेक्शन जांचें और पुनः प्रयास करें।',
+                      ur: 'رضامندی محفوظ نہیں ہو سکی۔ براہ کرم اپنا کنکشن چیک کریں اور دوبارہ کوشش کریں۔',
+                      pa: 'ਸਹਿਮਤੀ ਸੁਰੱਖਿਅਤ ਨਹੀਂ ਹੋ ਸਕੀ। ਕਿਰਪਾ ਕਰਕੇ ਕੁਨੈਕਸ਼ਨ ਚੈੱਕ ਕਰੋ ਅਤੇ ਦੁਬਾਰਾ ਕੋਸ਼ਿਸ਼ ਕਰੋ।',
+                      as: 'সন্মতি সংৰক্ষণ কৰিব পৰা নগ’ল। অনুগ্ৰহ কৰি সংযোগ পৰীক্ষা কৰি পুনৰ চেষ্টা কৰক।',
+                      ta: 'ஒப்புதலைச் சேமிக்க முடியவில்லை. இணைய இணைப்பைச் சரிபார்த்து மீண்டும் முயற்சிக்கவும்.',
+                      te: 'సమ్మతిని సేవ్ చేయలేకపోయాము. దయచేసి కనెక్షన్‌ని తనిఖీ చేసి మళ్లీ ప్రయత్నించండి.',
+                      en: 'Could not save AI disclosure consent. Please check your connection and retry.',
+                    };
+                    const msg =
+                      (typeof persistErr?.detail?.message === 'string' && persistErr.detail.message.trim()) ||
+                      (typeof persistErr?.message === 'string' && persistErr.message.trim() && !persistErr.message.startsWith('Request failed')
+                        ? persistErr.message.trim()
+                        : '') ||
+                      fallbackCopy[lang] ||
+                      fallbackCopy.en;
+                    setAiDisclosureError(msg);
+                  } finally {
+                    setAiDisclosureBusy(false);
                   }
                 }}
                 style={{
-                  background: aiDisclosureChecked ? '#58111A' : '#D1D5DB',
+                  background: aiDisclosureChecked && !aiDisclosureBusy ? '#58111A' : '#D1D5DB',
                   color: '#FFFFFF',
                   border: 'none',
                   borderRadius: '8px',
                   padding: '6px 16px',
                   fontWeight: 800,
-                  cursor: aiDisclosureChecked ? 'pointer' : 'not-allowed',
+                  cursor: aiDisclosureChecked && !aiDisclosureBusy ? 'pointer' : 'not-allowed',
                 }}
               >
-                Accept &amp; Send Prompt
+                {aiDisclosureBusy ? 'Saving...' : 'Accept & Send Prompt'}
               </button>
             </div>
           </div>

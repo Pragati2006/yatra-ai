@@ -119,7 +119,7 @@ export default function AuthModal({
         });
         setAuthenticatedUser(res.user);
         if (onAuthSuccess) {
-          onAuthSuccess(res.user, res.session_token);
+          onAuthSuccess(res.user, res.session_token, res.ai_disclosure_consent ?? null);
         }
 
         // If user has active guest work and wants to save it

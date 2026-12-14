@@ -36,15 +36,17 @@ import {
   saveConversation,
   getChatHistory,
   getAuthMe,
+  getMobileGuestSessionId,
   logoutUser,
   subscribeAuthInvalidation,
   recordPolicyConsent,
+  ensureGuestSession,
 } from '../services/api';
 import {
   AI_DISCLOSURE_VERSION,
   DEFAULT_PRIVACY_BUNDLE,
+  buildAiConsentScope,
   hasAcceptedCurrentAiDisclosure,
-  setMobileAiDisclosureAck,
 } from '../utils/privacyConfig';
 import {
   getStoredUser,
@@ -113,6 +115,13 @@ export default function ChatScreen({ navigation, route }) {
       if (state.activeTripRequest) {
         setActiveTripRequest(state.activeTripRequest);
       }
+      if (state.consentRequired?.prompt) {
+        setPendingAiPromptText(state.consentRequired.prompt);
+        setAiDisclosureError('');
+        setAiAckChecked(false);
+        setAiDisclosureVisible(true);
+        chatManager.clearConsentRequired?.();
+      }
     });
 
     const blurUnsubscribe = navigation?.addListener
@@ -143,6 +152,8 @@ export default function ChatScreen({ navigation, route }) {
   const [aiDisclosureVisible, setAiDisclosureVisible] = useState(false);
   const [pendingAiPromptText, setPendingAiPromptText] = useState(null);
   const [aiAckChecked, setAiAckChecked] = useState(false);
+  const [aiDisclosureError, setAiDisclosureError] = useState('');
+  const [aiDisclosureBusy, setAiDisclosureBusy] = useState(false);
 
   const safeScrollToEnd = (animated = true) => {
     try {
@@ -259,10 +270,21 @@ export default function ChatScreen({ navigation, route }) {
   const handleSend = async (text, { bypassAiAck = false } = {}) => {
     if (!text || !text.trim()) return;
 
+    const effectiveUser = user || authUser || null;
+    const effectiveGuestSid = !effectiveUser && typeof getMobileGuestSessionId === 'function'
+      ? await getMobileGuestSessionId().catch(() => null)
+      : null;
+    const expectedScope = buildAiConsentScope({
+      user: effectiveUser,
+      sessionId: effectiveGuestSid,
+    });
+
     if (!bypassAiAck) {
-      const acked = await hasAcceptedCurrentAiDisclosure();
+      const acked = await hasAcceptedCurrentAiDisclosure(expectedScope);
       if (!acked) {
         setPendingAiPromptText(text);
+        setAiDisclosureError('');
+        setAiAckChecked(false);
         setAiDisclosureVisible(true);
         return;
       }
@@ -554,12 +576,21 @@ export default function ChatScreen({ navigation, route }) {
                 {DEFAULT_PRIVACY_BUNDLE.ai_disclosure.acknowledgment_label}
               </Text>
             </TouchableOpacity>
+            {aiDisclosureError ? (
+              <View style={{ backgroundColor: '#FEF2F2', borderWidth: 1, borderColor: '#FECACA', borderRadius: 8, padding: 8, marginBottom: 10 }}>
+                <Text style={{ color: '#991B1B', fontSize: 12, fontWeight: '600' }}>
+                  {aiDisclosureError}
+                </Text>
+              </View>
+            ) : null}
             <View style={{ flexDirection: 'row', justifyContent: 'flex-end', gap: 10 }}>
               <TouchableOpacity
+                disabled={aiDisclosureBusy}
                 onPress={() => {
                   setAiDisclosureVisible(false);
                   setPendingAiPromptText(null);
                   setAiAckChecked(false);
+                  setAiDisclosureError('');
                 }}
                 style={{ paddingVertical: 8, paddingHorizontal: 12, borderRadius: 8, borderWidth: 1, borderColor: '#D1D5DB' }}
               >
@@ -567,40 +598,81 @@ export default function ChatScreen({ navigation, route }) {
               </TouchableOpacity>
               <TouchableOpacity
                 testID="android-ai-disclosure-accept-btn"
-                disabled={!aiAckChecked}
+                disabled={!aiAckChecked || aiDisclosureBusy}
                 onPress={async () => {
-                  let consentToken = null;
+                  if (aiDisclosureBusy) return;
+                  setAiDisclosureError('');
+                  setAiDisclosureBusy(true);
+                  const activeUser = user || authUser || null;
+                  let boundSid = !activeUser && typeof getMobileGuestSessionId === 'function'
+                    ? await getMobileGuestSessionId().catch(() => null)
+                    : null;
                   try {
+                    if (!activeUser) {
+                      const gs = await ensureGuestSession(boundSid);
+                      if (gs?.session_id) {
+                        boundSid = gs.session_id;
+                      }
+                      if (!boundSid) {
+                        throw new Error('Unable to initialize a guest session for consent verification.');
+                      }
+                    }
                     const consentRes = await recordPolicyConsent({
                       ai_disclosure_accepted: true,
                       ai_disclosure_version: AI_DISCLOSURE_VERSION,
-                      session_id: sessionId || undefined,
+                      user_id: activeUser?.user_id || undefined,
+                      session_id: !activeUser ? boundSid : undefined,
                       scope: 'external_ai_groq',
                     });
-                    consentToken = consentRes?.consent?.ai_consent_token || null;
-                    if (consentRes?.consent?.session_id && consentRes.consent.session_id !== sessionId) {
-                      chatManager.setActiveSessionId?.(consentRes.consent.session_id);
+                    if (!activeUser) {
+                      if (consentRes?.consent?.session_id) {
+                        boundSid = consentRes.consent.session_id;
+                      }
+                      if (!consentRes?.consent?.ai_consent_token || !boundSid) {
+                        throw new Error('Guest AI disclosure consent did not return a valid session token.');
+                      }
                     }
-                  } catch {
-                    // server validates consent token when live
-                  }
-                  await setMobileAiDisclosureAck(AI_DISCLOSURE_VERSION, consentToken);
-                  const promptToDispatch = pendingAiPromptText;
-                  setAiDisclosureVisible(false);
-                  setPendingAiPromptText(null);
-                  setAiAckChecked(false);
-                  if (promptToDispatch) {
-                    await handleSend(promptToDispatch, { bypassAiAck: true });
+                    const promptToDispatch = pendingAiPromptText;
+                    setAiDisclosureVisible(false);
+                    setPendingAiPromptText(null);
+                    setAiAckChecked(false);
+                    setAiDisclosureError('');
+                    if (promptToDispatch) {
+                      await handleSend(promptToDispatch, { bypassAiAck: true });
+                    }
+                  } catch (persistErr) {
+                    const lang = chatManager._resolveErrorLang?.(chatLanguagePref, pendingAiPromptText || '') || 'en';
+                    const fallbackCopy = {
+                      hi: 'सहमति सुरक्षित नहीं हो सकी। कृपया कनेक्शन जांचें और पुनः प्रयास करें।',
+                      ur: 'رضامندی محفوظ نہیں ہو سکی۔ براہ کرم اپنا کنکشن چیک کریں اور دوبارہ کوشش کریں۔',
+                      pa: 'ਸਹਿਮਤੀ ਸੁਰੱਖਿਅਤ ਨਹੀਂ ਹੋ ਸਕੀ। ਕਿਰਪਾ ਕਰਕੇ ਕੁਨੈਕਸ਼ਨ ਚੈੱਕ ਕਰੋ ਅਤੇ ਦੁਬਾਰਾ ਕੋਸ਼ਿਸ਼ ਕਰੋ।',
+                      as: 'সন্মতি সংৰক্ষণ কৰিব পৰা নগ’ল। অনুগ্ৰহ কৰি সংযোগ পৰীক্ষা কৰি পুনৰ চেষ্টা কৰক।',
+                      ta: 'ஒப்புதலைச் சேமிக்க முடியவில்லை. இணைய இணைப்பைச் சரிபார்த்து மீண்டும் முயற்சிக்கவும்.',
+                      te: 'సమ్మతిని సేవ్ చేయలేకపోయాము. దయచేసి కనెక్షన్‌ని తనిఖీ చేసి మళ్లీ ప్రయత్నించండి.',
+                      en: 'Could not save AI disclosure consent. Please check your connection and retry.',
+                    };
+                    const msg =
+                      (typeof persistErr?.detail?.message === 'string' && persistErr.detail.message.trim()) ||
+                      (typeof persistErr?.message === 'string' && persistErr.message.trim() && !persistErr.message.startsWith('HTTP Error')
+                        ? persistErr.message.trim()
+                        : '') ||
+                      fallbackCopy[lang] ||
+                      fallbackCopy.en;
+                    setAiDisclosureError(msg);
+                  } finally {
+                    setAiDisclosureBusy(false);
                   }
                 }}
                 style={{
                   paddingVertical: 8,
                   paddingHorizontal: 14,
                   borderRadius: 8,
-                  backgroundColor: aiAckChecked ? colors.primary : '#D1D5DB',
+                  backgroundColor: aiAckChecked && !aiDisclosureBusy ? colors.primary : '#D1D5DB',
                 }}
               >
-                <Text style={{ fontWeight: '800', color: '#FFFFFF', fontSize: 12.5 }}>Accept &amp; Send</Text>
+                <Text style={{ fontWeight: '800', color: '#FFFFFF', fontSize: 12.5 }}>
+                  {aiDisclosureBusy ? 'Saving...' : 'Accept & Send'}
+                </Text>
               </TouchableOpacity>
             </View>
           </View>

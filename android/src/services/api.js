@@ -48,6 +48,17 @@ const HISTORY_CACHE_TTL_MS = 45 * 1000;       // 45 seconds (user-scoped)
 
 const responseCache = new Map();
 const inFlightRequests = new Map();
+let activeAuthUserId = null;
+
+export const setMobileAuthUserId = async (userOrId = null) => {
+  const nextUid =
+    typeof userOrId === 'string'
+      ? userOrId.trim() || null
+      : String(userOrId?.user_id || '').trim() || null;
+  activeAuthUserId = nextUid;
+};
+
+export const getMobileAuthUserId = () => activeAuthUserId;
 
 const getCachedEntry = (key, ttlMs) => {
   const entry = responseCache.get(key);
@@ -81,28 +92,89 @@ const dedupedFetch = (key, fetcher) => {
 
 let activeGuestSessionId = null;
 
-export const ensureGuestSession = async (preferredSessionId = null) => {
-  const candidate = (preferredSessionId || activeGuestSessionId || '').trim();
+export const getCurrentGuestSessionIdSync = () => activeGuestSessionId;
+
+export const getMobileGuestSessionId = async () => {
+  if (activeGuestSessionId) return activeGuestSessionId;
+  if (typeof storage?.getActiveGuestSessionId === 'function') {
+    const stored = await storage.getActiveGuestSessionId().catch(() => null);
+    if (stored) {
+      activeGuestSessionId = stored;
+      return stored;
+    }
+  }
+  return null;
+};
+
+export const invalidateGuestSession = async (sessionId = null) => {
+  const targetSid = (sessionId || (await getMobileGuestSessionId()) || '').trim();
+  if (!targetSid) {
+    activeGuestSessionId = null;
+    if (typeof storage?.clearActiveGuestSessionId === 'function') {
+      await storage.clearActiveGuestSessionId();
+    }
+    return;
+  }
+  if (typeof clearGuestSessionTokens === 'function') {
+    await clearGuestSessionTokens(targetSid);
+  }
+  if (typeof privacyConfig?.clearInvalidMobileAiConsentRecord === 'function') {
+    await privacyConfig.clearInvalidMobileAiConsentRecord(`guest:${targetSid}`);
+  }
+  if (activeGuestSessionId === targetSid || (await getMobileGuestSessionId()) === targetSid) {
+    activeGuestSessionId = null;
+    if (typeof storage?.clearActiveGuestSessionId === 'function') {
+      await storage.clearActiveGuestSessionId();
+    }
+  }
+};
+
+export const ensureGuestSession = async (preferredSessionId = null, { forceRefresh = false } = {}) => {
+  const storedSid = await getMobileGuestSessionId();
+  const candidate = forceRefresh ? '' : (preferredSessionId || storedSid || '').trim();
   if (candidate && typeof getGuestSessionToken === 'function') {
     const existing = await getGuestSessionToken(candidate).catch(() => null);
     if (existing) {
       activeGuestSessionId = candidate;
+      if (typeof storage?.saveActiveGuestSessionId === 'function') {
+        await storage.saveActiveGuestSessionId(candidate);
+      }
       return { session_id: candidate, guest_session_token: existing };
     }
   }
-  const res = await request('/api/auth/guest-session', {
-    method: 'POST',
-    timeoutMs: DEFAULT_REQUEST_TIMEOUT_MS,
-    body: candidate ? { session_id: candidate } : {},
-  });
+  let res;
+  try {
+    res = await request('/api/auth/guest-session', {
+      method: 'POST',
+      timeoutMs: DEFAULT_REQUEST_TIMEOUT_MS,
+      body: candidate ? { session_id: candidate } : {},
+    });
+  } catch (err) {
+    const status = err?.status;
+    if (candidate && (status === 400 || status === 403 || status === 404)) {
+      await invalidateGuestSession(candidate);
+      res = await request('/api/auth/guest-session', {
+        method: 'POST',
+        timeoutMs: DEFAULT_REQUEST_TIMEOUT_MS,
+        body: {},
+      });
+    } else {
+      throw err;
+    }
+  }
   const sid = res?.session_id || candidate || null;
   const tok = res?.guest_session_token || null;
   if (sid && tok && typeof saveGuestSessionToken === 'function') {
     await saveGuestSessionToken(sid, tok);
     activeGuestSessionId = sid;
+    if (typeof storage?.saveActiveGuestSessionId === 'function') {
+      await storage.saveActiveGuestSessionId(sid);
+    }
   }
   return { session_id: sid, guest_session_token: tok };
 };
+
+export const ensureActiveGuestIdentity = () => ensureGuestSession();
 
 export const clearUserSessionCaches = () => {
   for (const key of Array.from(responseCache.keys())) {
@@ -247,10 +319,17 @@ export const invalidateSessionLocally = async (reason = 'session_expired') => {
   if (typeof storage.clearBookingDraft === 'function') {
     await storage.clearBookingDraft(null, { clearAllScopes: true });
   }
+  if (typeof clearGuestSessionTokens === 'function') {
+    await clearGuestSessionTokens();
+  }
   if (typeof privacyConfig?.clearMobileConsentRecords === 'function') {
     await privacyConfig.clearMobileConsentRecords();
   }
+  activeAuthUserId = null;
   activeGuestSessionId = null;
+  if (typeof storage?.clearActiveGuestSessionId === 'function') {
+    await storage.clearActiveGuestSessionId();
+  }
   notifyAuthInvalidated(reason);
 };
 
@@ -429,35 +508,64 @@ async function request(endpoint, options = {}) {
     throw new Error('Authentication required for this operation.');
   }
 
-  // Attach guest session capability token header for matching session_id if stored
-  let resolvedGuestSid = body?.session_id || requestHeaders['X-Guest-Session-Id'] || null;
-  if (!requestHeaders['X-Guest-Session-Token']) {
-    if (!resolvedGuestSid && typeof endpoint === 'string') {
+  const isAuthenticatedCaller = Boolean(hadBearerToken || activeAuthUserId);
+
+  // Attach guest session capability token header ONLY for unauthenticated callers;
+  // never leak guest identity headers on authenticated requests.
+  let effectiveGuestSid = null;
+  if (!isAuthenticatedCaller) {
+    let conversationSid = body?.session_id || null;
+    if (!conversationSid && typeof endpoint === 'string') {
       const histMatch = endpoint.match(/\/api\/chat\/history\/([^/?#]+)/);
       if (histMatch && histMatch[1]) {
         try {
-          resolvedGuestSid = decodeURIComponent(histMatch[1]);
+          conversationSid = decodeURIComponent(histMatch[1]);
         } catch {
-          resolvedGuestSid = histMatch[1];
+          conversationSid = histMatch[1];
         }
-      } else if (endpoint.includes('/api/itineraries/guest/')) {
-        resolvedGuestSid = activeGuestSessionId;
+      } else if (
+        endpoint.includes('/api/itineraries/guest/') ||
+        endpoint.includes('/api/yatra') ||
+        endpoint.includes('/api/tourism') ||
+        endpoint.includes('/api/weather')
+      ) {
+        conversationSid = await getMobileGuestSessionId();
       }
     }
-    if (resolvedGuestSid && typeof getGuestSessionToken === 'function') {
-      const guestTok = await getGuestSessionToken(resolvedGuestSid);
-      if (guestTok) {
-        requestHeaders['X-Guest-Session-Token'] = guestTok;
-        if (!requestHeaders['X-Guest-Session-Id']) {
-          requestHeaders['X-Guest-Session-Id'] = resolvedGuestSid;
-        }
+    const stableGuestSid = requestHeaders['X-Guest-Session-Id'] || (await getMobileGuestSessionId()) || null;
+    const stableGuestTok =
+      stableGuestSid && typeof getGuestSessionToken === 'function'
+        ? await getGuestSessionToken(stableGuestSid)
+        : null;
+    const convGuestTok =
+      conversationSid && conversationSid !== stableGuestSid && typeof getGuestSessionToken === 'function'
+        ? await getGuestSessionToken(conversationSid)
+        : null;
+
+    effectiveGuestSid = stableGuestSid && stableGuestTok ? stableGuestSid : (conversationSid || stableGuestSid);
+    const effectiveGuestTok =
+      stableGuestSid && stableGuestTok
+        ? stableGuestTok
+        : (effectiveGuestSid && typeof getGuestSessionToken === 'function'
+          ? await getGuestSessionToken(effectiveGuestSid)
+          : null);
+
+    if (!requestHeaders['X-Guest-Session-Token'] && effectiveGuestTok && effectiveGuestSid) {
+      requestHeaders['X-Guest-Session-Token'] = effectiveGuestTok;
+      if (!requestHeaders['X-Guest-Session-Id']) {
+        requestHeaders['X-Guest-Session-Id'] = effectiveGuestSid;
       }
+    }
+    if (convGuestTok && !requestHeaders['X-Guest-Conversation-Token']) {
+      requestHeaders['X-Guest-Conversation-Token'] = convGuestTok;
     }
   }
 
   if (!requestHeaders['X-AI-Consent-Token'] && typeof getMobileAiConsentToken === 'function') {
-    const scopeKey = hadBearerToken ? 'auth' : (resolvedGuestSid ? `guest:${resolvedGuestSid}` : null);
-    const aiTok = await getMobileAiConsentToken(scopeKey).catch(() => null);
+    const scopeKey = isAuthenticatedCaller
+      ? (activeAuthUserId ? `auth:${activeAuthUserId}` : 'auth')
+      : (effectiveGuestSid ? `guest:${effectiveGuestSid}` : null);
+    const aiTok = scopeKey ? await getMobileAiConsentToken(scopeKey).catch(() => null) : null;
     if (aiTok) {
       requestHeaders['X-AI-Consent-Token'] = aiTok;
     }
@@ -504,11 +612,27 @@ async function request(endpoint, options = {}) {
         if (response.status === 401 && hadBearerToken && !isCredentialSubmissionEndpoint(endpoint)) {
           await invalidateSessionLocally('unauthorized_401');
         }
-        const errorMsg =
-          (responseData && (responseData.detail || responseData.message || responseData.error)) ||
-          `HTTP Error ${response.status}: ${response.statusText}`;
-        const err = new Error(typeof errorMsg === 'string' ? errorMsg : JSON.stringify(errorMsg));
+        const detail = responseData && typeof responseData === 'object' ? (responseData.detail ?? null) : null;
+        const errorCode =
+          (detail && typeof detail === 'object' ? detail.error_code : null) ||
+          (responseData && typeof responseData === 'object' ? responseData.error_code : null) ||
+          null;
+        let readableMsg = `HTTP Error ${response.status}: ${response.statusText}`;
+        if (detail && typeof detail === 'object' && typeof detail.message === 'string' && detail.message.trim()) {
+          readableMsg = detail.message.trim();
+        } else if (typeof detail === 'string' && detail.trim()) {
+          readableMsg = detail.trim();
+        } else if (responseData && typeof responseData === 'object' && typeof responseData.message === 'string' && responseData.message.trim()) {
+          readableMsg = responseData.message.trim();
+        } else if (responseData && typeof responseData === 'object' && typeof responseData.error === 'string' && responseData.error.trim()) {
+          readableMsg = responseData.error.trim();
+        } else if (typeof responseData === 'string' && responseData.trim()) {
+          readableMsg = responseData.trim();
+        }
+        const err = new Error(readableMsg);
         err.status = response.status;
+        err.detail = detail;
+        if (errorCode) err.errorCode = errorCode;
         err.data = responseData;
         if (response.status === 401 && hadBearerToken && !isCredentialSubmissionEndpoint(endpoint)) {
           err.authInvalidated = true;
@@ -822,10 +946,15 @@ export const searchYatra = async (searchData) => {
         session_id: searchData.session_id || null,
       };
 
-  return request('/api/yatra/', {
+  const res = await request('/api/yatra/', {
     method: 'POST',
     body: payload,
   });
+  const authTok = await getAuthToken();
+  if (!authTok && !activeAuthUserId && res?.session_id && res?.guest_session_token && typeof saveGuestSessionToken === 'function') {
+    await saveGuestSessionToken(res.session_id, res.guest_session_token);
+  }
+  return res;
 };
 
 export const getCachedTransportOptions = (origin = '', destination = '', travelDate = '') => {
@@ -975,10 +1104,15 @@ export const verifyOtp = async (email, otpCode, consentMeta = {}) => {
   if (res && res.session_token) {
     clearUserSessionCaches();
     activeGuestSessionId = null;
+    if (typeof storage?.clearActiveGuestSessionId === 'function') {
+      await storage.clearActiveGuestSessionId();
+    }
     if (typeof privacyConfig?.clearGuestMobileAiConsentRecord === 'function') {
       await privacyConfig.clearGuestMobileAiConsentRecord();
     }
+    await setMobileAuthUserId(res.user?.user_id || null);
     const tokenStorageResult = await saveAuthToken(res.session_token);
+    await hydrateAuthAiConsent(res.user, res.ai_disclosure_consent, { fetchIfMissing: false });
     res._tokenStorage = tokenStorageResult;
   }
   return res;
@@ -987,10 +1121,11 @@ export const verifyOtp = async (email, otpCode, consentMeta = {}) => {
 export const fetchPrivacyPolicy = async () => {
   const tok = await getAuthToken();
   const headers = {};
-  if (!tok && activeGuestSessionId && typeof getGuestSessionToken === 'function') {
-    const gTok = await getGuestSessionToken(activeGuestSessionId);
+  const guestSid = !tok && !activeAuthUserId ? await getMobileGuestSessionId() : null;
+  if (!tok && !activeAuthUserId && guestSid && typeof getGuestSessionToken === 'function') {
+    const gTok = await getGuestSessionToken(guestSid);
     if (gTok) {
-      headers['X-Guest-Session-Id'] = activeGuestSessionId;
+      headers['X-Guest-Session-Id'] = guestSid;
       headers['X-Guest-Session-Token'] = gTok;
     }
   }
@@ -1001,42 +1136,182 @@ export const fetchPrivacyPolicy = async () => {
   });
 };
 
-export const recordPolicyConsent = async (consentPayload = {}) => {
-  const payload = { ...consentPayload };
-  const tok = await getAuthToken();
-  const reqHeaders = {};
-  if (!tok && payload.ai_disclosure_accepted) {
-    try {
-      const preferredSid =
-        payload.session_id ||
-        (payload.subject_key && payload.subject_key !== 'guest' ? payload.subject_key : null);
-      const guestSess = await ensureGuestSession(preferredSid);
-      if (guestSess?.session_id) {
-        payload.session_id = guestSess.session_id;
-        reqHeaders['X-Guest-Session-Id'] = guestSess.session_id;
+export const hydrateAuthAiConsent = async (userOrId = null, directStatus = null, { fetchIfMissing = true } = {}) => {
+  const uid =
+    (typeof userOrId === 'string'
+      ? userOrId.trim()
+      : (userOrId && typeof userOrId === 'object' ? String(userOrId.user_id || '').trim() : '')) ||
+    activeAuthUserId ||
+    null;
+  if (!uid) return { hydrated: false, accepted: false };
+  const authScope = `auth:${uid}`;
+
+  if (directStatus && typeof directStatus === 'object') {
+    if (
+      directStatus.accepted === true &&
+      directStatus.version === AI_DISCLOSURE_VERSION &&
+      (!directStatus.user_id || directStatus.user_id === uid)
+    ) {
+      if (typeof setMobileAiDisclosureAck === 'function') {
+        await setMobileAiDisclosureAck(AI_DISCLOSURE_VERSION, null, {
+          scopeKey: authScope,
+          backendVerified: true,
+        });
       }
-      if (guestSess?.guest_session_token) {
-        reqHeaders['X-Guest-Session-Token'] = guestSess.guest_session_token;
+      return { hydrated: true, accepted: true, version: AI_DISCLOSURE_VERSION, scopeKey: authScope };
+    }
+    if (directStatus.accepted === false) {
+      if (typeof privacyConfig?.clearAuthMobileAiConsentRecord === 'function') {
+        await privacyConfig.clearAuthMobileAiConsentRecord(authScope);
       }
-    } catch {
-      // ignore if offline; server enforces session-bound consent when reachable
+      return { hydrated: true, accepted: false, scopeKey: authScope };
     }
   }
-  const res = await request('/api/auth/consent', {
-    method: 'POST',
-    timeoutMs: DEFAULT_REQUEST_TIMEOUT_MS,
-    headers: reqHeaders,
-    body: payload,
-  });
-  const saved = res?.consent;
-  if (saved?.ai_consent_token && typeof setMobileAiDisclosureAck === 'function') {
-    const resolvedSid = saved.session_id || payload.session_id || null;
-    const scopeKey = tok ? 'auth' : (resolvedSid ? `guest:${resolvedSid}` : null);
-    await setMobileAiDisclosureAck(
-      saved.ai_disclosure_version || AI_DISCLOSURE_VERSION,
-      saved.ai_consent_token,
-      { scopeKey }
+
+  if (!fetchIfMissing) {
+    const existingNoFetch =
+      typeof privacyConfig?.hasAcceptedCurrentAiDisclosure === 'function'
+        ? await privacyConfig.hasAcceptedCurrentAiDisclosure(authScope).catch(() => false)
+        : false;
+    return { hydrated: false, accepted: existingNoFetch, scopeKey: authScope };
+  }
+
+  try {
+    const policy = await fetchPrivacyPolicy();
+    const statusObj = policy?.ai_disclosure_consent;
+    const latest = policy?.latest_consent;
+    const accepted = Boolean(
+      (statusObj?.accepted === true && statusObj?.version === AI_DISCLOSURE_VERSION) ||
+      (latest?.ai_disclosure_accepted === true && latest?.ai_disclosure_version === AI_DISCLOSURE_VERSION)
     );
+    if (accepted) {
+      if (typeof setMobileAiDisclosureAck === 'function') {
+        await setMobileAiDisclosureAck(AI_DISCLOSURE_VERSION, null, {
+          scopeKey: authScope,
+          backendVerified: true,
+        });
+      }
+      return { hydrated: true, accepted: true, version: AI_DISCLOSURE_VERSION, scopeKey: authScope };
+    }
+    if (statusObj || (policy && 'latest_consent' in policy)) {
+      if (typeof privacyConfig?.clearAuthMobileAiConsentRecord === 'function') {
+        await privacyConfig.clearAuthMobileAiConsentRecord(authScope);
+      }
+      return { hydrated: true, accepted: false, scopeKey: authScope };
+    }
+  } catch {
+    // Non-fatal fallback if offline or /privacy-policy unmocked
+  }
+  const existing =
+    typeof privacyConfig?.hasAcceptedCurrentAiDisclosure === 'function'
+      ? await privacyConfig.hasAcceptedCurrentAiDisclosure(authScope).catch(() => false)
+      : false;
+  return { hydrated: false, accepted: existing, scopeKey: authScope };
+};
+
+export const recordPolicyConsent = async (consentPayload = {}) => {
+  const payload = { ...consentPayload };
+  const explicitUserId = payload.user_id || activeAuthUserId || null;
+  if ('user_id' in payload) {
+    delete payload.user_id;
+  }
+  const tok = await getAuthToken();
+  const isAuthenticatedCaller = Boolean(tok);
+  const reqHeaders = {};
+  if (!isAuthenticatedCaller && payload.ai_disclosure_accepted) {
+    const preferredSid =
+      payload.session_id ||
+      (await getMobileGuestSessionId()) ||
+      (payload.subject_key && payload.subject_key !== 'guest' ? payload.subject_key : null);
+    const guestSess = await ensureGuestSession(preferredSid);
+    if (!guestSess?.session_id || !guestSess?.guest_session_token) {
+      const sessErr = new Error('Unable to establish an active guest session to record AI disclosure consent.');
+      sessErr.status = 403;
+      sessErr.errorCode = 'GUEST_SESSION_REQUIRED';
+      throw sessErr;
+    }
+    payload.session_id = guestSess.session_id;
+    reqHeaders['X-Guest-Session-Id'] = guestSess.session_id;
+    reqHeaders['X-Guest-Session-Token'] = guestSess.guest_session_token;
+  }
+  let res;
+  try {
+    res = await request('/api/auth/consent', {
+      method: 'POST',
+      timeoutMs: DEFAULT_REQUEST_TIMEOUT_MS,
+      headers: reqHeaders,
+      body: payload,
+    });
+  } catch (consentErr) {
+    const errCode = consentErr?.detail?.error_code || consentErr?.errorCode;
+    if (
+      !isAuthenticatedCaller &&
+      payload.ai_disclosure_accepted &&
+      consentErr?.status === 403 &&
+      (errCode === 'GUEST_SESSION_REQUIRED' || errCode === 'GUEST_SESSION_INVALID')
+    ) {
+      if (payload.session_id) {
+        await invalidateGuestSession(payload.session_id);
+      }
+      const freshGuest = await ensureGuestSession(null, { forceRefresh: true });
+      if (!freshGuest?.session_id || !freshGuest?.guest_session_token) {
+        throw consentErr;
+      }
+      payload.session_id = freshGuest.session_id;
+      reqHeaders['X-Guest-Session-Id'] = freshGuest.session_id;
+      reqHeaders['X-Guest-Session-Token'] = freshGuest.guest_session_token;
+      res = await request('/api/auth/consent', {
+        method: 'POST',
+        timeoutMs: DEFAULT_REQUEST_TIMEOUT_MS,
+        headers: reqHeaders,
+        body: payload,
+      });
+    } else {
+      throw consentErr;
+    }
+  }
+  const saved = res?.consent;
+  if (!saved || res?.status === 'error') {
+    throw new Error(res?.message || 'Unable to confirm AI disclosure consent persistence.');
+  }
+  const savedVersion = saved.ai_disclosure_version || AI_DISCLOSURE_VERSION;
+  if (payload.ai_disclosure_accepted && savedVersion !== AI_DISCLOSURE_VERSION) {
+    throw new Error('Server returned an outdated AI disclosure version.');
+  }
+  if (typeof setMobileAiDisclosureAck === 'function') {
+    if (payload.ai_disclosure_accepted) {
+      if (isAuthenticatedCaller) {
+        const targetUid = saved.user_id || explicitUserId || activeAuthUserId || null;
+        if (explicitUserId && saved.user_id && saved.user_id !== explicitUserId) {
+          throw new Error('Consent response did not match the signed-in account.');
+        }
+        if (targetUid) {
+          activeAuthUserId = targetUid;
+        }
+        const authScope = targetUid ? `auth:${targetUid}` : 'auth';
+        await setMobileAiDisclosureAck(savedVersion, saved.ai_consent_token || null, {
+          scopeKey: authScope,
+        });
+      } else {
+        const resolvedSid = saved.session_id || payload.session_id || null;
+        if (!saved.ai_consent_token || !resolvedSid || (payload.session_id && saved.session_id && saved.session_id !== payload.session_id)) {
+          throw new Error('Guest AI disclosure consent did not return a valid session-bound token.');
+        }
+        activeGuestSessionId = resolvedSid;
+        if (typeof storage?.saveActiveGuestSessionId === 'function') {
+          await storage.saveActiveGuestSessionId(resolvedSid);
+        }
+        await setMobileAiDisclosureAck(savedVersion, saved.ai_consent_token, {
+          scopeKey: `guest:${resolvedSid}`,
+        });
+      }
+    } else if (saved.ai_consent_token) {
+      const resolvedSid = saved.session_id || payload.session_id || null;
+      const scopeKey = isAuthenticatedCaller
+        ? (activeAuthUserId ? `auth:${activeAuthUserId}` : 'auth')
+        : (resolvedSid ? `guest:${resolvedSid}` : null);
+      await setMobileAiDisclosureAck(savedVersion, saved.ai_consent_token, { scopeKey });
+    }
   }
   return res;
 };
@@ -1060,7 +1335,10 @@ export const deleteUserAccount = async ({
 export const getAuthMe = async () => {
   const existingToken = await getAuthToken();
   const res = await request('/api/auth/me', { timeoutMs: WAKEUP_TIMEOUT_MS, maxRetries: 1 });
-  if (existingToken && res && res.authenticated === false) {
+  if (res?.authenticated && res?.user?.user_id) {
+    await setMobileAuthUserId(res.user.user_id);
+    await hydrateAuthAiConsent(res.user, res.ai_disclosure_consent, { fetchIfMissing: false });
+  } else if (existingToken && res && res.authenticated === false) {
     await invalidateSessionLocally('session_expired');
   }
   return res;
@@ -1427,6 +1705,8 @@ export default {
   recordPolicyConsent,
   deleteUserAccount,
   getAuthMe,
+  setMobileAuthUserId,
+  getMobileAuthUserId,
   logout,
   logoutUser,
   getSavedItineraries,
@@ -1458,4 +1738,9 @@ export default {
   getSavedBookings,
   saveBooking,
   fetchBookingPdf,
+  getMobileGuestSessionId,
+  getCurrentGuestSessionIdSync,
+  ensureActiveGuestIdentity,
+  invalidateGuestSession,
+  hydrateAuthAiConsent,
 };

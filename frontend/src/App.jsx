@@ -55,8 +55,11 @@ function ViewLoadingFallback({ label = 'Loading...' }) {
 }
 import {
   getAuthMe,
+  getAuthToken,
+  hydrateAuthAiConsent,
   logout,
   setAuthToken,
+  setAuthUserContext,
   isApiConfigured,
   setRuntimeApiUrl,
   getApiBaseUrl,
@@ -118,6 +121,7 @@ function AppContent() {
   // Conversational Assistant is the primary default experience
   const [activeTab, setActiveTab] = useState('assistant'); // 'assistant' | 'booking' | 'sightseeing'
   const [bookingParams, setBookingParams] = useState(null);
+  const [transportInitialRoute, setTransportInitialRoute] = useState(null);
   const [assistantInitialQuery, setAssistantInitialQuery] = useState(null);
   const [activeConversation, setActiveConversation] = useState(null);
   const [hasMountedBooking, setHasMountedBooking] = useState(false);
@@ -220,9 +224,13 @@ function AppContent() {
     getAuthMe()
       .then((res) => {
         if (isMounted && res.authenticated && res.user) {
+          setAuthUserContext(res.user.user_id || null);
           setCurrentUser(res.user);
         } else if (isMounted && !res.authenticated) {
-          setAuthToken(null);
+          setAuthUserContext(null);
+          if (getAuthToken()) {
+            setAuthToken(null);
+          }
           if (pendingInviteToken) {
             setShowAuthModal(true);
           }
@@ -623,6 +631,17 @@ function AppContent() {
                 initialSearchParams={bookingParams}
                 currentUser={currentUser}
                 onRequireAuth={() => setShowAuthModal(true)}
+                onOpenTransportSearch={(routeInfo) => {
+                  const cleanDate = typeof routeInfo?.travelDate === 'string' ? routeInfo.travelDate.trim() : '';
+                  const validTravelDate = /^\d{4}-\d{2}-\d{2}$/.test(cleanDate) ? cleanDate : null;
+                  setTransportInitialRoute({
+                    origin: routeInfo?.origin || 'Delhi',
+                    destination: routeInfo?.destination || 'Jammu',
+                    travelDate: validTravelDate,
+                    handoffAt: Date.now(),
+                  });
+                  setActiveTab('transport');
+                }}
                 onReturnHome={() => {
                   setActiveTab('assistant');
                 }}
@@ -704,6 +723,10 @@ function AppContent() {
           <div style={{ flex: 1, overflowY: 'auto' }}>
             <Suspense fallback={<ViewLoadingFallback label={t('common.loading', 'Loading Transport Schedules...')} />}>
               <TransportView
+                initialOrigin={transportInitialRoute?.origin}
+                initialDestination={transportInitialRoute?.destination}
+                initialTravelDate={transportInitialRoute?.travelDate || null}
+                handoffKey={transportInitialRoute?.handoffAt}
                 onReturnToAssistant={() => setActiveTab('assistant')}
                 onBookTransport={(tr) => {
                   handleStartBooking({
@@ -822,9 +845,15 @@ function AppContent() {
           <AuthModal
             isOpen={showAuthModal}
             onClose={() => setShowAuthModal(false)}
-            onAuthSuccess={async (user, token) => {
+            onAuthSuccess={async (user, token, aiConsentStatus = null) => {
+              setAuthUserContext(user?.user_id || null);
               setCurrentUser(user);
-              if (token) setAuthToken(token);
+              if (token) setAuthToken(token, user?.user_id || null);
+              if (user?.user_id) {
+                await hydrateAuthAiConsent(user, aiConsentStatus, {
+                  fetchIfMissing: aiConsentStatus == null,
+                });
+              }
               try {
                 const guestConvs = getLocalGuestConversations();
                 if (guestConvs && guestConvs.length > 0) {

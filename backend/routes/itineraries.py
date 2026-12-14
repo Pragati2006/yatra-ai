@@ -284,7 +284,8 @@ def generate_guest_itinerary(payload: GuestItineraryGenerateRequest, request: Re
         verify_csrf_protection(request)
     if payload.use_ai:
         from agents.auth_service import auth_service
-        guest_sid = payload.session_id or (request.headers.get("X-Guest-Session-Id") if request and hasattr(request, "headers") else None)
+        hdr_sid = request.headers.get("X-Guest-Session-Id") if request and hasattr(request, "headers") else None
+        guest_sid = (hdr_sid.strip() if isinstance(hdr_sid, str) and hdr_sid.strip() else None) or payload.session_id
         auth_service.verify_http_ai_disclosure_consent(request, user=None, session_id=guest_sid, groq_will_run=True)
     try:
         generated = generate_guest_itinerary_payload(payload.model_dump(exclude_none=True, exclude={"use_ai", "session_id"}))
@@ -345,7 +346,8 @@ def preview_guest_itinerary_edit(payload: GuestItineraryEditRequest, request: Re
         verify_csrf_protection(request)
     if _itinerary_edit_uses_groq(payload):
         from agents.auth_service import auth_service
-        guest_sid = payload.session_id or (request.headers.get("X-Guest-Session-Id") if request and hasattr(request, "headers") else None)
+        hdr_sid = request.headers.get("X-Guest-Session-Id") if request and hasattr(request, "headers") else None
+        guest_sid = (hdr_sid.strip() if isinstance(hdr_sid, str) and hdr_sid.strip() else None) or payload.session_id
         auth_service.verify_http_ai_disclosure_consent(request, user=None, session_id=guest_sid, groq_will_run=True)
     try:
         preview = preview_itinerary_edit(

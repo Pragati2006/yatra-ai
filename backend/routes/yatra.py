@@ -93,16 +93,26 @@ def _authorize_workflow_caller(
             )
         return user, False, False
 
+    conv_header = (
+        http_request.headers.get("X-Guest-Conversation-Token")
+        if http_request is not None
+        else None
+    )
     guest_header = (
         http_request.headers.get("X-Guest-Session-Token")
         if http_request is not None
         else None
     )
+    capability_token = (
+        conv_header.strip()
+        if isinstance(conv_header, str) and conv_header.strip()
+        else (guest_header.strip() if isinstance(guest_header, str) and guest_header.strip() else None)
+    )
     guest_ok = bool(
         allow_guest_capability
         and session_id
-        and guest_header
-        and session_store.verify_guest_session_token(session_id, guest_header)
+        and capability_token
+        and session_store.verify_guest_session_token(session_id, capability_token)
     )
     is_test_session = _is_test_harness_bypass_allowed(
         http_request,

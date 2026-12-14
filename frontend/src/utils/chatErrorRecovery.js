@@ -60,13 +60,48 @@ export function resolveErrorLangForChat(chatLanguagePref = '', userText = '') {
 }
 
 /**
+ * Extracts structured AI disclosure consent error metadata from Fetch or Axios HTTP errors.
+ */
+export function extractAiConsentRequiredError(err) {
+  if (!err || typeof err !== 'object') return null;
+  const status = err.status ?? err.response?.status ?? null;
+  const detail = err.detail ?? err.response?.data?.detail ?? err.data?.detail ?? null;
+  const errorCode =
+    err.errorCode ||
+    (detail && typeof detail === 'object' ? detail.error_code : null) ||
+    err.response?.data?.error_code ||
+    null;
+
+  if (status !== 403 || errorCode !== 'AI_DISCLOSURE_CONSENT_REQUIRED') {
+    return null;
+  }
+  const message =
+    (detail && typeof detail === 'object' && typeof detail.message === 'string' && detail.message.trim()) ||
+    (typeof err.message === 'string' && err.message.trim() && !err.message.trim().startsWith('{') ? err.message.trim() : '') ||
+    'External AI processing disclosure (Groq) must be accepted before using AI-backed features.';
+  const requiredVersion =
+    (detail && typeof detail === 'object' && detail.required_version) || null;
+  return {
+    status: 403,
+    errorCode: 'AI_DISCLOSURE_CONSENT_REQUIRED',
+    requiredVersion,
+    message,
+    detail,
+  };
+}
+
+/**
  * Determines whether a streamChat() rejection should fall back to POST /api/chat.
- * Terminal backend SSE errors and user AbortController cancellations do NOT trigger fallback.
+ * Terminal backend SSE errors, user AbortController cancellations, and authorization/policy
+ * rejections (HTTP 401/403 or AI_DISCLOSURE_CONSENT_REQUIRED) do NOT trigger fallback.
  */
 export function shouldFallbackToNonStreamingChat(streamErr) {
   if (!streamErr) return false;
   if (streamErr.name === 'AbortError') return false;
   if (streamErr.isBackendStreamError) return false;
+  if (extractAiConsentRequiredError(streamErr)) return false;
+  const status = streamErr.status ?? streamErr.response?.status ?? null;
+  if (status === 401 || status === 403) return false;
   return true;
 }
 
@@ -78,6 +113,11 @@ export function buildChatRecoveryMessage({ err, chatLanguagePref = 'auto', userT
     err?.responseLanguage || chatLanguagePref,
     userText
   );
+
+  const consentErr = extractAiConsentRequiredError(err);
+  if (consentErr) {
+    return consentErr.message;
+  }
 
   const errMsg = typeof err?.message === 'string' ? err.message : '';
   const isTimeout = err?.code === 'ECONNABORTED' || errMsg.toLowerCase().includes('timeout');
@@ -97,7 +137,11 @@ export function buildChatRecoveryMessage({ err, chatLanguagePref = 'auto', userT
     return STREAM_FALLBACK_ERROR_MESSAGES[errLang] || STREAM_FALLBACK_ERROR_MESSAGES.en;
   }
 
-  const backendDetailMsg = err?.response?.data?.detail?.message;
+  const backendDetail = err?.detail ?? err?.response?.data?.detail;
+  const backendDetailMsg =
+    typeof backendDetail === 'string'
+      ? backendDetail
+      : backendDetail?.message;
   if (typeof backendDetailMsg === 'string' && backendDetailMsg.trim()) {
     return backendDetailMsg.trim();
   }

@@ -9,6 +9,10 @@ import * as SecureStore from 'expo-secure-store';
 
 const AUTH_TOKEN_KEY = 'yatra_secure_auth_token';
 const GUEST_SESSION_TOKENS_KEY = 'yatra_guest_session_tokens';
+const ACTIVE_GUEST_SESSION_ID_KEY = '@yatra_active_guest_session_id_v1';
+const GUEST_SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+export const MAX_GUEST_TOKEN_ENTRIES = 50;
+let guestTokenSeqCounter = 0;
 const BACKEND_URL_KEY = 'yatra_configured_backend_url';
 const CHAT_HISTORY_KEY = 'yatra_local_chat_history';
 const GUEST_CONVERSATIONS_KEY = 'yatra_guest_conversations';
@@ -18,6 +22,7 @@ const BOOKING_DRAFT_KEY = 'yatra_booking_draft';
 // Restricted in-memory session token used ONLY when SecureStore is unavailable.
 // Never persisted to unencrypted AsyncStorage.
 let inMemoryAuthToken = null;
+let inMemoryActiveGuestSessionId = null;
 const inMemoryGuestTokens = new Map();
 
 // Safe wrapper checking whether SecureStore is available
@@ -125,38 +130,324 @@ export const clearSecureAuthToken = clearAuthToken;
 
 /**
  * Guest Session Capability Token Storage (for anonymous guest chat continuation/history)
+ * Secret tokens are stored in encrypted SecureStore (never unencrypted AsyncStorage).
+ * When SecureStore is unavailable, fails closed to memory-only storage and purges any
+ * legacy unencrypted AsyncStorage copies.
  */
-export const saveGuestSessionToken = async (sessionId, token) => {
-  if (!sessionId || !token) return;
-  const sid = String(sessionId).trim();
-  const tok = String(token).trim();
-  if (!sid || !tok) return;
-  inMemoryGuestTokens.set(sid, tok);
-  try {
-    const raw = await AsyncStorage.getItem(GUEST_SESSION_TOKENS_KEY);
-    const parsed = raw ? JSON.parse(raw) : {};
-    const next = parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? { ...parsed } : {};
-    next[sid] = tok;
-    await AsyncStorage.setItem(GUEST_SESSION_TOKENS_KEY, JSON.stringify(next));
-  } catch {
-    // keep in memory
-  }
+let guestTokenOpQueue = Promise.resolve();
+const enqueueGuestTokenOp = (fn) => {
+  const next = guestTokenOpQueue.then(fn, fn);
+  guestTokenOpQueue = next.catch(() => {});
+  return next;
 };
 
-export const getGuestSessionToken = async (sessionId) => {
-  if (!sessionId) return null;
-  const sid = String(sessionId).trim();
-  if (!sid) return null;
-  if (inMemoryGuestTokens.has(sid)) {
-    return inMemoryGuestTokens.get(sid);
+const normalizeGuestTokenEntry = (val, nowMs, fallbackSeq = 0) => {
+  if (typeof val === 'string' && val.trim()) {
+    return {
+      token: val.trim(),
+      expiresAt: nowMs + GUEST_SESSION_TTL_MS,
+      updatedAt: nowMs,
+      seq: fallbackSeq,
+    };
   }
+  if (val && typeof val === 'object' && typeof val.token === 'string' && val.token.trim()) {
+    const exp = Number(val.expiresAt);
+    const expiresAt = Number.isFinite(exp) && exp > 0 ? exp : nowMs + GUEST_SESSION_TTL_MS;
+    if (nowMs >= expiresAt) {
+      return null;
+    }
+    const upd = Number(val.updatedAt);
+    const updatedAt = Number.isFinite(upd) && upd > 0 ? upd : Math.max(0, expiresAt - GUEST_SESSION_TTL_MS);
+    const seq = Number.isFinite(Number(val.seq)) ? Number(val.seq) : fallbackSeq;
+    return { token: val.token.trim(), expiresAt, updatedAt, seq };
+  }
+  return null;
+};
+
+const enforceGuestTokenMapCap = (
+  rawMap,
+  { nowMs = Date.now(), protectedSessionIds = [], maxEntries = MAX_GUEST_TOKEN_ENTRIES } = {}
+) => {
+  const validEntries = [];
+  let seqIdx = 0;
+  let wasPruned = false;
+  for (const [sid, val] of Object.entries(rawMap || {})) {
+    const norm = normalizeGuestTokenEntry(val, nowMs, seqIdx++);
+    if (norm) {
+      validEntries.push([sid, norm]);
+    } else {
+      wasPruned = true;
+    }
+  }
+  if (validEntries.length <= maxEntries) {
+    const bounded = {};
+    for (const [sid, norm] of validEntries) {
+      bounded[sid] = norm;
+    }
+    return { bounded, wasPruned };
+  }
+
+  wasPruned = true;
+  const protectedSet = new Set(
+    (Array.isArray(protectedSessionIds) ? protectedSessionIds : [protectedSessionIds])
+      .filter((s) => typeof s === 'string' && s.trim())
+      .map((s) => s.trim())
+  );
+  const protectedList = validEntries.filter(([sid]) => protectedSet.has(sid));
+  const nonProtectedList = validEntries.filter(([sid]) => !protectedSet.has(sid));
+  const compareFreshnessDesc = ([, a], [, b]) =>
+    (Number(b.updatedAt || 0) - Number(a.updatedAt || 0)) ||
+    (Number(b.expiresAt || 0) - Number(a.expiresAt || 0)) ||
+    (Number(b.seq || 0) - Number(a.seq || 0));
+
+  protectedList.sort(compareFreshnessDesc);
+  nonProtectedList.sort(compareFreshnessDesc);
+
+  const retained = protectedList.slice(0, maxEntries);
+  const remainingSlots = Math.max(0, maxEntries - retained.length);
+  retained.push(...nonProtectedList.slice(0, remainingSlots));
+  retained.sort((a, b) => -compareFreshnessDesc(a, b));
+
+  const bounded = {};
+  for (const [sid, norm] of retained) {
+    bounded[sid] = norm;
+  }
+  return { bounded, wasPruned };
+};
+
+const writeGuestTokenMapToSecureStore = async (map) => {
+  const available = await isSecureStoreAvailable();
+  if (!available) return false;
+  const entries = Object.keys(map || {});
+  if (entries.length === 0) {
+    await SecureStore.deleteItemAsync(GUEST_SESSION_TOKENS_KEY);
+    return true;
+  }
+  await SecureStore.setItemAsync(GUEST_SESSION_TOKENS_KEY, JSON.stringify(map), {
+    keychainAccessible: SecureStore.AFTER_FIRST_UNLOCK,
+  });
+  return true;
+};
+
+const readGuestTokenMapInternal = async ({ protectedSessionIds = [] } = {}) => {
+  const nowMs = Date.now();
+  const merged = {};
+  let needsWriteBack = false;
+  let sawLegacyAsync = false;
+
+  const secureAvailable = await isSecureStoreAvailable();
+  if (secureAvailable) {
+    try {
+      const rawSecure = await SecureStore.getItemAsync(GUEST_SESSION_TOKENS_KEY);
+      if (rawSecure) {
+        const parsed = JSON.parse(rawSecure);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          let idx = 0;
+          for (const [sid, val] of Object.entries(parsed)) {
+            const norm = normalizeGuestTokenEntry(val, nowMs, idx++);
+            if (norm) {
+              merged[sid] = norm;
+              if (typeof val === 'string') needsWriteBack = true;
+            } else {
+              needsWriteBack = true;
+            }
+          }
+        }
+      }
+    } catch {
+      // ignore corrupt secure store entry
+    }
+  }
+
+  // Read legacy unencrypted AsyncStorage tokens for safe migration.
+  // Existing SecureStore entries always take precedence over stale legacy copies.
+  let legacyParseFailed = false;
   try {
-    const raw = await AsyncStorage.getItem(GUEST_SESSION_TOKENS_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw);
-    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed) && parsed[sid]) {
-      inMemoryGuestTokens.set(sid, parsed[sid]);
-      return parsed[sid];
+    const rawAsync = await AsyncStorage.getItem(GUEST_SESSION_TOKENS_KEY);
+    if (rawAsync) {
+      sawLegacyAsync = true;
+      const parsed = JSON.parse(rawAsync);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        let idx = 0;
+        for (const [sid, val] of Object.entries(parsed)) {
+          const norm = normalizeGuestTokenEntry(val, nowMs, idx++);
+          if (norm) {
+            if (!merged[sid]) {
+              merged[sid] = norm;
+              if (secureAvailable) needsWriteBack = true;
+            }
+          } else {
+            needsWriteBack = true;
+          }
+        }
+      } else {
+        needsWriteBack = true;
+      }
+    }
+  } catch {
+    legacyParseFailed = true;
+  }
+
+  for (const [sid, val] of Array.from(inMemoryGuestTokens.entries())) {
+    const norm = normalizeGuestTokenEntry(val, nowMs, 0);
+    if (norm) {
+      if (!merged[sid]) merged[sid] = norm;
+    } else {
+      inMemoryGuestTokens.delete(sid);
+      needsWriteBack = true;
+    }
+  }
+
+  const activeStoredForCap = await AsyncStorage.getItem(ACTIVE_GUEST_SESSION_ID_KEY).catch(() => null);
+  const activeCandidateForCap = inMemoryActiveGuestSessionId || (activeStoredForCap ? activeStoredForCap.trim() : null);
+  const { bounded, wasPruned } = enforceGuestTokenMapCap(merged, {
+    nowMs,
+    protectedSessionIds: [
+      activeCandidateForCap,
+      ...(Array.isArray(protectedSessionIds) ? protectedSessionIds : [protectedSessionIds]),
+    ],
+  });
+
+  // Sync clean bounded memory cache
+  inMemoryGuestTokens.clear();
+  for (const [sid, norm] of Object.entries(bounded)) {
+    inMemoryGuestTokens.set(sid, norm);
+  }
+
+  // Persist merged/pruned map to SecureStore BEFORE ever purging legacy AsyncStorage
+  let migrationWriteSucceeded = false;
+  if (secureAvailable && (needsWriteBack || wasPruned || sawLegacyAsync)) {
+    try {
+      migrationWriteSucceeded = await writeGuestTokenMapToSecureStore(bounded);
+    } catch {
+      migrationWriteSucceeded = false;
+    }
+  }
+
+  // Remove legacy plaintext AsyncStorage ONLY after confirmed SecureStore persistence
+  if (sawLegacyAsync && secureAvailable && migrationWriteSucceeded && !legacyParseFailed) {
+    try {
+      await AsyncStorage.removeItem(GUEST_SESSION_TOKENS_KEY);
+    } catch {
+      // ignore cleanup error
+    }
+  }
+
+  if (needsWriteBack || wasPruned) {
+    // On cold restart or expired cleanup, also drop active guest ID if its token no longer exists.
+    const activeStored = await AsyncStorage.getItem(ACTIVE_GUEST_SESSION_ID_KEY).catch(() => null);
+    const activeCandidate = inMemoryActiveGuestSessionId || (activeStored ? activeStored.trim() : null);
+    if (activeCandidate && !bounded[activeCandidate]) {
+      inMemoryActiveGuestSessionId = null;
+      await AsyncStorage.removeItem(ACTIVE_GUEST_SESSION_ID_KEY).catch(() => {});
+    }
+  }
+
+  return bounded;
+};
+
+export const saveGuestSessionToken = (sessionId, token, expiresAt = null) =>
+  enqueueGuestTokenOp(async () => {
+    if (!sessionId || !token) return;
+    const sid = String(sessionId).trim();
+    const tok = String(token).trim();
+    if (!sid || !tok) return;
+    const nowMs = Date.now();
+    const expNum = Number(expiresAt);
+    const resolvedExp = Number.isFinite(expNum) && expNum > nowMs ? expNum : nowMs + GUEST_SESSION_TTL_MS;
+    const entry = {
+      token: tok,
+      expiresAt: resolvedExp,
+      updatedAt: nowMs,
+      seq: ++guestTokenSeqCounter,
+    };
+
+    const map = await readGuestTokenMapInternal({ protectedSessionIds: [sid] });
+    delete map[sid];
+    map[sid] = entry;
+    const activeStored = await AsyncStorage.getItem(ACTIVE_GUEST_SESSION_ID_KEY).catch(() => null);
+    const activeCandidate = inMemoryActiveGuestSessionId || (activeStored ? activeStored.trim() : null);
+    const { bounded } = enforceGuestTokenMapCap(map, {
+      nowMs,
+      protectedSessionIds: [activeCandidate, sid],
+    });
+    inMemoryGuestTokens.clear();
+    for (const [k, v] of Object.entries(bounded)) {
+      inMemoryGuestTokens.set(k, v);
+    }
+    try {
+      const wroteSecure = await writeGuestTokenMapToSecureStore(bounded);
+      if (wroteSecure) {
+        await AsyncStorage.removeItem(GUEST_SESSION_TOKENS_KEY);
+      }
+    } catch {
+      // keep in memory cleanly if SecureStore fails; do NOT delete legacy backup on failure
+    }
+  });
+
+export const getGuestSessionToken = (sessionId) =>
+  enqueueGuestTokenOp(async () => {
+    if (!sessionId) return null;
+    const sid = String(sessionId).trim();
+    if (!sid) return null;
+    const nowMs = Date.now();
+    const mem = inMemoryGuestTokens.get(sid);
+    if (mem) {
+      const norm = normalizeGuestTokenEntry(mem, nowMs);
+      if (norm) return norm.token;
+    }
+    const map = await readGuestTokenMapInternal();
+    return map[sid]?.token || null;
+  });
+
+export const clearGuestSessionTokens = (sessionId = null) =>
+  enqueueGuestTokenOp(async () => {
+    if (!sessionId) {
+      inMemoryGuestTokens.clear();
+      inMemoryActiveGuestSessionId = null;
+      try {
+        const available = await isSecureStoreAvailable();
+        if (available) {
+          await SecureStore.deleteItemAsync(GUEST_SESSION_TOKENS_KEY);
+        }
+        await AsyncStorage.removeItem(GUEST_SESSION_TOKENS_KEY);
+        await AsyncStorage.removeItem(ACTIVE_GUEST_SESSION_ID_KEY);
+      } catch {
+        // ignore
+      }
+      return;
+    }
+    const sid = String(sessionId).trim();
+    const map = await readGuestTokenMapInternal();
+    const hadSid = Boolean(map[sid] || inMemoryGuestTokens.has(sid));
+    inMemoryGuestTokens.delete(sid);
+    delete map[sid];
+    try {
+      let wroteSecure = false;
+      if (hadSid) {
+        wroteSecure = await writeGuestTokenMapToSecureStore(map);
+      }
+      if (wroteSecure) {
+        await AsyncStorage.removeItem(GUEST_SESSION_TOKENS_KEY);
+      }
+      const activeRaw = await AsyncStorage.getItem(ACTIVE_GUEST_SESSION_ID_KEY).catch(() => null);
+      if (inMemoryActiveGuestSessionId === sid || (activeRaw && activeRaw.trim() === sid)) {
+        inMemoryActiveGuestSessionId = null;
+        await AsyncStorage.removeItem(ACTIVE_GUEST_SESSION_ID_KEY);
+      }
+    } catch {
+      // ignore
+    }
+  });
+
+export const getActiveGuestSessionId = async () => {
+  if (inMemoryActiveGuestSessionId) return inMemoryActiveGuestSessionId;
+  try {
+    const raw = await AsyncStorage.getItem(ACTIVE_GUEST_SESSION_ID_KEY);
+    const trimmed = String(raw || '').trim();
+    if (trimmed) {
+      inMemoryActiveGuestSessionId = trimmed;
+      return trimmed;
     }
   } catch {
     // ignore
@@ -164,26 +455,22 @@ export const getGuestSessionToken = async (sessionId) => {
   return null;
 };
 
-export const clearGuestSessionTokens = async (sessionId = null) => {
-  if (!sessionId) {
-    inMemoryGuestTokens.clear();
-    try {
-      await AsyncStorage.removeItem(GUEST_SESSION_TOKENS_KEY);
-    } catch {
-      // ignore
-    }
-    return;
-  }
-  const sid = String(sessionId).trim();
-  inMemoryGuestTokens.delete(sid);
+export const saveActiveGuestSessionId = async (sessionId) => {
+  const sid = String(sessionId || '').trim();
+  if (!sid) return null;
+  inMemoryActiveGuestSessionId = sid;
   try {
-    const raw = await AsyncStorage.getItem(GUEST_SESSION_TOKENS_KEY);
-    if (!raw) return;
-    const parsed = JSON.parse(raw);
-    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-      delete parsed[sid];
-      await AsyncStorage.setItem(GUEST_SESSION_TOKENS_KEY, JSON.stringify(parsed));
-    }
+    await AsyncStorage.setItem(ACTIVE_GUEST_SESSION_ID_KEY, sid);
+  } catch {
+    // ignore
+  }
+  return sid;
+};
+
+export const clearActiveGuestSessionId = async () => {
+  inMemoryActiveGuestSessionId = null;
+  try {
+    await AsyncStorage.removeItem(ACTIVE_GUEST_SESSION_ID_KEY);
   } catch {
     // ignore
   }

@@ -109,38 +109,87 @@ const CITY_ALIAS_MAP = {
   mandi: 'Mandi',
 };
 
+export const CITY_REGIONS = [
+  'Jammu & Kashmir',
+  'Delhi & NCR',
+  'Punjab & Chandigarh',
+  'Himachal & Uttarakhand',
+  'Rajasthan, Central & UP/Bihar',
+  'West India',
+  'East & South India',
+];
+
 const CITY_METADATA = {
-  Delhi: { subtitle: 'DEL Airport · NDLS / DLI Rail · ISBT' },
-  Katra: { subtitle: 'SVDK Railhead · Katra Bus Stand (No Airport)' },
-  Jammu: { subtitle: 'IXJ Airport · JAT Railhead · Jammu GBS' },
-  Pune: { subtitle: 'PNQ Airport · Pune Junction (PUNE)' },
-  Mumbai: { subtitle: 'BOM Airport · Bandra Terminus (BDTS)' },
-  Bengaluru: { subtitle: 'BLR Airport · KSR Bengaluru (SBC)' },
-  Hyderabad: { subtitle: 'HYD Airport · Secunderabad (SC)' },
-  Ahmedabad: { subtitle: 'AMD Airport · Ahmedabad Jn (ADI)' },
-  Kolkata: { subtitle: 'CCU Airport · Howrah / Sealdah' },
-  Chennai: { subtitle: 'MAA Airport (Flights via DEL)' },
-  Srinagar: { subtitle: 'SXR Airport · Regional Bus Hub' },
-  Chandigarh: { subtitle: 'CDG Railhead · ISBT Sector 43/17' },
-  Amritsar: { subtitle: 'ASR Railhead · Bus Stand' },
-  Jaipur: { subtitle: 'Jaipur Jn (JP)' },
-  Jodhpur: { subtitle: 'Jodhpur Jn (JU)' },
-  Bhopal: { subtitle: 'Bhopal Jn (BPL)' },
-  Indore: { subtitle: 'Indore Jn (INDB)' },
-  Lucknow: { subtitle: 'Lucknow (LKO)' },
-  Varanasi: { subtitle: 'Varanasi Jn (BSB)' },
-  Patna: { subtitle: 'Patna Jn (PNBE)' },
-  Haridwar: { subtitle: 'Haridwar Jn (HW)' },
-  Rishikesh: { subtitle: 'Yog Nagari Rishikesh (YNRK)' },
-  Ludhiana: { subtitle: 'Ludhiana Jn (LDH) · Bus Stand' },
-  Jalandhar: { subtitle: 'Jalandhar Cantt (JRC) · Bus Stand' },
-  Udhampur: { subtitle: 'MCTM Udhampur · Bus Stand' },
-  Pathankot: { subtitle: 'Pathankot Bus Stand / Junction' },
-  Shimla: { subtitle: 'HRTC ISBT Shimla' },
-  Dharamshala: { subtitle: 'HRTC Bus Stand Dharamshala' },
-  Manali: { subtitle: 'HRTC Bus Stand Manali' },
-  Mandi: { subtitle: 'HRTC Bus Stand Mandi' },
+  Delhi: { region: 'Delhi & NCR', subtitle: 'DEL Airport · NDLS / DLI Rail · ISBT' },
+  Katra: { region: 'Jammu & Kashmir', subtitle: 'SVDK Railhead · Katra Bus Stand (No Airport)' },
+  Jammu: { region: 'Jammu & Kashmir', subtitle: 'IXJ Airport · JAT Railhead · Jammu GBS' },
+  Pune: { region: 'West India', subtitle: 'PNQ Airport · Pune Junction (PUNE)' },
+  Mumbai: { region: 'West India', subtitle: 'BOM Airport · Bandra Terminus (BDTS)' },
+  Bengaluru: { region: 'East & South India', subtitle: 'BLR Airport · KSR Bengaluru (SBC)' },
+  Hyderabad: { region: 'East & South India', subtitle: 'HYD Airport · Secunderabad (SC)' },
+  Ahmedabad: { region: 'West India', subtitle: 'AMD Airport · Ahmedabad Jn (ADI)' },
+  Kolkata: { region: 'East & South India', subtitle: 'CCU Airport · Howrah / Sealdah' },
+  Chennai: { region: 'East & South India', subtitle: 'MAA Airport (Flights via DEL)' },
+  Srinagar: { region: 'Jammu & Kashmir', subtitle: 'SXR Airport · Regional Bus Hub' },
+  Chandigarh: { region: 'Punjab & Chandigarh', subtitle: 'CDG Railhead · ISBT Sector 43/17' },
+  Amritsar: { region: 'Punjab & Chandigarh', subtitle: 'ASR Railhead · Bus Stand' },
+  Jaipur: { region: 'Rajasthan, Central & UP/Bihar', subtitle: 'Jaipur Jn (JP)' },
+  Jodhpur: { region: 'Rajasthan, Central & UP/Bihar', subtitle: 'Jodhpur Jn (JU)' },
+  Bhopal: { region: 'Rajasthan, Central & UP/Bihar', subtitle: 'Bhopal Jn (BPL)' },
+  Indore: { region: 'Rajasthan, Central & UP/Bihar', subtitle: 'Indore Jn (INDB)' },
+  Lucknow: { region: 'Rajasthan, Central & UP/Bihar', subtitle: 'Lucknow (LKO)' },
+  Varanasi: { region: 'Rajasthan, Central & UP/Bihar', subtitle: 'Varanasi Jn (BSB)' },
+  Patna: { region: 'Rajasthan, Central & UP/Bihar', subtitle: 'Patna Jn (PNBE)' },
+  Haridwar: { region: 'Himachal & Uttarakhand', subtitle: 'Haridwar Jn (HW)' },
+  Rishikesh: { region: 'Himachal & Uttarakhand', subtitle: 'Yog Nagari Rishikesh (YNRK)' },
+  Ludhiana: { region: 'Punjab & Chandigarh', subtitle: 'Ludhiana Jn (LDH) · Bus Stand' },
+  Jalandhar: { region: 'Punjab & Chandigarh', subtitle: 'Jalandhar Cantt (JRC) · Bus Stand' },
+  Udhampur: { region: 'Jammu & Kashmir', subtitle: 'MCTM Udhampur · Bus Stand' },
+  Pathankot: { region: 'Punjab & Chandigarh', subtitle: 'Pathankot Bus Stand / Junction' },
+  Shimla: { region: 'Himachal & Uttarakhand', subtitle: 'HRTC ISBT Shimla' },
+  Dharamshala: { region: 'Himachal & Uttarakhand', subtitle: 'HRTC Bus Stand Dharamshala' },
+  Manali: { region: 'Himachal & Uttarakhand', subtitle: 'HRTC Bus Stand Manali' },
+  Mandi: { region: 'Himachal & Uttarakhand', subtitle: 'HRTC Bus Stand Mandi' },
 };
+
+/**
+ * Verified city-level coordinates (latitude, longitude) separated from UI labels
+ * for approximate straight-line (Haversine) distance ranking across supported cities.
+ */
+export const CITY_COORDINATES = {
+  Delhi: { lat: 28.6139, lon: 77.209 },
+  Katra: { lat: 32.9915, lon: 74.9318 },
+  Jammu: { lat: 32.7266, lon: 74.857 },
+  Udhampur: { lat: 32.916, lon: 75.1416 },
+  Srinagar: { lat: 34.0837, lon: 74.7973 },
+  Pathankot: { lat: 32.2643, lon: 75.6421 },
+  Amritsar: { lat: 31.634, lon: 74.8723 },
+  Jalandhar: { lat: 31.326, lon: 75.5762 },
+  Ludhiana: { lat: 30.901, lon: 75.8573 },
+  Chandigarh: { lat: 30.7333, lon: 76.7794 },
+  Dharamshala: { lat: 32.219, lon: 76.3234 },
+  Mandi: { lat: 31.7087, lon: 76.932 },
+  Manali: { lat: 32.2432, lon: 77.1892 },
+  Shimla: { lat: 31.1048, lon: 77.1734 },
+  Haridwar: { lat: 29.9457, lon: 78.1642 },
+  Rishikesh: { lat: 30.0869, lon: 78.2676 },
+  Jaipur: { lat: 26.9124, lon: 75.7873 },
+  Jodhpur: { lat: 26.2389, lon: 73.0243 },
+  Lucknow: { lat: 26.8467, lon: 80.9462 },
+  Varanasi: { lat: 25.3176, lon: 82.9739 },
+  Patna: { lat: 25.5941, lon: 85.1376 },
+  Bhopal: { lat: 23.2599, lon: 77.4126 },
+  Indore: { lat: 22.7196, lon: 75.8577 },
+  Ahmedabad: { lat: 23.0225, lon: 72.5714 },
+  Mumbai: { lat: 19.076, lon: 72.8777 },
+  Pune: { lat: 18.5204, lon: 73.8567 },
+  Hyderabad: { lat: 17.385, lon: 78.4867 },
+  Bengaluru: { lat: 12.9716, lon: 77.5946 },
+  Chennai: { lat: 13.0827, lon: 80.2707 },
+  Kolkata: { lat: 22.5726, lon: 88.3639 },
+};
+
+export const KATRA_FIXED_DESTINATION = 'Katra (Shri Mata Vaishno Devi)';
 
 const PRIORITY_ORIGINS = [
   'Delhi',
@@ -5760,8 +5809,141 @@ function sortCitiesByPriority(citySet, priorityOrder) {
     .map((city) => ({
       value: city,
       label: city,
+      region: (CITY_METADATA[city] && CITY_METADATA[city].region) || 'Other Corridors',
       subtitle: (CITY_METADATA[city] && CITY_METADATA[city].subtitle) || 'Curated Yatra corridor',
     }));
+}
+
+/**
+ * Groups supported city options into canonical ordered region sections without inventing or duplicating places.
+ */
+export function groupCitiesByRegion(cities = []) {
+  const regionRank = new Map(CITY_REGIONS.map((r, idx) => [r, idx]));
+  const buckets = new Map();
+  const seenValues = new Set();
+
+  for (const entry of Array.isArray(cities) ? cities : []) {
+    if (!entry) continue;
+    const rawValue = typeof entry === 'string' ? entry : entry.value || entry.label || '';
+    const value = String(rawValue).trim();
+    if (!value || seenValues.has(value)) continue;
+    seenValues.add(value);
+
+    const meta = CITY_METADATA[value] || {};
+    const region =
+      (typeof entry === 'object' && entry.region) || meta.region || 'Other Corridors';
+    const normalizedItem =
+      typeof entry === 'object'
+        ? {
+            ...entry,
+            value,
+            label: entry.label || value,
+            region,
+            subtitle: entry.subtitle || meta.subtitle || 'Curated Yatra corridor',
+          }
+        : {
+            value,
+            label: value,
+            region,
+            subtitle: meta.subtitle || 'Curated Yatra corridor',
+          };
+
+    if (!buckets.has(region)) {
+      buckets.set(region, []);
+    }
+    buckets.get(region).push(normalizedItem);
+  }
+
+  return Array.from(buckets.entries())
+    .sort((a, b) => {
+      const ra = regionRank.has(a[0]) ? regionRank.get(a[0]) : 999;
+      const rb = regionRank.has(b[0]) ? regionRank.get(b[0]) : 999;
+      if (ra !== rb) return ra - rb;
+      return a[0].localeCompare(b[0]);
+    })
+    .map(([region, items]) => ({
+      region,
+      label: region,
+      cities: items,
+    }));
+}
+
+/**
+ * Filters grouped region sections by search query (city label, region name, subtitle, or city/station alias).
+ */
+export function filterRegionCityGroups(regionGroups = [], query = '') {
+  const clean = String(query || '').trim().toLowerCase();
+  if (!clean) {
+    const total = regionGroups.reduce((sum, g) => sum + (g.cities?.length || 0), 0);
+    return { groups: regionGroups, isSearchActive: false, totalMatches: total };
+  }
+  const aliasMatch = normalizeTransportCity(clean).toLowerCase();
+  const groups = [];
+  let totalMatches = 0;
+
+  for (const grp of Array.isArray(regionGroups) ? regionGroups : []) {
+    const regionMatches = String(grp.region || '').toLowerCase().includes(clean);
+    const matchingCities = (grp.cities || []).filter((c) => {
+      if (regionMatches) return true;
+      const val = String(c.value || '').toLowerCase();
+      const lbl = String(c.label || '').toLowerCase();
+      const sub = String(c.subtitle || '').toLowerCase();
+      return (
+        lbl.includes(clean) ||
+        val.includes(clean) ||
+        sub.includes(clean) ||
+        (aliasMatch && val === aliasMatch)
+      );
+    });
+    if (matchingCities.length > 0) {
+      groups.push({ ...grp, cities: matchingCities });
+      totalMatches += matchingCities.length;
+    }
+  }
+
+  return { groups, isSearchActive: true, totalMatches };
+}
+
+/**
+ * Returns initial region expansion map: expands only the region containing selectedValue (if matched),
+ * keeping all regions collapsed by default when nothing is selected so regions remain scannable.
+ */
+export function getInitialExpandedRegions(regionGroups = [], selectedValue = '') {
+  const expanded = {};
+  const normSel = normalizeTransportCity(selectedValue).toLowerCase();
+  const rawSel = String(selectedValue || '').trim().toLowerCase();
+  for (const grp of Array.isArray(regionGroups) ? regionGroups : []) {
+    const hasMatch = Boolean(
+      (normSel || rawSel) &&
+        (grp.cities || []).some((c) => {
+          const val = String(c.value || '').toLowerCase();
+          return (normSel && val === normSel) || (rawSel && val === rawSel);
+        })
+    );
+    expanded[grp.region] = hasMatch;
+  }
+  return expanded;
+}
+
+/**
+ * Toggles expansion state for a single region key without mutating prior state.
+ */
+export function toggleExpandedRegion(expandedMap = {}, regionName) {
+  return {
+    ...expandedMap,
+    [regionName]: !expandedMap?.[regionName],
+  };
+}
+
+/**
+ * Returns true when destination refers to Shri Mata Vaishno Devi / Katra (the Shrine pilgrimage hub).
+ */
+export function isKatraPilgrimageDestination(destination) {
+  if (!destination || !String(destination).trim()) return true;
+  const raw = String(destination).trim();
+  const norm = normalizeTransportCity(raw);
+  if (norm === 'Katra') return true;
+  return /katra|vaishno|bhawan|svdk/i.test(raw);
 }
 
 export const SUPPORTED_ORIGIN_CITIES = sortCitiesByPriority(
@@ -5784,6 +5966,9 @@ export const SUPPORTED_DESTINATION_CITIES = sortCitiesByPriority(
   ]),
   PRIORITY_DESTINATIONS
 );
+
+export const SUPPORTED_ORIGIN_REGIONS = groupCitiesByRegion(SUPPORTED_ORIGIN_CITIES);
+export const SUPPORTED_DESTINATION_REGIONS = groupCitiesByRegion(SUPPORTED_DESTINATION_CITIES);
 
 function buildRouteEmptyGuidance({ origin, destination, category, trains, buses, flights }) {
   if (!origin || !destination) {
@@ -5863,16 +6048,22 @@ export function searchTransportCatalog({
   origin = 'Delhi',
   destination = 'Katra',
   category = 'All',
+  travelDate = null,
 } = {}) {
+  const safeTrains = Array.isArray(trains) ? trains : [];
+  const safeBuses = Array.isArray(buses) ? buses : [];
+  const safeFlights = Array.isArray(flights) ? flights : [];
   const normOrigin = normalizeTransportCity(origin);
   const normDest = normalizeTransportCity(destination);
   const flightAirportInfo = resolveFlightDestinationAirport(normDest);
+  const hasDateFilter = typeof travelDate === 'string' && travelDate.trim().length > 0;
 
   if (!normOrigin || !normDest || normOrigin === normDest) {
     return {
       origin: normOrigin || '',
       destination: normDest || '',
       category: category || 'All',
+      travelDate: hasDateFilter ? travelDate.trim() : null,
       flightAirportInfo,
       counts: { All: 0, Flights: 0, Trains: 0, Buses: 0 },
       items: [],
@@ -5880,23 +6071,27 @@ export function searchTransportCatalog({
         origin: normOrigin,
         destination: normDest,
         category,
-        trains,
-        buses,
-        flights,
+        trains: safeTrains,
+        buses: safeBuses,
+        flights: safeFlights,
       }),
     };
   }
 
-  const matchedTrains = trains.filter(
+  const matchedTrains = safeTrains.filter(
     (item) =>
+      item &&
       normalizeTransportCity(item.originCity) === normOrigin &&
-      normalizeTransportCity(item.destinationCity) === normDest
+      normalizeTransportCity(item.destinationCity) === normDest &&
+      (!hasDateFilter || doesScheduleRunOnDate(item, travelDate))
   );
 
-  const matchedBuses = buses.filter(
+  const matchedBuses = safeBuses.filter(
     (item) =>
+      item &&
       normalizeTransportCity(item.originCity) === normOrigin &&
-      normalizeTransportCity(item.destinationCity) === normDest
+      normalizeTransportCity(item.destinationCity) === normDest &&
+      (!hasDateFilter || doesScheduleRunOnDate(item, travelDate))
   );
 
   let matchedFlights = [];
@@ -5905,9 +6100,10 @@ export function searchTransportCatalog({
     flightAirportInfo.airportCode === 'IXJ';
 
   if (flightAirportInfo.isSupportedAirportCorridor && !sameAirportCorridor) {
-    const rawMatched = filterAndSortFlights(flights, {
+    const rawMatched = filterAndSortFlights(safeFlights, {
       origin: normOrigin,
       destination: flightAirportInfo.airportCode,
+      travelDate: hasDateFilter ? travelDate : '',
       stopsFilter: 'all',
       sortBy: 'price_asc',
     });
@@ -5953,6 +6149,7 @@ export function searchTransportCatalog({
     origin: normOrigin,
     destination: normDest,
     category: catNorm,
+    travelDate: hasDateFilter ? travelDate.trim() : null,
     flightAirportInfo,
     counts,
     items,
@@ -5962,11 +6159,205 @@ export function searchTransportCatalog({
             origin: normOrigin,
             destination: normDest,
             category: catNorm,
-            trains,
-            buses,
-            flights,
+            trains: safeTrains,
+            buses: safeBuses,
+            flights: safeFlights,
           })
         : '',
+  };
+}
+
+/**
+ * Calculates straight-line geographic distance in kilometers between two { lat, lon } points.
+ */
+export function calculateHaversineKm(coordA, coordB) {
+  if (
+    !coordA ||
+    !coordB ||
+    typeof coordA.lat !== 'number' ||
+    typeof coordA.lon !== 'number' ||
+    typeof coordB.lat !== 'number' ||
+    typeof coordB.lon !== 'number'
+  ) {
+    return null;
+  }
+  const toRad = (deg) => (deg * Math.PI) / 180;
+  const R = 6371;
+  const dLat = toRad(coordB.lat - coordA.lat);
+  const dLon = toRad(coordB.lon - coordA.lon);
+  const lat1 = toRad(coordA.lat);
+  const lat2 = toRad(coordB.lat);
+  const sinDLat = Math.sin(dLat / 2);
+  const sinDLon = Math.sin(dLon / 2);
+  const a = sinDLat * sinDLat + Math.cos(lat1) * Math.cos(lat2) * sinDLon * sinDLon;
+  const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(Math.max(0, 1 - a)));
+  return R * c;
+}
+
+/**
+ * Finds geographically nearby supported origin cities (ranked by Haversine straight-line proximity)
+ * and verifies route/category/date availability against the catalog without fabricating results.
+ */
+export function findNearbyOriginAlternatives({
+  trains = CURATED_RAILWAY_TRANSPORTS,
+  buses = CURATED_BUS_TRANSPORTS,
+  flights = CURATED_FLIGHTS,
+  origin = '',
+  destination = 'Katra',
+  category = 'All',
+  travelDate = null,
+  maxSuggestions = 4,
+  maxRadiusKm = 650,
+  canVerifyAvailability = true,
+} = {}) {
+  const normOrigin = normalizeTransportCity(origin);
+  const normDest = normalizeTransportCity(destination);
+  if (!normOrigin || !normDest || normOrigin === normDest) {
+    return [];
+  }
+
+  const originCoords = CITY_COORDINATES[normOrigin];
+  if (!originCoords) {
+    return [];
+  }
+
+  const candidates = [];
+  for (const cityObj of SUPPORTED_ORIGIN_CITIES) {
+    const candidateName = cityObj?.value;
+    if (!candidateName || candidateName === normOrigin || candidateName === normDest) continue;
+    const candidateCoords = CITY_COORDINATES[candidateName];
+    if (!candidateCoords) continue;
+    const rawDist = calculateHaversineKm(originCoords, candidateCoords);
+    if (rawDist === null || rawDist > maxRadiusKm) continue;
+
+    const distanceKm = Math.round(rawDist);
+    let availableCount = 0;
+    let counts = { All: 0, Flights: 0, Trains: 0, Buses: 0 };
+    let availabilityStatus = 'unverified';
+    let availabilityLabel = 'Availability needs verification';
+
+    if (canVerifyAvailability) {
+      const checkRes = searchTransportCatalog({
+        trains,
+        buses,
+        flights,
+        origin: candidateName,
+        destination: normDest,
+        category,
+        travelDate,
+      });
+      counts = checkRes.counts || counts;
+      availableCount = Array.isArray(checkRes.items) ? checkRes.items.length : 0;
+      if (availableCount > 0) {
+        availabilityStatus = 'available';
+        availabilityLabel = `${availableCount} matching ${category === 'All' ? 'option' : category.toLowerCase().replace(/s$/, '')}${availableCount === 1 ? '' : 's'} found`;
+      } else {
+        availabilityStatus = 'no_match';
+        availabilityLabel = `0 curated ${category === 'All' ? 'matches' : category.toLowerCase()} — check other modes`;
+      }
+    }
+
+    candidates.push({
+      city: candidateName,
+      label: cityObj.label || candidateName,
+      region: cityObj.region || '',
+      subtitle: cityObj.subtitle || '',
+      distanceKm,
+      distanceLabel: `~${distanceKm} km straight-line approx.`,
+      availableCount,
+      counts,
+      availabilityStatus,
+      availabilityLabel,
+    });
+  }
+
+  candidates.sort((a, b) => (a.distanceKm - b.distanceKm) || a.city.localeCompare(b.city));
+
+  const limit = Math.max(1, Number(maxSuggestions) || 4);
+  if (!canVerifyAvailability) {
+    return candidates.slice(0, Math.min(3, limit));
+  }
+
+  const verifiedWithMatches = candidates.filter((c) => c.availableCount > 0);
+  if (verifiedWithMatches.length > 0) {
+    return verifiedWithMatches.slice(0, limit);
+  }
+  return candidates.slice(0, Math.min(3, limit));
+}
+
+/**
+ * Builds polite no-availability copy and nearby supported-origin alternatives for Transport search.
+ */
+export function buildTransportUnavailableGuidance({
+  trains = CURATED_RAILWAY_TRANSPORTS,
+  buses = CURATED_BUS_TRANSPORTS,
+  flights = CURATED_FLIGHTS,
+  origin = '',
+  destination = 'Katra',
+  category = 'All',
+  travelDate = null,
+  hasProviderError = false,
+  canVerifyAvailability = true,
+  emptyGuidance = '',
+} = {}) {
+  const displayOrigin = normalizeTransportCity(origin) || String(origin || '').trim() || 'your selected origin';
+  const displayDest = normalizeTransportCity(destination) || String(destination || '').trim() || 'your destination';
+  const catLabel = category && category !== 'All' ? category.toLowerCase() : 'transport';
+  const hasDate = typeof travelDate === 'string' && travelDate.trim().length > 0;
+
+  if (hasProviderError) {
+    return {
+      isProviderError: true,
+      isSameCity: false,
+      apologyTitle: 'Temporary transport service issue',
+      apologySubtitle:
+        'We could not retrieve live transport schedules right now. Please try again in a moment.',
+      followUpPrompt: '',
+      detailNote: '',
+      alternatives: [],
+    };
+  }
+
+  if (displayOrigin && displayDest && displayOrigin === displayDest) {
+    return {
+      isProviderError: false,
+      isSameCity: true,
+      apologyTitle: `Origin and destination are both ${displayOrigin}`,
+      apologySubtitle: 'Please choose two different cities to search intercity transport options.',
+      followUpPrompt: '',
+      detailNote: emptyGuidance || '',
+      alternatives: [],
+    };
+  }
+
+  const alternatives = findNearbyOriginAlternatives({
+    trains,
+    buses,
+    flights,
+    origin: displayOrigin,
+    destination: displayDest,
+    category,
+    travelDate,
+    canVerifyAvailability,
+  });
+
+  const dateText = hasDate ? ` on ${travelDate.trim()}` : '';
+  return {
+    isProviderError: false,
+    isSameCity: false,
+    apologyTitle: `Sorry! We couldn't find any ${catLabel} options from ${displayOrigin} to ${displayDest}${dateText} right now.`,
+    apologySubtitle:
+      alternatives.length > 0
+        ? 'Would you like to explore nearby departure cities? You may find more available transport options from these locations.'
+        : 'No matching routes appeared for this search in our curated catalog. Try switching categories to All, adjusting your travel date, or browsing departure cities by region.',
+    followUpPrompt:
+      alternatives.length > 0
+        ? (alternatives.some((a) => a.availabilityStatus === 'available')
+            ? 'Verified nearby departure cities in our catalog (straight-line approximate distances):'
+            : 'Nearby supported departure locations to explore (availability needs verification):')
+        : '',
+    detailNote: emptyGuidance || '',
+    alternatives,
   };
 }
 

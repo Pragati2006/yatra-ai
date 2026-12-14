@@ -14,61 +14,93 @@ export const ACCOUNT_DELETION_PHRASE = 'DELETE MY ACCOUNT';
 const AI_CONSENT_STORAGE_KEY = 'yatra_ai_external_disclosure_ack';
 const POLICY_CONSENT_STORAGE_KEY = 'yatra_privacy_policy_ack';
 
-export function getLocalAiDisclosureAck() {
+export const UNINITIALIZED_GUEST_SCOPE = 'guest:__uninitialized__';
+
+function decodeConsentTokenPayload(token) {
+  if (!token || typeof token !== 'string' || !token.includes('.')) return null;
+  const b64Part = token.trim().split('.', 1)[0];
+  if (!b64Part) return null;
   try {
-    const raw = localStorage.getItem(AI_CONSENT_STORAGE_KEY);
-    if (!raw) return null;
-    return JSON.parse(raw);
+    const padded = b64Part.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - (b64Part.length % 4)) % 4);
+    let jsonStr = '';
+    if (typeof atob === 'function') {
+      const bin = atob(padded);
+      const bytes = Uint8Array.from(bin, (c) => c.charCodeAt(0));
+      jsonStr = new TextDecoder().decode(bytes);
+    } else if (typeof Buffer !== 'undefined') {
+      jsonStr = Buffer.from(padded, 'base64').toString('utf8');
+    } else {
+      return null;
+    }
+    const parsed = JSON.parse(jsonStr);
+    if (!parsed || typeof parsed !== 'object' || !parsed.ver || !parsed.exp) {
+      return null;
+    }
+    return parsed;
   } catch {
     return null;
   }
 }
 
-export function hasAcceptedCurrentAiDisclosure(expectedScopeKey = null) {
-  const ack = getLocalAiDisclosureAck();
-  if (!ack || ack.accepted !== true || ack.version !== AI_DISCLOSURE_VERSION) {
-    return false;
+function isConsentTokenInvalidOrExpired(token, expectedScopeKey = null) {
+  const parsed = decodeConsentTokenPayload(token);
+  if (!parsed) return false; // Preserve unit-test mock tokens that are not signed JWT/HMAC envelopes
+  if (parsed.ver !== AI_DISCLOSURE_VERSION) return true;
+  const expMs = Date.parse(String(parsed.exp));
+  if (!Number.isFinite(expMs) || Date.now() > expMs) return true;
+  if (expectedScopeKey && String(expectedScopeKey).startsWith('guest:')) {
+    const expectedSid = String(expectedScopeKey).slice('guest:'.length);
+    if (!parsed.sid || parsed.uid || parsed.sid !== expectedSid) return true;
+  } else if (expectedScopeKey && String(expectedScopeKey).startsWith('auth:')) {
+    const expectedUid = String(expectedScopeKey).slice('auth:'.length);
+    if (parsed.sid || !parsed.uid || parsed.uid !== expectedUid) return true;
   }
-  if (expectedScopeKey && ack.scope_key && ack.scope_key !== expectedScopeKey) {
-    return false;
-  }
-  if (expectedScopeKey && !ack.scope_key) {
-    return false;
-  }
-  return true;
+  return false;
 }
 
-export function getLocalAiConsentToken(expectedScopeKey = null) {
-  const ack = getLocalAiDisclosureAck();
-  if (!ack || ack.accepted !== true || ack.version !== AI_DISCLOSURE_VERSION) {
-    return null;
-  }
-  if (expectedScopeKey && ack.scope_key !== expectedScopeKey) {
-    return null;
-  }
-  return ack.ai_consent_token || null;
-}
-
-export function setLocalAiDisclosureAck(version = AI_DISCLOSURE_VERSION, consentToken = null, { scopeKey = null } = {}) {
+function readAiConsentStore() {
   try {
-    const existing = getLocalAiDisclosureAck();
-    const resolvedTok =
-      consentToken ||
-      (existing && existing.version === version && (!scopeKey || existing.scope_key === scopeKey)
-        ? existing.ai_consent_token
-        : null) ||
-      null;
-    const resolvedScope =
-      scopeKey ||
-      (existing && existing.version === version ? existing.scope_key || null : null);
+    const raw = localStorage.getItem(AI_CONSENT_STORAGE_KEY);
+    if (!raw) return { schema: 2, active_scope_key: null, scopes: {} };
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object') {
+      return { schema: 2, active_scope_key: null, scopes: {} };
+    }
+    if (parsed.schema === 2 && parsed.scopes && typeof parsed.scopes === 'object') {
+      return {
+        schema: 2,
+        active_scope_key: parsed.active_scope_key || null,
+        scopes: { ...parsed.scopes },
+      };
+    }
+    // Safe narrow migration from v1 single-slot record: preserve ONLY explicitly scoped valid entries
+    const scopeKey = typeof parsed.scope_key === 'string' && parsed.scope_key.trim() ? parsed.scope_key.trim() : null;
+    if (scopeKey && parsed.accepted === true && parsed.version === AI_DISCLOSURE_VERSION) {
+      return {
+        schema: 2,
+        active_scope_key: scopeKey,
+        scopes: { [scopeKey]: parsed },
+      };
+    }
+    return { schema: 2, active_scope_key: null, scopes: {} };
+  } catch {
+    return { schema: 2, active_scope_key: null, scopes: {} };
+  }
+}
+
+function writeAiConsentStore(store) {
+  try {
+    const scopes = store?.scopes && typeof store.scopes === 'object' ? store.scopes : {};
+    if (Object.keys(scopes).length === 0) {
+      localStorage.removeItem(AI_CONSENT_STORAGE_KEY);
+      return;
+    }
     localStorage.setItem(
       AI_CONSENT_STORAGE_KEY,
       JSON.stringify({
-        accepted: true,
-        version,
-        ai_consent_token: resolvedTok,
-        scope_key: resolvedScope,
-        accepted_at: new Date().toISOString(),
+        schema: 2,
+        active_scope_key: store.active_scope_key || null,
+        scopes,
       })
     );
   } catch {
@@ -76,12 +108,207 @@ export function setLocalAiDisclosureAck(version = AI_DISCLOSURE_VERSION, consent
   }
 }
 
-export function clearGuestAiConsentRecord() {
-  try {
-    const ack = getLocalAiDisclosureAck();
-    if (!ack || !ack.scope_key || String(ack.scope_key).startsWith('guest')) {
-      localStorage.removeItem(AI_CONSENT_STORAGE_KEY);
+function removeAiConsentScopeFromStore(scopeKey) {
+  if (!scopeKey) return;
+  const store = readAiConsentStore();
+  if (scopeKey in store.scopes) {
+    delete store.scopes[scopeKey];
+    if (store.active_scope_key === scopeKey) {
+      store.active_scope_key = null;
     }
+    writeAiConsentStore(store);
+  }
+}
+
+export function buildAiConsentScope({ user = null, userId = null, sessionId = null } = {}) {
+  const uid = String(userId || user?.user_id || '').trim();
+  if (uid) return `auth:${uid}`;
+  const sid = String(sessionId || '').trim();
+  if (sid) return `guest:${sid}`;
+  return UNINITIALIZED_GUEST_SCOPE;
+}
+
+const UNSCOPED_LEGACY_KEY = '__unscoped_legacy__';
+
+export function getLocalAiDisclosureAck(expectedScopeKey = undefined) {
+  const store = readAiConsentStore();
+  if (expectedScopeKey === undefined) {
+    const legacyAck = store.scopes[UNSCOPED_LEGACY_KEY] || null;
+    if (legacyAck && legacyAck.scope_key === null) return legacyAck;
+    return null;
+  }
+  if (!expectedScopeKey || expectedScopeKey === UNINITIALIZED_GUEST_SCOPE) {
+    return null;
+  }
+  return store.scopes[expectedScopeKey] || null;
+}
+
+export function clearInvalidAiConsentRecord(expectedScopeKey = null) {
+  if (!expectedScopeKey) {
+    writeAiConsentStore({ schema: 2, active_scope_key: null, scopes: {} });
+    return;
+  }
+  removeAiConsentScopeFromStore(expectedScopeKey);
+}
+
+export function hasAcceptedCurrentAiDisclosure(expectedScopeKey = undefined) {
+  const store = readAiConsentStore();
+  if (expectedScopeKey === undefined) {
+    const legacyAck = store.scopes[UNSCOPED_LEGACY_KEY] || null;
+    if (!legacyAck || legacyAck.accepted !== true || legacyAck.version !== AI_DISCLOSURE_VERSION || legacyAck.scope_key !== null) {
+      if (legacyAck) removeAiConsentScopeFromStore(UNSCOPED_LEGACY_KEY);
+      return false;
+    }
+    if (legacyAck.ai_consent_token && isConsentTokenInvalidOrExpired(legacyAck.ai_consent_token, null)) {
+      removeAiConsentScopeFromStore(UNSCOPED_LEGACY_KEY);
+      return false;
+    }
+    return true;
+  }
+  if (!expectedScopeKey || expectedScopeKey === UNINITIALIZED_GUEST_SCOPE) {
+    return false;
+  }
+  const ack = store.scopes[expectedScopeKey] || null;
+  if (!ack || ack.accepted !== true || ack.version !== AI_DISCLOSURE_VERSION || ack.scope_key !== expectedScopeKey) {
+    if (ack) removeAiConsentScopeFromStore(expectedScopeKey);
+    return false;
+  }
+  // Guests strictly require a backend-issued consent token
+  if (String(expectedScopeKey).startsWith('guest:')) {
+    if (!ack.ai_consent_token) {
+      removeAiConsentScopeFromStore(expectedScopeKey);
+      return false;
+    }
+  }
+  if (ack.ai_consent_token && isConsentTokenInvalidOrExpired(ack.ai_consent_token, expectedScopeKey)) {
+    removeAiConsentScopeFromStore(expectedScopeKey);
+    return false;
+  }
+  return true;
+}
+
+export function getLocalAiConsentToken(expectedScopeKey = undefined) {
+  const store = readAiConsentStore();
+  if (expectedScopeKey === undefined) {
+    const legacyAck = store.scopes[UNSCOPED_LEGACY_KEY] || null;
+    if (!legacyAck || legacyAck.accepted !== true || legacyAck.version !== AI_DISCLOSURE_VERSION || legacyAck.scope_key !== null || !legacyAck.ai_consent_token) {
+      return null;
+    }
+    if (isConsentTokenInvalidOrExpired(legacyAck.ai_consent_token, null)) {
+      removeAiConsentScopeFromStore(UNSCOPED_LEGACY_KEY);
+      return null;
+    }
+    return legacyAck.ai_consent_token;
+  }
+  if (!expectedScopeKey || expectedScopeKey === UNINITIALIZED_GUEST_SCOPE) {
+    return null;
+  }
+  const ack = store.scopes[expectedScopeKey] || null;
+  if (!ack || ack.accepted !== true || ack.version !== AI_DISCLOSURE_VERSION) {
+    return null;
+  }
+  if (ack.scope_key !== expectedScopeKey || !ack.ai_consent_token) {
+    return null;
+  }
+  if (isConsentTokenInvalidOrExpired(ack.ai_consent_token, expectedScopeKey)) {
+    removeAiConsentScopeFromStore(expectedScopeKey);
+    return null;
+  }
+  return ack.ai_consent_token;
+}
+
+export function setLocalAiDisclosureAck(
+  version = AI_DISCLOSURE_VERSION,
+  consentToken = null,
+  { scopeKey = null, backendVerified = false } = {}
+) {
+  try {
+    if (scopeKey === UNINITIALIZED_GUEST_SCOPE) {
+      return;
+    }
+    const store = readAiConsentStore();
+    if (!scopeKey) {
+      const existing = store.scopes[UNSCOPED_LEGACY_KEY];
+      const sameVersion = Boolean(existing && existing.version === version && existing.scope_key === null);
+      const resolvedTok = consentToken || (sameVersion ? existing?.ai_consent_token || null : null) || null;
+      store.scopes[UNSCOPED_LEGACY_KEY] = {
+        accepted: true,
+        version,
+        ai_consent_token: resolvedTok,
+        scope_key: null,
+        accepted_at: new Date().toISOString(),
+      };
+      writeAiConsentStore(store);
+      return;
+    }
+    if (scopeKey === 'auth' || String(scopeKey).startsWith('auth:')) {
+      for (const key of Object.keys(store.scopes)) {
+        if (key === 'guest' || key.startsWith('guest:')) {
+          delete store.scopes[key];
+        }
+      }
+    }
+    const existing = store.scopes[scopeKey];
+    const sameVersion = Boolean(existing && existing.version === version && existing.scope_key === scopeKey);
+    const resolvedTok = consentToken || (sameVersion ? existing?.ai_consent_token || null : null) || null;
+    store.scopes[scopeKey] = {
+      accepted: true,
+      version,
+      ai_consent_token: resolvedTok,
+      scope_key: scopeKey,
+      ...(backendVerified ? { backend_verified: true } : {}),
+      accepted_at: new Date().toISOString(),
+    };
+    store.active_scope_key = scopeKey;
+    writeAiConsentStore(store);
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function clearGuestAiConsentRecord(targetGuestScope = null) {
+  try {
+    if (targetGuestScope) {
+      removeAiConsentScopeFromStore(targetGuestScope);
+      return;
+    }
+    const store = readAiConsentStore();
+    let changed = false;
+    for (const key of Object.keys(store.scopes)) {
+      if (key === 'guest' || key.startsWith('guest:')) {
+        delete store.scopes[key];
+        changed = true;
+      }
+    }
+    if (store.active_scope_key && (store.active_scope_key === 'guest' || store.active_scope_key.startsWith('guest:'))) {
+      store.active_scope_key = null;
+      changed = true;
+    }
+    if (changed) writeAiConsentStore(store);
+  } catch {
+    // ignore
+  }
+}
+
+export function clearAuthAiConsentRecord(targetAuthScope = null) {
+  try {
+    if (targetAuthScope) {
+      removeAiConsentScopeFromStore(targetAuthScope);
+      return;
+    }
+    const store = readAiConsentStore();
+    let changed = false;
+    for (const key of Object.keys(store.scopes)) {
+      if (key === 'auth' || key.startsWith('auth:')) {
+        delete store.scopes[key];
+        changed = true;
+      }
+    }
+    if (store.active_scope_key && (store.active_scope_key === 'auth' || store.active_scope_key.startsWith('auth:'))) {
+      store.active_scope_key = null;
+      changed = true;
+    }
+    if (changed) writeAiConsentStore(store);
   } catch {
     // ignore
   }

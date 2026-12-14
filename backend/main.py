@@ -249,6 +249,7 @@ CORS_ALLOWED_HEADERS = [
     "X-Requested-With",
     "X-CSRF-Token",
     "X-Guest-Session-Token",
+    "X-Guest-Conversation-Token",
     "X-Guest-Session-Id",
     "X-AI-Consent-Token",
     "X-AI-Consent-Enforce",
@@ -464,6 +465,16 @@ def _extract_guest_token(http_request: Optional[Request]) -> Optional[str]:
     return None
 
 
+def _extract_guest_conversation_token(http_request: Optional[Request]) -> Optional[str]:
+    """Extracts per-conversation guest capability token when distinct from primary guest identity."""
+    if http_request is None or not hasattr(http_request, "headers"):
+        return None
+    raw = http_request.headers.get("X-Guest-Conversation-Token")
+    if isinstance(raw, str) and raw.strip():
+        return raw.strip()
+    return None
+
+
 def verify_chat_session_access(
     session_id: Optional[str],
     http_request: Optional[Request],
@@ -513,9 +524,11 @@ def verify_chat_session_access(
     # Unowned session (guest or brand-new)
     if http_request is not None:
         existing_session = session_store.get_session(session_id)
+        conv_token = _extract_guest_conversation_token(http_request)
         guest_token = _extract_guest_token(http_request)
+        capability_token = conv_token if conv_token is not None else guest_token
         if existing_session is not None:
-            if not session_store.verify_guest_session_token(session_id, guest_token):
+            if not session_store.verify_guest_session_token(session_id, capability_token):
                 raise HTTPException(
                     status_code=403,
                     detail="Access denied: valid guest session capability token required.",
@@ -818,7 +831,7 @@ def delete_chat_history(session_id: str, http_request: Request):
     # before acknowledging idempotent already-absent status (never permit anonymous/bad-bearer probes).
     token = extract_session_token(http_request)
     verified_user = auth_service.get_user_by_session_token(token) if token else None
-    guest_token = _extract_guest_token(http_request)
+    guest_token = _extract_guest_conversation_token(http_request) or _extract_guest_token(http_request)
     has_valid_guest_token_shape = bool(
         guest_token
         and len(guest_token) >= 16

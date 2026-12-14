@@ -3,8 +3,11 @@ import { getLocalTodayIsoDate } from '../utils/bookingDates.js';
 import { clearWebBookingDraft } from '../utils/bookingDraftStorage.js';
 import {
   AI_DISCLOSURE_VERSION,
+  clearAuthAiConsentRecord,
   clearGuestAiConsentRecord,
+  clearInvalidAiConsentRecord,
   getLocalAiConsentToken,
+  hasAcceptedCurrentAiDisclosure,
   setLocalAiDisclosureAck,
 } from '../utils/privacyConfig.js';
 
@@ -402,45 +405,191 @@ const client = axios.create({
   timeout: 45000, // 45s for LLM / tool chains
 });
 
-// Guest session capability store (tab-scoped sessionStorage; never logged or put in URLs)
+// Guest session capability store: single-copy localStorage (with sessionStorage fallback only if localStorage is unavailable).
+// Residual XSS note: browser-readable storage cannot prevent same-origin XSS exfiltration; see Phase 8.8.180 audit notes.
 const GUEST_TOKENS_STORAGE_KEY = 'yatra_guest_session_tokens';
+const GUEST_SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+export const MAX_GUEST_TOKEN_ENTRIES = 50;
 const memoryGuestTokens = new Map();
+let guestTokenSeqCounter = 0;
 
-const readGuestTokenMap = () => {
+const getPrimaryGuestStorage = () => {
+  if (typeof window === 'undefined') return null;
+  return window.localStorage || window.sessionStorage || null;
+};
+
+const getReadableGuestStorages = () => {
+  if (typeof window === 'undefined') return [];
+  const list = [];
+  if (window.sessionStorage) list.push(window.sessionStorage);
+  if (window.localStorage) list.push(window.localStorage);
+  return list;
+};
+
+const normalizeTokenEntry = (entry, nowMs, fallbackSeq = 0) => {
+  if (typeof entry === 'string' && entry.trim()) {
+    return {
+      token: entry.trim(),
+      expiresAt: nowMs + GUEST_SESSION_TTL_MS,
+      updatedAt: nowMs,
+      seq: fallbackSeq,
+    };
+  }
+  if (entry && typeof entry === 'object' && typeof entry.token === 'string' && entry.token.trim()) {
+    const exp = Number(entry.expiresAt);
+    const expiresAt = Number.isFinite(exp) && exp > 0 ? exp : nowMs + GUEST_SESSION_TTL_MS;
+    if (nowMs >= expiresAt) {
+      return null; // expired
+    }
+    const upd = Number(entry.updatedAt);
+    const updatedAt = Number.isFinite(upd) && upd > 0 ? upd : Math.max(0, expiresAt - GUEST_SESSION_TTL_MS);
+    const seq = Number.isFinite(Number(entry.seq)) ? Number(entry.seq) : fallbackSeq;
+    return { token: entry.token.trim(), expiresAt, updatedAt, seq };
+  }
+  return null;
+};
+
+const enforceGuestTokenMapCap = (
+  rawMap,
+  { nowMs = Date.now(), protectedSessionIds = [], maxEntries = MAX_GUEST_TOKEN_ENTRIES } = {}
+) => {
+  const validEntries = [];
+  let seqIdx = 0;
+  let wasPruned = false;
+  for (const [sid, val] of Object.entries(rawMap || {})) {
+    const norm = normalizeTokenEntry(val, nowMs, seqIdx++);
+    if (norm) {
+      validEntries.push([sid, norm]);
+    } else {
+      wasPruned = true;
+    }
+  }
+  if (validEntries.length <= maxEntries) {
+    const bounded = {};
+    for (const [sid, norm] of validEntries) {
+      bounded[sid] = norm;
+    }
+    return { bounded, wasPruned };
+  }
+
+  wasPruned = true;
+  const protectedSet = new Set(
+    (Array.isArray(protectedSessionIds) ? protectedSessionIds : [protectedSessionIds])
+      .filter((s) => typeof s === 'string' && s.trim())
+      .map((s) => s.trim())
+  );
+  const protectedList = validEntries.filter(([sid]) => protectedSet.has(sid));
+  const nonProtectedList = validEntries.filter(([sid]) => !protectedSet.has(sid));
+  const compareFreshnessDesc = ([, a], [, b]) =>
+    (Number(b.updatedAt || 0) - Number(a.updatedAt || 0)) ||
+    (Number(b.expiresAt || 0) - Number(a.expiresAt || 0)) ||
+    (Number(b.seq || 0) - Number(a.seq || 0));
+
+  protectedList.sort(compareFreshnessDesc);
+  nonProtectedList.sort(compareFreshnessDesc);
+
+  const retained = protectedList.slice(0, maxEntries);
+  const remainingSlots = Math.max(0, maxEntries - retained.length);
+  retained.push(...nonProtectedList.slice(0, remainingSlots));
+  // Preserve oldest->newest order in serialized map
+  retained.sort((a, b) => -compareFreshnessDesc(a, b));
+
+  const bounded = {};
+  for (const [sid, norm] of retained) {
+    bounded[sid] = norm;
+  }
+  return { bounded, wasPruned };
+};
+
+const readGuestTokenMap = ({ protectedSessionIds = [] } = {}) => {
+  const nowMs = Date.now();
   const merged = {};
-  if (typeof window !== 'undefined' && window.sessionStorage) {
+  let sawPrunedOrLegacy = false;
+  for (const store of getReadableGuestStorages()) {
     try {
-      const raw = window.sessionStorage.getItem(GUEST_TOKENS_STORAGE_KEY);
+      const raw = store.getItem(GUEST_TOKENS_STORAGE_KEY);
       if (raw) {
         const parsed = JSON.parse(raw);
         if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-          Object.assign(merged, parsed);
+          let idx = 0;
+          for (const [sid, val] of Object.entries(parsed)) {
+            const norm = normalizeTokenEntry(val, nowMs, idx++);
+            if (norm) {
+              merged[sid] = norm;
+              if (typeof val === 'string') sawPrunedOrLegacy = true;
+            } else {
+              sawPrunedOrLegacy = true;
+            }
+          }
         }
       }
     } catch {
-      // ignore sessionStorage parse errors
+      // ignore web storage parse errors
     }
   }
-  for (const [sid, tok] of memoryGuestTokens.entries()) {
-    merged[sid] = tok;
+  for (const [sid, val] of Array.from(memoryGuestTokens.entries())) {
+    const norm = normalizeTokenEntry(val, nowMs, 0);
+    if (norm) {
+      merged[sid] = norm;
+    } else {
+      memoryGuestTokens.delete(sid);
+      sawPrunedOrLegacy = true;
+    }
   }
-  return merged;
+  const activeSid = getActiveGuestSessionId();
+  const { bounded, wasPruned } = enforceGuestTokenMapCap(merged, {
+    nowMs,
+    protectedSessionIds: [activeSid, ...(Array.isArray(protectedSessionIds) ? protectedSessionIds : [protectedSessionIds])],
+  });
+  memoryGuestTokens.clear();
+  for (const [sid, norm] of Object.entries(bounded)) {
+    memoryGuestTokens.set(sid, norm);
+  }
+  if (sawPrunedOrLegacy || wasPruned) {
+    writeGuestTokenMap(bounded);
+  }
+  return bounded;
+};
+
+const writeGuestTokenMap = (map) => {
+  const primary = getPrimaryGuestStorage();
+  if (primary) {
+    try {
+      if (!map || Object.keys(map).length === 0) {
+        primary.removeItem(GUEST_TOKENS_STORAGE_KEY);
+      } else {
+        primary.setItem(GUEST_TOKENS_STORAGE_KEY, JSON.stringify(map));
+      }
+    } catch {
+      // ignore storage limits
+    }
+  }
+  // Remove redundant duplicate copy from secondary storage (no credential duplication)
+  if (typeof window !== 'undefined' && window.localStorage && window.sessionStorage && primary === window.localStorage) {
+    try {
+      window.sessionStorage.removeItem(GUEST_TOKENS_STORAGE_KEY);
+    } catch {
+      // ignore
+    }
+  }
 };
 
 const ACTIVE_GUEST_SID_STORAGE_KEY = 'yatra_active_guest_sid_v1';
 let activeGuestSessionId = null;
 
-const getActiveGuestSessionId = () => {
+export const getActiveGuestSessionId = () => {
   if (activeGuestSessionId) return activeGuestSessionId;
-  if (typeof window !== 'undefined' && window.sessionStorage) {
-    try {
-      const s = window.sessionStorage.getItem(ACTIVE_GUEST_SID_STORAGE_KEY);
-      if (s && s.trim()) {
-        activeGuestSessionId = s.trim();
-        return activeGuestSessionId;
+  if (typeof window !== 'undefined') {
+    for (const store of [window.localStorage, window.sessionStorage].filter(Boolean)) {
+      try {
+        const s = store.getItem(ACTIVE_GUEST_SID_STORAGE_KEY);
+        if (s && s.trim()) {
+          activeGuestSessionId = s.trim();
+          return activeGuestSessionId;
+        }
+      } catch {
+        // ignore
       }
-    } catch {
-      // ignore
     }
   }
   return null;
@@ -448,21 +597,39 @@ const getActiveGuestSessionId = () => {
 
 const setActiveGuestSessionId = (sid) => {
   activeGuestSessionId = sid ? String(sid).trim() : null;
-  if (typeof window !== 'undefined' && window.sessionStorage) {
+  const primary = getPrimaryGuestStorage();
+  if (primary) {
     try {
       if (activeGuestSessionId) {
-        window.sessionStorage.setItem(ACTIVE_GUEST_SID_STORAGE_KEY, activeGuestSessionId);
+        primary.setItem(ACTIVE_GUEST_SID_STORAGE_KEY, activeGuestSessionId);
       } else {
-        window.sessionStorage.removeItem(ACTIVE_GUEST_SID_STORAGE_KEY);
+        primary.removeItem(ACTIVE_GUEST_SID_STORAGE_KEY);
       }
+    } catch {
+      // ignore
+    }
+  }
+  if (typeof window !== 'undefined' && window.localStorage && window.sessionStorage && primary === window.localStorage) {
+    try {
+      window.sessionStorage.removeItem(ACTIVE_GUEST_SID_STORAGE_KEY);
     } catch {
       // ignore
     }
   }
 };
 
-export const ensureGuestSession = async (preferredSessionId = null) => {
-  const candidate = (preferredSessionId || getActiveGuestSessionId() || '').trim();
+export const invalidateGuestSession = (sessionId = null) => {
+  const targetSid = (sessionId || getActiveGuestSessionId() || '').trim();
+  if (!targetSid) {
+    setActiveGuestSessionId(null);
+    return;
+  }
+  clearGuestSessionToken(targetSid);
+  clearInvalidAiConsentRecord(`guest:${targetSid}`);
+};
+
+export const ensureGuestSession = async (preferredSessionId = null, { forceRefresh = false } = {}) => {
+  const candidate = forceRefresh ? '' : (preferredSessionId || getActiveGuestSessionId() || '').trim();
   if (candidate) {
     const existingTok = getGuestSessionToken(candidate);
     if (existingTok) {
@@ -470,10 +637,21 @@ export const ensureGuestSession = async (preferredSessionId = null) => {
       return { session_id: candidate, guest_session_token: existingTok };
     }
   }
-  const response = await client.post(
-    '/api/auth/guest-session',
-    candidate ? { session_id: candidate } : {}
-  );
+  let response;
+  try {
+    response = await client.post(
+      '/api/auth/guest-session',
+      candidate ? { session_id: candidate } : {}
+    );
+  } catch (err) {
+    const status = err?.response?.status ?? err?.status;
+    if (candidate && (status === 400 || status === 403 || status === 404)) {
+      invalidateGuestSession(candidate);
+      response = await client.post('/api/auth/guest-session', {});
+    } else {
+      throw err;
+    }
+  }
   const sid = response.data?.session_id;
   const tok = response.data?.guest_session_token;
   if (sid && tok) {
@@ -483,37 +661,53 @@ export const ensureGuestSession = async (preferredSessionId = null) => {
   return { session_id: sid || candidate || null, guest_session_token: tok || null };
 };
 
+export const ensureActiveGuestIdentity = () => ensureGuestSession();
+
 export const getGuestSessionToken = (sessionId) => {
   if (!sessionId) return null;
   const sid = String(sessionId).trim();
   if (!sid) return null;
   const map = readGuestTokenMap();
-  return map[sid] || null;
+  const entry = map[sid];
+  return entry?.token || null;
 };
 
-export const setGuestSessionToken = (sessionId, token) => {
+export const setGuestSessionToken = (sessionId, token, expiresAt = null) => {
   if (!sessionId || !token) return;
   const sid = String(sessionId).trim();
   const tok = String(token).trim();
   if (!sid || !tok) return;
-  memoryGuestTokens.set(sid, tok);
-  if (typeof window !== 'undefined' && window.sessionStorage) {
-    try {
-      const map = readGuestTokenMap();
-      map[sid] = tok;
-      window.sessionStorage.setItem(GUEST_TOKENS_STORAGE_KEY, JSON.stringify(map));
-    } catch {
-      // ignore storage limits
-    }
+  const nowMs = Date.now();
+  const expNum = Number(expiresAt);
+  const resolvedExp = Number.isFinite(expNum) && expNum > nowMs ? expNum : nowMs + GUEST_SESSION_TTL_MS;
+  const entry = {
+    token: tok,
+    expiresAt: resolvedExp,
+    updatedAt: nowMs,
+    seq: ++guestTokenSeqCounter,
+  };
+  const map = readGuestTokenMap({ protectedSessionIds: [sid] });
+  delete map[sid];
+  map[sid] = entry;
+  const activeSid = getActiveGuestSessionId();
+  const { bounded } = enforceGuestTokenMapCap(map, {
+    nowMs,
+    protectedSessionIds: [activeSid, sid],
+  });
+  memoryGuestTokens.clear();
+  for (const [k, v] of Object.entries(bounded)) {
+    memoryGuestTokens.set(k, v);
   }
+  writeGuestTokenMap(bounded);
 };
 
 export const clearGuestSessionToken = (sessionId = null) => {
   if (!sessionId) {
     memoryGuestTokens.clear();
-    if (typeof window !== 'undefined' && window.sessionStorage) {
+    setActiveGuestSessionId(null);
+    for (const store of getReadableGuestStorages()) {
       try {
-        window.sessionStorage.removeItem(GUEST_TOKENS_STORAGE_KEY);
+        store.removeItem(GUEST_TOKENS_STORAGE_KEY);
       } catch {
         // ignore
       }
@@ -521,15 +715,14 @@ export const clearGuestSessionToken = (sessionId = null) => {
     return;
   }
   const sid = String(sessionId).trim();
+  if (getActiveGuestSessionId() === sid) {
+    setActiveGuestSessionId(null);
+  }
+  const map = readGuestTokenMap();
   memoryGuestTokens.delete(sid);
-  if (typeof window !== 'undefined' && window.sessionStorage) {
-    try {
-      const map = readGuestTokenMap();
-      delete map[sid];
-      window.sessionStorage.setItem(GUEST_TOKENS_STORAGE_KEY, JSON.stringify(map));
-    } catch {
-      // ignore
-    }
+  if (sid in map) {
+    delete map[sid];
+    writeGuestTokenMap(map);
   }
 };
 
@@ -553,42 +746,68 @@ client.interceptors.request.use((config) => {
     }
   }
 
-  // Attach guest session capability token header for matching session_id when available
-  let resolvedGuestSid = config.data?.session_id || config.params?.session_id || config.headers?.['X-Guest-Session-Id'] || null;
-  if (config.headers && !config.headers['X-Guest-Session-Token']) {
-    if (!resolvedGuestSid && typeof config.url === 'string') {
+  const isAuthenticatedCaller = Boolean(currentToken || activeAuthUserId);
+
+  // Attach guest session capability token header only for guest callers;
+  // never leak guest identity headers on authenticated requests.
+  let effectiveGuestSid = null;
+  if (!isAuthenticatedCaller && config.headers) {
+    let conversationSid = config.data?.session_id || config.params?.session_id || null;
+    if (!conversationSid && typeof config.url === 'string') {
       const histMatch = config.url.match(/\/api\/chat\/history\/([^/?#]+)/);
       if (histMatch && histMatch[1]) {
         try {
-          resolvedGuestSid = decodeURIComponent(histMatch[1]);
+          conversationSid = decodeURIComponent(histMatch[1]);
         } catch {
-          resolvedGuestSid = histMatch[1];
+          conversationSid = histMatch[1];
         }
-      } else if (config.url.includes('/api/itineraries/guest/')) {
-        resolvedGuestSid = getActiveGuestSessionId();
+      } else if (
+        config.url.includes('/api/itineraries/guest/') ||
+        config.url.includes('/api/yatra') ||
+        config.url.includes('/api/tourism') ||
+        config.url.includes('/api/weather')
+      ) {
+        conversationSid = getActiveGuestSessionId();
       } else {
         const qIdx = config.url.indexOf('?');
         if (qIdx !== -1) {
           try {
-            resolvedGuestSid = new URLSearchParams(config.url.slice(qIdx + 1)).get('session_id');
+            conversationSid = new URLSearchParams(config.url.slice(qIdx + 1)).get('session_id');
           } catch {
             // ignore
           }
         }
       }
     }
-    const guestTok = resolvedGuestSid ? getGuestSessionToken(resolvedGuestSid) : null;
-    if (guestTok) {
-      config.headers['X-Guest-Session-Token'] = guestTok;
+    const stableGuestSid = config.headers['X-Guest-Session-Id'] || getActiveGuestSessionId() || null;
+    const stableGuestTok = stableGuestSid ? getGuestSessionToken(stableGuestSid) : null;
+    const convGuestTok =
+      conversationSid && conversationSid !== stableGuestSid
+        ? getGuestSessionToken(conversationSid)
+        : null;
+
+    effectiveGuestSid = stableGuestSid && stableGuestTok ? stableGuestSid : (conversationSid || stableGuestSid);
+    const effectiveGuestTok =
+      stableGuestSid && stableGuestTok
+        ? stableGuestTok
+        : (effectiveGuestSid ? getGuestSessionToken(effectiveGuestSid) : null);
+
+    if (!config.headers['X-Guest-Session-Token'] && effectiveGuestTok && effectiveGuestSid) {
+      config.headers['X-Guest-Session-Token'] = effectiveGuestTok;
       if (!config.headers['X-Guest-Session-Id']) {
-        config.headers['X-Guest-Session-Id'] = resolvedGuestSid;
+        config.headers['X-Guest-Session-Id'] = effectiveGuestSid;
       }
+    }
+    if (convGuestTok && !config.headers['X-Guest-Conversation-Token']) {
+      config.headers['X-Guest-Conversation-Token'] = convGuestTok;
     }
   }
 
   if (config.headers && !config.headers['X-AI-Consent-Token']) {
-    const scopeKey = currentToken ? 'auth' : (resolvedGuestSid ? `guest:${resolvedGuestSid}` : null);
-    const aiTok = getLocalAiConsentToken(scopeKey);
+    const effectiveScopeKey = isAuthenticatedCaller
+      ? (activeAuthUserId ? `auth:${activeAuthUserId}` : 'auth')
+      : (effectiveGuestSid ? `guest:${effectiveGuestSid}` : null);
+    const aiTok = effectiveScopeKey ? getLocalAiConsentToken(effectiveScopeKey) : null;
     if (aiTok) {
       config.headers['X-AI-Consent-Token'] = aiTok;
     }
@@ -597,9 +816,36 @@ client.interceptors.request.use((config) => {
   return config;
 });
 
+client.interceptors.response.use(
+  (response) => response,
+  (error) => {
+    if (error && error.response) {
+      const resData = error.response.data;
+      const detail = resData?.detail ?? null;
+      const errorCode =
+        (detail && typeof detail === 'object' ? detail.error_code : null) ||
+        resData?.error_code ||
+        null;
+      const readableMsg =
+        (detail && typeof detail === 'object' && typeof detail.message === 'string' && detail.message.trim()) ||
+        (typeof detail === 'string' && detail.trim()) ||
+        (typeof resData?.message === 'string' && resData.message.trim()) ||
+        null;
+      if (error.status === undefined) error.status = error.response.status;
+      if (error.detail === undefined) error.detail = detail;
+      if (error.errorCode === undefined && errorCode) error.errorCode = errorCode;
+      if (readableMsg && (!error.message || error.message.startsWith('Request failed with status code'))) {
+        error.message = readableMsg;
+      }
+    }
+    return Promise.reject(error);
+  }
+);
+
 // Manage session token strictly in memory (+ HttpOnly cookie on backend); NEVER store in localStorage (AUD-016)
 const LEGACY_TOKEN_KEY = 'yatra_auth_token';
 let currentToken = null;
+let activeAuthUserId = null;
 if (typeof window !== 'undefined' && window.localStorage) {
   try {
     // Actively purge any legacy localStorage auth token left by earlier builds
@@ -609,9 +855,28 @@ if (typeof window !== 'undefined' && window.localStorage) {
   }
 }
 
-export const setAuthToken = (token) => {
+export const setAuthUserContext = (userOrId = null) => {
+  const nextUid =
+    typeof userOrId === 'string'
+      ? userOrId.trim() || null
+      : String(userOrId?.user_id || '').trim() || null;
+  activeAuthUserId = nextUid;
+};
+
+export const getAuthUserId = () => activeAuthUserId;
+
+export const setAuthToken = (token, userOrId = undefined) => {
+  const prevToken = currentToken;
   currentToken = token || null;
   clearGuestAiConsentRecord();
+  if (userOrId !== undefined) {
+    setAuthUserContext(userOrId);
+  } else if (!currentToken) {
+    if (prevToken || activeAuthUserId) {
+      clearAuthAiConsentRecord();
+    }
+    activeAuthUserId = null;
+  }
   if (typeof window !== 'undefined' && window.localStorage) {
     try {
       window.localStorage.removeItem(LEGACY_TOKEN_KEY);
@@ -623,6 +888,7 @@ export const setAuthToken = (token) => {
     client.defaults.headers.common['Authorization'] = `Bearer ${currentToken}`;
   } else {
     delete client.defaults.headers.common['Authorization'];
+    clearAuthAiConsentRecord();
     clearWebBookingDraft(null, { clearAllScopes: true });
     clearGuestSessionToken();
     setActiveGuestSessionId(null);
@@ -663,13 +929,30 @@ export const streamChat = async (messageData, { onStart, onToken, onDone, onErro
   if (token) {
     headers['Authorization'] = `Bearer ${token}`;
   }
-  const guestTok = payload.session_id ? getGuestSessionToken(payload.session_id) : null;
-  if (guestTok) {
-    headers['X-Guest-Session-Token'] = guestTok;
-    headers['X-Guest-Session-Id'] = payload.session_id;
+  const isAuthenticatedCaller = Boolean(token || activeAuthUserId);
+  let consentScope = null;
+  if (isAuthenticatedCaller) {
+    consentScope = activeAuthUserId ? `auth:${activeAuthUserId}` : 'auth';
+  } else {
+    const stableGuestSid = getActiveGuestSessionId() || null;
+    const convSid = payload.session_id || null;
+    const stableGuestTok = stableGuestSid ? getGuestSessionToken(stableGuestSid) : null;
+    const effectiveGuestSid = stableGuestSid && stableGuestTok ? stableGuestSid : (convSid || stableGuestSid);
+    const effectiveGuestTok =
+      stableGuestSid && stableGuestTok
+        ? stableGuestTok
+        : (effectiveGuestSid ? getGuestSessionToken(effectiveGuestSid) : null);
+    if (effectiveGuestTok && effectiveGuestSid) {
+      headers['X-Guest-Session-Token'] = effectiveGuestTok;
+      headers['X-Guest-Session-Id'] = effectiveGuestSid;
+    }
+    const convTok = convSid && effectiveGuestSid && convSid !== effectiveGuestSid ? getGuestSessionToken(convSid) : null;
+    if (convTok) {
+      headers['X-Guest-Conversation-Token'] = convTok;
+    }
+    consentScope = effectiveGuestSid ? `guest:${effectiveGuestSid}` : null;
   }
-  const consentScope = token ? 'auth' : (payload.session_id ? `guest:${payload.session_id}` : null);
-  const aiTok = getLocalAiConsentToken(consentScope);
+  const aiTok = consentScope ? getLocalAiConsentToken(consentScope) : null;
   if (aiTok) {
     headers['X-AI-Consent-Token'] = aiTok;
   }
@@ -684,7 +967,38 @@ export const streamChat = async (messageData, { onStart, onToken, onDone, onErro
     });
 
     if (!response.ok) {
-      throw new Error(`Streaming failed: HTTP ${response.status}`);
+      let errData = null;
+      try {
+        const rawErrText = typeof response.text === 'function' ? await response.text() : '';
+        if (rawErrText) {
+          try {
+            errData = JSON.parse(rawErrText);
+          } catch {
+            errData = { detail: rawErrText };
+          }
+        } else if (typeof response.json === 'function') {
+          errData = await response.json();
+        }
+      } catch {
+        errData = null;
+      }
+      const detail = errData?.detail ?? errData ?? null;
+      const errorCode =
+        (detail && typeof detail === 'object' ? detail.error_code : null) ||
+        errData?.error_code ||
+        null;
+      const readableMsg =
+        (detail && typeof detail === 'object' && typeof detail.message === 'string' && detail.message.trim()) ||
+        (typeof detail === 'string' && detail.trim()) ||
+        (typeof errData?.message === 'string' && errData.message.trim()) ||
+        `Streaming failed: HTTP ${response.status}`;
+      const streamHttpErr = new Error(readableMsg);
+      streamHttpErr.status = response.status;
+      streamHttpErr.detail = detail;
+      streamHttpErr.errorCode = errorCode;
+      streamHttpErr.data = errData;
+      streamHttpErr.response = { status: response.status, data: errData };
+      throw streamHttpErr;
     }
 
     const reader = response.body.getReader();
@@ -794,8 +1108,14 @@ export const sendChat = async (messageData) => {
 
 export const getChatHistory = async (sessionId) => {
   if (!sessionId) return { session_id: null, messages: [] };
-  const guestTok = getGuestSessionToken(sessionId);
-  const headers = guestTok ? { 'X-Guest-Session-Token': guestTok } : undefined;
+  const isAuthenticatedCaller = Boolean(currentToken || activeAuthUserId);
+  let headers;
+  if (!isAuthenticatedCaller) {
+    const guestTok = getGuestSessionToken(sessionId);
+    if (guestTok) {
+      headers = { 'X-Guest-Session-Token': guestTok };
+    }
+  }
   const response = await client.get(`/api/chat/history/${encodeURIComponent(sessionId)}`, { headers });
   return response.data;
 };
@@ -813,6 +1133,9 @@ export const searchYatra = async (searchData) => {
       };
 
   const response = await client.post('/api/yatra/', payload);
+  if (!currentToken && !activeAuthUserId && response.data?.session_id && response.data?.guest_session_token) {
+    setGuestSessionToken(response.data.session_id, response.data.guest_session_token);
+  }
   return response.data;
 };
 
@@ -1012,14 +1335,15 @@ export const verifyOtp = async (email, otpCode, consentMeta = {}) => {
   }
   const response = await client.post('/api/auth/verify-otp', payload);
   if (response.data && response.data.session_token) {
-    setAuthToken(response.data.session_token);
+    setAuthToken(response.data.session_token, response.data.user?.user_id || null);
+    await hydrateAuthAiConsent(response.data.user, response.data.ai_disclosure_consent, { fetchIfMissing: false });
   }
   return response.data;
 };
 
 export const fetchPrivacyPolicy = async () => {
   const headers = {};
-  if (!currentToken) {
+  if (!currentToken && !activeAuthUserId) {
     const guestSid = getActiveGuestSessionId();
     const guestTok = guestSid ? getGuestSessionToken(guestSid) : null;
     if (guestSid && guestTok) {
@@ -1031,36 +1355,150 @@ export const fetchPrivacyPolicy = async () => {
   return response.data;
 };
 
-export const recordPolicyConsent = async (consentPayload = {}) => {
-  const payload = { ...consentPayload };
-  const reqHeaders = {};
-  if (!currentToken && payload.ai_disclosure_accepted) {
-    try {
-      const preferredSid =
-        payload.session_id ||
-        (payload.subject_key && payload.subject_key !== 'guest' ? payload.subject_key : null);
-      const guestSess = await ensureGuestSession(preferredSid);
-      if (guestSess?.session_id) {
-        payload.session_id = guestSess.session_id;
-        reqHeaders['X-Guest-Session-Id'] = guestSess.session_id;
-      }
-      if (guestSess?.guest_session_token) {
-        reqHeaders['X-Guest-Session-Token'] = guestSess.guest_session_token;
-      }
-    } catch {
-      // ignore if offline; server enforces session-bound consent when reachable
+export const hydrateAuthAiConsent = async (userOrId = null, directStatus = null, { fetchIfMissing = true } = {}) => {
+  const uid =
+    (typeof userOrId === 'string'
+      ? userOrId.trim()
+      : (userOrId && typeof userOrId === 'object' ? String(userOrId.user_id || '').trim() : '')) ||
+    activeAuthUserId ||
+    null;
+  if (!uid) return { hydrated: false, accepted: false };
+  const authScope = `auth:${uid}`;
+
+  if (directStatus && typeof directStatus === 'object') {
+    if (
+      directStatus.accepted === true &&
+      directStatus.version === AI_DISCLOSURE_VERSION &&
+      (!directStatus.user_id || directStatus.user_id === uid)
+    ) {
+      setLocalAiDisclosureAck(AI_DISCLOSURE_VERSION, null, {
+        scopeKey: authScope,
+        backendVerified: true,
+      });
+      return { hydrated: true, accepted: true, version: AI_DISCLOSURE_VERSION, scopeKey: authScope };
+    }
+    if (directStatus.accepted === false) {
+      clearAuthAiConsentRecord(authScope);
+      return { hydrated: true, accepted: false, scopeKey: authScope };
     }
   }
-  const response = await client.post('/api/auth/consent', payload, { headers: reqHeaders });
-  const saved = response.data?.consent;
-  if (saved?.ai_consent_token) {
-    const resolvedSid = saved.session_id || payload.session_id || null;
-    const scopeKey = currentToken ? 'auth' : (resolvedSid ? `guest:${resolvedSid}` : null);
-    setLocalAiDisclosureAck(
-      saved.ai_disclosure_version || AI_DISCLOSURE_VERSION,
-      saved.ai_consent_token,
-      { scopeKey }
+
+  if (!fetchIfMissing) {
+    return { hydrated: false, accepted: hasAcceptedCurrentAiDisclosure(authScope), scopeKey: authScope };
+  }
+
+  try {
+    const policy = await fetchPrivacyPolicy();
+    const statusObj = policy?.ai_disclosure_consent;
+    const latest = policy?.latest_consent;
+    const accepted = Boolean(
+      (statusObj?.accepted === true && statusObj?.version === AI_DISCLOSURE_VERSION) ||
+      (latest?.ai_disclosure_accepted === true && latest?.ai_disclosure_version === AI_DISCLOSURE_VERSION)
     );
+    if (accepted) {
+      setLocalAiDisclosureAck(AI_DISCLOSURE_VERSION, null, {
+        scopeKey: authScope,
+        backendVerified: true,
+      });
+      return { hydrated: true, accepted: true, version: AI_DISCLOSURE_VERSION, scopeKey: authScope };
+    }
+    if (statusObj || (policy && 'latest_consent' in policy)) {
+      clearAuthAiConsentRecord(authScope);
+      return { hydrated: true, accepted: false, scopeKey: authScope };
+    }
+  } catch {
+    // Non-fatal if /privacy-policy is unavailable or unmocked; keep existing valid scoped state
+  }
+  return { hydrated: false, accepted: hasAcceptedCurrentAiDisclosure(authScope), scopeKey: authScope };
+};
+
+export const recordPolicyConsent = async (consentPayload = {}) => {
+  const payload = { ...consentPayload };
+  const explicitUserId = payload.user_id || activeAuthUserId || null;
+  if ('user_id' in payload) {
+    delete payload.user_id;
+  }
+  const reqHeaders = {};
+  const isAuthenticatedCaller = Boolean(currentToken || explicitUserId);
+  if (!isAuthenticatedCaller && payload.ai_disclosure_accepted) {
+    const preferredSid =
+      payload.session_id ||
+      getActiveGuestSessionId() ||
+      (payload.subject_key && payload.subject_key !== 'guest' ? payload.subject_key : null);
+    const guestSess = await ensureGuestSession(preferredSid);
+    if (!guestSess?.session_id || !guestSess?.guest_session_token) {
+      const sessErr = new Error('Unable to establish an active guest session to record AI disclosure consent.');
+      sessErr.status = 403;
+      sessErr.errorCode = 'GUEST_SESSION_REQUIRED';
+      throw sessErr;
+    }
+    payload.session_id = guestSess.session_id;
+    reqHeaders['X-Guest-Session-Id'] = guestSess.session_id;
+    reqHeaders['X-Guest-Session-Token'] = guestSess.guest_session_token;
+  }
+  let response;
+  try {
+    response = await client.post('/api/auth/consent', payload, { headers: reqHeaders });
+  } catch (consentErr) {
+    const status = consentErr?.response?.status ?? consentErr?.status;
+    const errCode = consentErr?.response?.data?.detail?.error_code || consentErr?.errorCode;
+    if (
+      !isAuthenticatedCaller &&
+      payload.ai_disclosure_accepted &&
+      status === 403 &&
+      (errCode === 'GUEST_SESSION_REQUIRED' || errCode === 'GUEST_SESSION_INVALID')
+    ) {
+      if (payload.session_id) {
+        invalidateGuestSession(payload.session_id);
+      }
+      const freshGuest = await ensureGuestSession(null, { forceRefresh: true });
+      if (!freshGuest?.session_id || !freshGuest?.guest_session_token) {
+        throw consentErr;
+      }
+      payload.session_id = freshGuest.session_id;
+      reqHeaders['X-Guest-Session-Id'] = freshGuest.session_id;
+      reqHeaders['X-Guest-Session-Token'] = freshGuest.guest_session_token;
+      response = await client.post('/api/auth/consent', payload, { headers: reqHeaders });
+    } else {
+      throw consentErr;
+    }
+  }
+  const saved = response.data?.consent;
+  if (!saved || response.data?.status === 'error') {
+    throw new Error(response.data?.message || 'Unable to confirm AI disclosure consent persistence.');
+  }
+  const savedVersion = saved.ai_disclosure_version || AI_DISCLOSURE_VERSION;
+  if (payload.ai_disclosure_accepted && savedVersion !== AI_DISCLOSURE_VERSION) {
+    throw new Error('Server returned an outdated AI disclosure version.');
+  }
+
+  if (payload.ai_disclosure_accepted) {
+    if (isAuthenticatedCaller) {
+      const targetUid = saved.user_id || explicitUserId || activeAuthUserId || null;
+      if (explicitUserId && saved.user_id && saved.user_id !== explicitUserId) {
+        throw new Error('Consent response did not match the signed-in account.');
+      }
+      if (targetUid) {
+        activeAuthUserId = targetUid;
+      }
+      const authScope = targetUid ? `auth:${targetUid}` : 'auth';
+      setLocalAiDisclosureAck(savedVersion, saved.ai_consent_token || null, {
+        scopeKey: authScope,
+      });
+    } else {
+      const resolvedSid = saved.session_id || payload.session_id || null;
+      if (!saved.ai_consent_token || !resolvedSid || (payload.session_id && saved.session_id && saved.session_id !== payload.session_id)) {
+        throw new Error('Guest AI disclosure consent did not return a valid session-bound token.');
+      }
+      setActiveGuestSessionId(resolvedSid);
+      setLocalAiDisclosureAck(savedVersion, saved.ai_consent_token, {
+        scopeKey: `guest:${resolvedSid}`,
+      });
+    }
+  } else if (saved.ai_consent_token) {
+    const resolvedSid = saved.session_id || payload.session_id || null;
+    const scopeKey = isAuthenticatedCaller ? (activeAuthUserId ? `auth:${activeAuthUserId}` : 'auth') : (resolvedSid ? `guest:${resolvedSid}` : null);
+    setLocalAiDisclosureAck(savedVersion, saved.ai_consent_token, { scopeKey });
   }
   return response.data;
 };
@@ -1081,6 +1519,12 @@ export const deleteUserAccount = async ({
 
 export const getAuthMe = async () => {
   const response = await client.get('/api/auth/me');
+  if (response.data?.authenticated && response.data?.user?.user_id) {
+    setAuthUserContext(response.data.user.user_id);
+    await hydrateAuthAiConsent(response.data.user, response.data.ai_disclosure_consent, { fetchIfMissing: false });
+  } else if (response.data && response.data.authenticated === false) {
+    setAuthUserContext(null);
+  }
   return response.data;
 };
 
@@ -1475,5 +1919,13 @@ export default {
   fetchBookingPdf,
   setAuthToken,
   getAuthToken,
+  setAuthUserContext,
+  getAuthUserId,
+  getActiveGuestSessionId,
+  ensureActiveGuestIdentity,
+  invalidateGuestSession,
+  hydrateAuthAiConsent,
 };
+
+export { client };
 

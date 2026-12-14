@@ -152,3 +152,24 @@ def build_safe_content_disposition(
 
     return f'attachment; filename="{ascii_filename}"; filename*=UTF-8\'\'{ascii_filename}'
 
+
+def resolve_optional_consent_caller(http_request, payload_session_id: str | None = None):
+    """Extracts optional authenticated user and guest session_id for backend consent checks."""
+    fallback_sid = payload_session_id.strip() if isinstance(payload_session_id, str) and payload_session_id.strip() else None
+    if http_request is None:
+        return None, fallback_sid
+    from backend.routes.auth import extract_session_token
+    from agents import auth_service as auth_mod
+
+    hdrs = getattr(http_request, "headers", {}) or {}
+    auth_hdr = hdrs.get("Authorization") or hdrs.get("authorization")
+    cookie_tok = http_request.cookies.get("yatra_auth_session") if hasattr(http_request, "cookies") else None
+    tok = extract_session_token(http_request, auth_hdr, cookie_tok)
+    svc = auth_mod.auth_service
+    user = svc.get_user_by_session_token(tok) if tok else None
+    if user:
+        return user, None
+    hdr_sid = hdrs.get("X-Guest-Session-Id")
+    header_sid = hdr_sid.strip() if isinstance(hdr_sid, str) and hdr_sid.strip() else None
+    return None, header_sid or fallback_sid
+

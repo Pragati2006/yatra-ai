@@ -123,6 +123,25 @@ function createComponentHarness({ apiOverrides = {} } = {}) {
     updateItineraryMemberRole: async () => ({}),
     revokeItineraryMember: async () => ({}),
     revokeItineraryInvite: async () => ({}),
+    ensureGuestSession: async (preferredSid = null) => ({
+      session_id: preferredSid || 'guest-stub-90',
+      guest_session_token: 'gst-stub-90',
+    }),
+    recordPolicyConsent: async (payload = {}) => {
+      const privMod = loadModule(path.join(SRC_DIR, 'utils', 'privacyConfig.js'));
+      const sid = payload.session_id || 'guest-stub-90';
+      const tok = 'stub-ai-consent-tok-90';
+      await privMod.setMobileAiDisclosureAck(privMod.AI_DISCLOSURE_VERSION, tok, { scopeKey: `guest:${sid}` });
+      return {
+        status: 'success',
+        consent: {
+          consent_id: 'cns-stub-90',
+          session_id: sid,
+          ai_disclosure_version: privMod.AI_DISCLOSURE_VERSION,
+          ai_consent_token: tok,
+        },
+      };
+    },
     ...apiOverrides,
   };
 

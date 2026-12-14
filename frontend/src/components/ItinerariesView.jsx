@@ -41,13 +41,17 @@ import {
   generateAuthenticatedItinerary,
   previewGuestItineraryEdit,
   recordPolicyConsent,
+  ensureGuestSession,
+  getActiveGuestSessionId,
 } from '../services/api';
 import {
   AI_DISCLOSURE_VERSION,
   DEFAULT_PRIVACY_BUNDLE,
+  buildAiConsentScope,
+  clearInvalidAiConsentRecord,
   hasAcceptedCurrentAiDisclosure,
-  setLocalAiDisclosureAck,
 } from '../utils/privacyConfig';
+import { extractAiConsentRequiredError } from '../utils/chatErrorRecovery';
 import { useLanguage } from '../i18n/LanguageContext';
 
 const GUEST_ITINERARY_SESSION_KEY = 'yatra_guest_itinerary_session';
@@ -280,6 +284,8 @@ export default function ItinerariesView({
   const [editError, setEditError] = useState(null);
   const [showAiDisclosureModal, setShowAiDisclosureModal] = useState(false);
   const [aiDisclosureChecked, setAiDisclosureChecked] = useState(false);
+  const [aiDisclosureError, setAiDisclosureError] = useState('');
+  const [aiDisclosureBusy, setAiDisclosureBusy] = useState(false);
   const [pendingAiAction, setPendingAiAction] = useState(null);
 
   // Collaboration / Sharing panel state
@@ -414,11 +420,15 @@ export default function ItinerariesView({
     }
   }, [postAuthItineraryHandoff, user, loadList, onPostAuthHandoffConsumed]);
 
-  const handleGenerateGuestItinerary = async (e) => {
+  const resolveActiveConsentScope = () =>
+    buildAiConsentScope({
+      user,
+      sessionId: !user ? (getActiveGuestSessionId() || null) : null,
+    });
+
+  const handleGenerateGuestItinerary = async (e, { bypassAiAck = false, explicitParams = null } = {}) => {
     if (e?.preventDefault) e.preventDefault();
-    setGeneratingGuest(true);
-    setError(null);
-    const params = {
+    const params = explicitParams || {
       title: `${guestDestination.trim() || 'Vaishno Devi Yatra'} (${Number(guestDuration) || 4} Days)`,
       destination: guestDestination.trim() || 'Shri Mata Vaishno Devi Shrine',
       origin: guestOrigin.trim() || 'New Delhi',
@@ -427,12 +437,33 @@ export default function ItinerariesView({
       travellers_count: Math.max(1, Number(guestPax) || 2),
       budget: guestBudget ? Number(guestBudget) : undefined,
       pace: guestPace,
+      ...(!user && getActiveGuestSessionId() ? { session_id: getActiveGuestSessionId() } : {}),
     };
+    const expectedScope = resolveActiveConsentScope();
+    if (params.use_ai && !bypassAiAck && !hasAcceptedCurrentAiDisclosure(expectedScope)) {
+      setPendingAiAction({ kind: 'generateGuest', params });
+      setAiDisclosureError('');
+      setAiDisclosureChecked(false);
+      setShowAiDisclosureModal(true);
+      return;
+    }
+
+    setGeneratingGuest(true);
+    setError(null);
     let generatedData = null;
     try {
       const res = await generateGuestItinerary(params);
       generatedData = res?.itinerary || null;
-    } catch {
+    } catch (genErr) {
+      const consentErr = extractAiConsentRequiredError(genErr);
+      if (consentErr) {
+        clearInvalidAiConsentRecord(expectedScope);
+        setPendingAiAction({ kind: 'generateGuest', params });
+        setAiDisclosureError('');
+        setAiDisclosureChecked(false);
+        setShowAiDisclosureModal(true);
+        return;
+      }
       generatedData = buildLocalFallbackGuestItinerary(params);
     } finally {
       setGeneratingGuest(false);
@@ -465,26 +496,44 @@ export default function ItinerariesView({
     }
   };
 
-  const handleCreateItinerary = async (e) => {
-    e.preventDefault();
+  const handleCreateItinerary = async (e, { bypassAiAck = false, explicitGenParams = null } = {}) => {
+    if (e?.preventDefault) e.preventDefault();
+    const expectedScope = resolveActiveConsentScope();
     if (!user) {
+      const params = explicitGenParams || {
+        title: createTitle.trim() || 'Sacred Vaishno Devi Yatra',
+        destination: 'Shri Mata Vaishno Devi Shrine',
+        origin: guestOrigin || 'New Delhi',
+        start_date: createStartDate || undefined,
+        duration_days: Math.max(1, Math.min(30, Number(createDays) || 4)),
+        travellers_count: Math.max(1, Number(createPax) || 2),
+        pace: guestPace,
+        ...(getActiveGuestSessionId() ? { session_id: getActiveGuestSessionId() } : {}),
+      };
+      if (params.use_ai && !bypassAiAck && !hasAcceptedCurrentAiDisclosure(expectedScope)) {
+        setPendingAiAction({ kind: 'createGuest', params });
+        setAiDisclosureError('');
+        setAiDisclosureChecked(false);
+        setShowAiDisclosureModal(true);
+        return;
+      }
       setShowCreateModal(false);
       setGeneratingGuest(true);
       try {
-        const params = {
-          title: createTitle.trim() || 'Sacred Vaishno Devi Yatra',
-          destination: 'Shri Mata Vaishno Devi Shrine',
-          origin: guestOrigin || 'New Delhi',
-          start_date: createStartDate || undefined,
-          duration_days: Math.max(1, Math.min(30, Number(createDays) || 4)),
-          travellers_count: Math.max(1, Number(createPax) || 2),
-          pace: guestPace,
-        };
         let data = null;
         try {
           const res = await generateGuestItinerary(params);
           data = res?.itinerary;
-        } catch {
+        } catch (guestCreateErr) {
+          const consentErr = extractAiConsentRequiredError(guestCreateErr);
+          if (consentErr) {
+            clearInvalidAiConsentRecord(expectedScope);
+            setPendingAiAction({ kind: 'createGuest', params });
+            setAiDisclosureError('');
+            setAiDisclosureChecked(false);
+            setShowAiDisclosureModal(true);
+            return;
+          }
           data = buildLocalFallbackGuestItinerary(params);
         }
         const rec = makeGuestRecord(data, 0, 0);
@@ -497,33 +546,52 @@ export default function ItinerariesView({
       }
       return;
     }
-    const dur = Math.max(1, Math.min(30, Number(createDays) || 4));
-    const paxVal = Math.max(1, Number(createPax) || 2);
-    const cleanTitle = createTitle.trim() || 'Sacred Vaishno Devi Yatra';
+    const dur = Math.max(1, Math.min(30, Number(explicitGenParams?.duration_days ?? createDays) || 4));
+    const paxVal = Math.max(1, Number(explicitGenParams?.travellers_count ?? createPax) || 2);
+    const cleanTitle = explicitGenParams?.title || createTitle.trim() || 'Sacred Vaishno Devi Yatra';
+    const genParams = explicitGenParams || {
+      title: cleanTitle,
+      destination: 'Shri Mata Vaishno Devi Shrine',
+      origin: guestOrigin || 'New Delhi',
+      start_date: createStartDate || undefined,
+      duration_days: dur,
+      travellers_count: paxVal,
+      pace: guestPace || 'balanced',
+      save: true,
+    };
+
+    if (genParams.use_ai && !bypassAiAck && !hasAcceptedCurrentAiDisclosure(expectedScope)) {
+      setPendingAiAction({ kind: 'createAuth', params: genParams });
+      setAiDisclosureError('');
+      setAiDisclosureChecked(false);
+      setShowAiDisclosureModal(true);
+      return;
+    }
 
     setLoading(true);
     setError(null);
     try {
-      const genParams = {
-        title: cleanTitle,
-        destination: 'Shri Mata Vaishno Devi Shrine',
-        origin: guestOrigin || 'New Delhi',
-        start_date: createStartDate || undefined,
-        duration_days: dur,
-        travellers_count: paxVal,
-        pace: guestPace || 'balanced',
-        save: true,
-      };
       let res = null;
       try {
         res = await generateAuthenticatedItinerary(genParams);
       } catch (genErr) {
+        const consentErr = extractAiConsentRequiredError(genErr);
+        if (consentErr) {
+          clearInvalidAiConsentRecord(expectedScope);
+          setPendingAiAction({ kind: 'createAuth', params: genParams });
+          setAiDisclosureError('');
+          setAiDisclosureChecked(false);
+          setShowAiDisclosureModal(true);
+          return;
+        }
         if (genErr?.response?.status && genErr.response.status !== 404) throw genErr;
         let fallbackPayload = null;
         try {
           const gRes = await generateGuestItinerary(genParams);
           fallbackPayload = gRes?.itinerary;
-        } catch {
+        } catch (gFallbackErr) {
+          const gConsentErr = extractAiConsentRequiredError(gFallbackErr);
+          if (gConsentErr) throw gFallbackErr;
           fallbackPayload = buildLocalFallbackGuestItinerary(genParams);
         }
         res = await upsertItinerary({
@@ -541,7 +609,20 @@ export default function ItinerariesView({
         setSelectedDetail(res.itinerary);
       }
     } catch (err) {
-      setError(err?.response?.data?.detail || 'Could not create itinerary.');
+      const consentErr = extractAiConsentRequiredError(err);
+      if (consentErr) {
+        clearInvalidAiConsentRecord(expectedScope);
+        setPendingAiAction({ kind: 'createAuth', params: genParams });
+        setAiDisclosureError('');
+        setAiDisclosureChecked(false);
+        setShowAiDisclosureModal(true);
+        return;
+      }
+      setError(
+        typeof err?.detail === 'string'
+          ? err.detail
+          : err?.detail?.message || err?.message || 'Could not create itinerary.'
+      );
     } finally {
       setLoading(false);
     }
@@ -618,12 +699,15 @@ export default function ItinerariesView({
     return { operation: editOp };
   };
 
-  const triggerPreview = async (explicitPayload = null, { bypassAiAck = false } = {}) => {
+  const triggerPreview = async (explicitPayload = null, { bypassAiAck = false, overrideGuestSessionId = null } = {}) => {
     if (!selectedDetail) return;
     const payload = explicitPayload || buildCurrentEditPayload();
+    const activeGuestSid = overrideGuestSessionId || selectedDetail?.session_id || getActiveGuestSessionId() || null;
+    const expectedScope = resolveActiveConsentScope();
     const usesGroqAi = payload.operation === 'regenerate_day' && payload.use_ai !== false;
-    if (usesGroqAi && !bypassAiAck && !hasAcceptedCurrentAiDisclosure(user ? 'auth' : null)) {
+    if (usesGroqAi && !bypassAiAck && !hasAcceptedCurrentAiDisclosure(expectedScope)) {
       setPendingAiAction({ kind: 'preview', payload });
+      setAiDisclosureError('');
       setAiDisclosureChecked(false);
       setShowAiDisclosureModal(true);
       return;
@@ -634,13 +718,18 @@ export default function ItinerariesView({
     try {
       if (selectedDetail.is_guest || !user) {
         try {
-          const res = await previewGuestItineraryEdit(selectedDetail.data, payload);
+          const guestPayload = activeGuestSid ? { ...payload, session_id: activeGuestSid } : payload;
+          const res = await previewGuestItineraryEdit(selectedDetail.data, guestPayload);
           setPreviewData(res.preview);
           setPendingPayload(payload);
         } catch (guestErr) {
-          const gDetail = guestErr?.response?.data?.detail;
-          if (guestErr?.response?.status === 403 && gDetail?.error_code === 'AI_DISCLOSURE_CONSENT_REQUIRED') {
+          if (
+            extractAiConsentRequiredError(guestErr) ||
+            guestErr?.response?.data?.detail?.error_code === 'AI_DISCLOSURE_CONSENT_REQUIRED'
+          ) {
+            clearInvalidAiConsentRecord(expectedScope);
             setPendingAiAction({ kind: 'preview', payload });
+            setAiDisclosureError('');
             setAiDisclosureChecked(false);
             setShowAiDisclosureModal(true);
             return;
@@ -687,13 +776,15 @@ export default function ItinerariesView({
       setPreviewData(res.preview);
       setPendingPayload(payload);
     } catch (err) {
-      const detail = err?.response?.data?.detail;
-      if (err?.response?.status === 403 && detail?.error_code === 'AI_DISCLOSURE_CONSENT_REQUIRED') {
+      if (extractAiConsentRequiredError(err)) {
+        clearInvalidAiConsentRecord(expectedScope);
         setPendingAiAction({ kind: 'preview', payload });
+        setAiDisclosureError('');
         setAiDisclosureChecked(false);
         setShowAiDisclosureModal(true);
         return;
       }
+      const detail = err?.detail ?? err?.response?.data?.detail;
       setEditError(typeof detail === 'string' ? detail : detail?.message || 'Unable to compute edit preview.');
     } finally {
       setEditBusy(false);
@@ -2202,51 +2293,106 @@ export default function ItinerariesView({
               />
               <span>{DEFAULT_PRIVACY_BUNDLE.ai_disclosure.acknowledgment_label}</span>
             </label>
+            {aiDisclosureError && (
+              <div
+                role="alert"
+                data-testid="itinerary-ai-disclosure-error"
+                style={{ background: '#FEF2F2', border: '1px solid #FECACA', color: '#991B1B', borderRadius: '8px', padding: '0.55rem 0.75rem', fontSize: '0.78rem', fontWeight: 600, marginBottom: '0.85rem' }}
+              >
+                {aiDisclosureError}
+              </div>
+            )}
             <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px' }}>
               <button
                 type="button"
                 data-testid="itinerary-ai-disclosure-cancel-btn"
+                disabled={aiDisclosureBusy}
                 onClick={() => {
                   setShowAiDisclosureModal(false);
                   setPendingAiAction(null);
                   setAiDisclosureChecked(false);
+                  setAiDisclosureError('');
                 }}
-                style={{ background: '#FFFFFF', border: '1px solid #D1D5DB', borderRadius: '8px', padding: '6px 14px', fontWeight: 700, cursor: 'pointer' }}
+                style={{ background: '#FFFFFF', border: '1px solid #D1D5DB', borderRadius: '8px', padding: '6px 14px', fontWeight: 700, cursor: aiDisclosureBusy ? 'not-allowed' : 'pointer' }}
               >
                 Cancel
               </button>
               <button
                 type="button"
                 data-testid="itinerary-ai-disclosure-accept-btn"
-                disabled={!aiDisclosureChecked}
+                disabled={!aiDisclosureChecked || aiDisclosureBusy}
                 onClick={async () => {
-                  let consentToken = null;
+                  if (aiDisclosureBusy) return;
+                  setAiDisclosureError('');
+                  setAiDisclosureBusy(true);
+                  let boundSid = !user ? (getActiveGuestSessionId() || null) : null;
                   try {
+                    if (!user) {
+                      const gs = await ensureGuestSession(boundSid);
+                      if (gs?.session_id) {
+                        boundSid = gs.session_id;
+                      }
+                      if (!boundSid) {
+                        throw new Error('Unable to initialize a guest session for consent verification.');
+                      }
+                    }
                     const cRes = await recordPolicyConsent({
                       ai_disclosure_accepted: true,
                       ai_disclosure_version: AI_DISCLOSURE_VERSION,
-                      session_id: !user ? (selectedDetail?.session_id || undefined) : undefined,
+                      user_id: user?.user_id || undefined,
+                      session_id: !user ? boundSid : undefined,
                       scope: 'external_ai_groq',
                     });
-                    consentToken = cRes?.consent?.ai_consent_token || null;
-                    const boundSid = cRes?.consent?.session_id || selectedDetail?.session_id || null;
-                    setLocalAiDisclosureAck(AI_DISCLOSURE_VERSION, consentToken, {
-                      scopeKey: user ? 'auth' : (boundSid ? `guest:${boundSid}` : null),
-                    });
-                  } catch {
-                    setLocalAiDisclosureAck(AI_DISCLOSURE_VERSION, null);
-                  }
-                  const actionToRun = pendingAiAction;
-                  setShowAiDisclosureModal(false);
-                  setPendingAiAction(null);
-                  setAiDisclosureChecked(false);
-                  if (actionToRun?.kind === 'preview' && actionToRun.payload) {
-                    triggerPreview(actionToRun.payload, { bypassAiAck: true });
+                    if (!user) {
+                      boundSid = cRes?.consent?.session_id || boundSid;
+                      if (!cRes?.consent?.ai_consent_token || !boundSid) {
+                        throw new Error('Guest AI disclosure consent did not return a valid session token.');
+                      }
+                    }
+                    const actionToRun = pendingAiAction;
+                    setShowAiDisclosureModal(false);
+                    setPendingAiAction(null);
+                    setAiDisclosureChecked(false);
+                    setAiDisclosureError('');
+                    if (actionToRun?.kind === 'preview' && actionToRun.payload) {
+                      await triggerPreview(actionToRun.payload, { bypassAiAck: true });
+                    } else if (actionToRun?.kind === 'generateGuest' && actionToRun.params) {
+                      await handleGenerateGuestItinerary(null, {
+                        bypassAiAck: true,
+                        explicitParams: {
+                          ...actionToRun.params,
+                          ...(!user && !actionToRun.params.session_id && boundSid ? { session_id: boundSid } : {}),
+                        },
+                      });
+                    } else if (actionToRun?.kind === 'createGuest' && actionToRun.params) {
+                      await handleCreateItinerary(null, {
+                        bypassAiAck: true,
+                        explicitGenParams: {
+                          ...actionToRun.params,
+                          ...(!actionToRun.params.session_id && boundSid ? { session_id: boundSid } : {}),
+                        },
+                      });
+                    } else if (actionToRun?.kind === 'createAuth' && actionToRun.params) {
+                      await handleCreateItinerary(null, {
+                        bypassAiAck: true,
+                        explicitGenParams: actionToRun.params,
+                      });
+                    }
+                  } catch (persistErr) {
+                    const msg =
+                      (typeof persistErr?.detail?.message === 'string' && persistErr.detail.message.trim()) ||
+                      (typeof persistErr?.message === 'string' && persistErr.message.trim() && !persistErr.message.startsWith('Request failed')
+                        ? persistErr.message.trim()
+                        : '') ||
+                      'Could not save AI disclosure consent. Please check your connection and retry.';
+                    setAiDisclosureError(msg);
+                  } finally {
+                    setAiDisclosureBusy(false);
                   }
                 }}
-                style={{ background: aiDisclosureChecked ? '#58111A' : '#D1D5DB', color: '#FFFFFF', border: 'none', borderRadius: '8px', padding: '6px 16px', fontWeight: 800, cursor: aiDisclosureChecked ? 'pointer' : 'not-allowed' }}
+                style={{ background: aiDisclosureChecked && !aiDisclosureBusy ? '#58111A' : '#D1D5DB', color: '#FFFFFF', border: 'none', borderRadius: '8px', padding: '6px 16px', fontWeight: 800, cursor: aiDisclosureChecked && !aiDisclosureBusy ? 'pointer' : 'not-allowed' }}
               >
-                Accept &amp; Continue
+                {aiDisclosureBusy ? 'Saving...' : 'Accept & Continue'}
               </button>
             </div>
           </div>

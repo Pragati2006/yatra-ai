@@ -625,13 +625,23 @@ def process_weather_message(user_text, current_request=None):
             )
             for l in w.get("locations", [])
         ])
+        disclaimer_text = str(w.get("disclaimer") or "").strip()
+        fallback_footer = (
+            f"\n\n_{disclaimer_text}_"
+            if (
+                is_fallback_src
+                and disclaimer_text
+                and disclaimer_text != weather.MOUNTAIN_WEATHER_DISCLAIMER
+            )
+            else ""
+        )
         reply = (
             "🙏 **Jai Mata Di! Pilgrimage Trek Weather Guidance & Comparison:**\n\n"
             f"{loc_bullets}\n\n"
             f"• **Elevation & Climate Comparison:** {comp.get('summary_text', '')}\n"
             f"• **Data Source:** {src_label}\n"
-            f"• **Pilgrim Advisory:** {advisory}\n\n"
-            f"_{w.get('disclaimer', weather.MOUNTAIN_WEATHER_DISCLAIMER)}_"
+            f"• **Pilgrim Advisory:** {advisory}"
+            f"{fallback_footer}"
         )
     elif "bhawan" in q_canon:
         elev_val = w.get('elevation_m', 1585)

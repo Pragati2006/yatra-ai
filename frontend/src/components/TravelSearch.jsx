@@ -20,19 +20,25 @@ import {
   SlidersHorizontal,
   ChevronDown,
   ChevronUp,
+  Lock,
 } from 'lucide-react';
 import InteractiveDatePicker from './common/InteractiveDatePicker';
+import RegionCityPickerModal from './common/RegionCityPickerModal';
+import {
+  KATRA_FIXED_DESTINATION,
+  SUPPORTED_ORIGIN_REGIONS,
+} from '../utils/transportCatalog';
 import { getFieldStatusMeta } from '../utils/bookingHandoff';
 import { useLanguage } from '../i18n/LanguageContext';
 
-const POPULAR_HUBS = [
-  'Delhi', 'Jammu', 'Mumbai', 'Ahmedabad', 'Amritsar', 
-  'Srinagar', 'Surat', 'Bhopal', 'Haridwar', 'Kolkata',
-  'Chandigarh', 'Jaipur', 'Lucknow', 'Patna', 'Pune',
-  'Palampur', 'Mandi', 'Dharamshala', 'Una', 'Reasi', 'Udhampur', 'Bangalore'
-];
-
-export default function TravelSearch({ onSearch, loading = false, initialValues = {} }) {
+export default function TravelSearch({
+  onSearch,
+  loading = false,
+  initialValues = {},
+  nonKatraHandoff = null,
+  onAcceptKatraHandoff = null,
+  onOpenTransportForHandoff = null,
+}) {
   const { t } = useLanguage();
   const todayISO = (() => {
     const d = new Date();
@@ -43,6 +49,7 @@ export default function TravelSearch({ onSearch, loading = false, initialValues 
   })();
 
   const [origin, setOrigin] = useState(initialValues.origin || '');
+  const [showOriginPicker, setShowOriginPicker] = useState(false);
   const [startDate, setStartDate] = useState(initialValues.startDate || initialValues.start_date || todayISO);
   const [showDatePicker, setShowDatePicker] = useState(false);
   const [pax, setPax] = useState(initialValues.pax || 2);
@@ -342,9 +349,16 @@ export default function TravelSearch({ onSearch, loading = false, initialValues 
       return;
     }
 
+    if (nonKatraHandoff?.destination) {
+      setValidationError(
+        `Please choose "Continue with Katra Pilgrimage" to proceed with Katra booking, or open Transport Search for ${nonKatraHandoff.destination}.`
+      );
+      return;
+    }
+
+    const cleanOrigin = String(origin || '').trim();
     const effectiveTransportSelected = Boolean(includeTransport && !ownVehicle);
     const effectiveHotelSelected = Boolean(includeHotel);
-    const cleanOrigin = String(origin || '').trim();
 
     const bAmt = budgetAmount ? parseFloat(budgetAmount) : null;
     const bType = budgetType || 'total';
@@ -365,7 +379,7 @@ export default function TravelSearch({ onSearch, loading = false, initialValues 
       transportStr = ' with self-arranged transport';
     }
 
-    let hotelStr = includeHotel ? `, ${accommodationPreference} stay` : ', without hotel (self-arranged accommodation)';
+    let hotelStr = effectiveHotelSelected ? `, ${accommodationPreference} stay` : ', without hotel (self-arranged accommodation)';
 
     const originPhrase = cleanOrigin ? ` from ${cleanOrigin}` : '';
     const queryText = `Plan a trip for ${pax} people${originPhrase} travelling to Katra on ${startDate} for ${duration} days with ${category}${transportStr}${budgetStr}, ${travelStyle} pace${hotelStr}, mobility: ${mobilityPreference}`;
@@ -373,6 +387,7 @@ export default function TravelSearch({ onSearch, loading = false, initialValues 
     onSearch({
       queryText,
       origin: cleanOrigin,
+      destination: KATRA_FIXED_DESTINATION,
       startDate,
       returnDate,
       return_date: returnDate,
@@ -428,6 +443,61 @@ export default function TravelSearch({ onSearch, loading = false, initialValues 
         </span>
       </div>
 
+      {nonKatraHandoff?.destination && (
+        <div
+          data-testid="booking-non-katra-handoff-notice"
+          style={{
+            background: '#FFF7ED',
+            border: '1.5px solid #FDBA74',
+            borderRadius: '12px',
+            padding: '12px 14px',
+            marginBottom: '1.1rem',
+            color: '#9A3412',
+          }}
+        >
+          <div style={{ fontWeight: 800, fontSize: '0.88rem', marginBottom: '4px', display: 'flex', alignItems: 'center', gap: '6px' }}>
+            <AlertCircle size={16} />
+            <span>Katra-Only Guided Pilgrimage Booking</span>
+          </div>
+          <p style={{ margin: '0 0 10px 0', fontSize: '0.8rem', lineHeight: 1.5, color: '#7C2D12' }}>
+            Your handed-off request targets <b>{nonKatraHandoff.destination}</b>. Guided Shrine Pass, Darshan slot, and hotel booking currently support <b>Katra (Shri Mata Vaishno Devi)</b> only.
+            {nonKatraHandoff.origin ? ` Your departure city (${nonKatraHandoff.origin}) and trip dates are preserved.` : ''}
+          </p>
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px' }}>
+            <button
+              type="button"
+              data-testid="confirm-katra-handoff-btn"
+              onClick={() => onAcceptKatraHandoff?.()}
+              className="btn btn-primary"
+              style={{ fontSize: '0.78rem', padding: '6px 14px' }}
+            >
+              Continue with Katra Pilgrimage
+            </button>
+            {onOpenTransportForHandoff && (
+              <button
+                type="button"
+                data-testid="open-transport-for-non-katra-btn"
+                onClick={() =>
+                  onOpenTransportForHandoff({
+                    ...nonKatraHandoff,
+                    origin: nonKatraHandoff.origin || origin,
+                    travelDate:
+                      startDate ||
+                      nonKatraHandoff.travelDate ||
+                      nonKatraHandoff.startDate ||
+                      null,
+                  })
+                }
+                className="btn btn-outline"
+                style={{ fontSize: '0.78rem', padding: '6px 14px', background: '#FFFFFF', color: '#54152D', borderColor: '#A3826C' }}
+              >
+                Explore Transport to {nonKatraHandoff.destination}
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
       <form onSubmit={handleSubmit}>
         <div style={{
           display: 'grid',
@@ -437,24 +507,71 @@ export default function TravelSearch({ onSearch, loading = false, initialValues 
         }}>
           {/* Origin */}
           <div>
-            <label htmlFor="travel-origin" style={{ display: 'flex', alignItems: 'center', gap: '5px', fontSize: '0.78rem', fontWeight: 700, color: 'var(--burgundy)', marginBottom: '4px' }}>
-              <MapPin size={14} /> {t('booking.originLabel', 'Departure City')}{(!includeTransport || ownVehicle) ? ' (Optional)' : ' *'}
-              {renderFieldStatusPill('origin')}
-            </label>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '4px', gap: '6px' }}>
+              <label htmlFor="travel-origin" style={{ display: 'flex', alignItems: 'center', gap: '5px', fontSize: '0.78rem', fontWeight: 700, color: 'var(--burgundy)', margin: 0 }}>
+                <MapPin size={14} /> {t('booking.originLabel', 'Departure City')}{(!includeTransport || ownVehicle) ? ' (Optional)' : ' *'}
+                {renderFieldStatusPill('origin')}
+              </label>
+              <button
+                type="button"
+                data-testid="booking-origin-region-picker-btn"
+                onClick={() => setShowOriginPicker(true)}
+                style={{
+                  background: '#F7F1EB',
+                  border: '1px solid #A3826C',
+                  borderRadius: '999px',
+                  color: '#54152D',
+                  fontSize: '0.68rem',
+                  fontWeight: 700,
+                  padding: '2px 8px',
+                  cursor: 'pointer',
+                  whiteSpace: 'nowrap',
+                }}
+              >
+                Browse Regions ▾
+              </button>
+            </div>
             <input
               id="travel-origin"
               type="text"
-              list="popular-hubs-list"
               value={origin}
               onChange={(e) => setOrigin(e.target.value)}
-              placeholder="e.g. Delhi, Mandi, Palampur, Reasi, Pune..."
+              placeholder="Select by region or type origin..."
               style={{ padding: '0.55rem 0.75rem', width: '100%', boxSizing: 'border-box' }}
             />
-            <datalist id="popular-hubs-list">
-              {POPULAR_HUBS.map((h) => (
-                <option key={h} value={h} />
-              ))}
-            </datalist>
+          </div>
+
+          {/* Fixed Sacred Destination (Katra Only) */}
+          <div>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '4px', gap: '6px' }}>
+              <label style={{ display: 'flex', alignItems: 'center', gap: '5px', fontSize: '0.78rem', fontWeight: 700, color: 'var(--burgundy)', margin: 0 }}>
+                <Compass size={14} /> {t('booking.destinationLabel', 'Pilgrimage Destination')}
+              </label>
+            </div>
+            <div
+              data-testid="booking-fixed-katra-destination"
+              aria-readonly="true"
+              style={{
+                width: '100%',
+                padding: '0.55rem 0.75rem',
+                background: '#F7F1EB',
+                border: '1px solid #DFCFC1',
+                borderRadius: '8px',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: '8px',
+                color: '#54152D',
+                fontWeight: 700,
+                fontSize: '0.88rem',
+                boxSizing: 'border-box',
+              }}
+            >
+              <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                {KATRA_FIXED_DESTINATION}
+              </span>
+              <Lock size={14} color="#A3826C" style={{ flexShrink: 0 }} title="Fixed pilgrimage destination" />
+            </div>
           </div>
 
           {/* Travel Date */}
@@ -1201,7 +1318,7 @@ export default function TravelSearch({ onSearch, loading = false, initialValues 
           }}>
             <Clock size={15} color="var(--burgundy)" />
             <span>
-              Calculated Return: <b>{returnDate}</b> ({duration} Days / {Math.max(1, duration - 1)} Nights) • Destination: <b>Katra (Shri Mata Vaishno Devi)</b>
+              Calculated Return: <b>{returnDate}</b> ({duration} Days / {Math.max(1, duration - 1)} Nights) • Destination: <b>{KATRA_FIXED_DESTINATION}</b>
             </span>
           </div>
         )}
@@ -1210,9 +1327,16 @@ export default function TravelSearch({ onSearch, loading = false, initialValues 
         <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
           <button
             type="submit"
-            disabled={loading}
+            disabled={loading || Boolean(nonKatraHandoff?.destination)}
             className="btn btn-primary"
-            style={{ padding: '0.75rem 2rem', fontSize: '0.92rem', display: 'inline-flex', alignItems: 'center', gap: '8px' }}
+            style={{
+              padding: '0.75rem 2rem',
+              fontSize: '0.92rem',
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '8px',
+              opacity: (loading || Boolean(nonKatraHandoff?.destination)) ? 0.65 : 1,
+            }}
           >
             {loading ? t('common.loading', 'Searching Verified Options...') : (
               <>
@@ -1222,6 +1346,19 @@ export default function TravelSearch({ onSearch, loading = false, initialValues 
           </button>
         </div>
       </form>
+
+      <RegionCityPickerModal
+        isOpen={showOriginPicker}
+        title="Select Departure Origin"
+        selectedValue={origin}
+        regionGroups={SUPPORTED_ORIGIN_REGIONS}
+        allowCustomEntry={true}
+        searchPlaceholder="Search city, region, or station/airport code..."
+        modalTestId="booking-origin-picker-modal"
+        searchTestId="booking-origin-search-input"
+        onSelect={(chosenCity) => setOrigin(chosenCity)}
+        onClose={() => setShowOriginPicker(false)}
+      />
     </div>
   );
 }

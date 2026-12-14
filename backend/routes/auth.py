@@ -382,7 +382,17 @@ def verify_otp_endpoint(payload: VerifyOTPRequest, request: Request, response: R
         )
 
     # Set secure HttpOnly cookie for browser sessions (omit for native mobile Bearer clients)
+    from agents.privacy_service import AI_DISCLOSURE_VERSION
     token = res.get("session_token")
+    authed_user = res.get("user") if isinstance(res, dict) else None
+    authed_uid = authed_user.get("user_id") if isinstance(authed_user, dict) else None
+    if authed_uid and isinstance(res, dict):
+        has_ai_consent = auth_service.user_has_current_ai_disclosure_consent(authed_uid, AI_DISCLOSURE_VERSION)
+        res["ai_disclosure_consent"] = {
+            "accepted": bool(has_ai_consent),
+            "version": AI_DISCLOSURE_VERSION if has_ai_consent else None,
+            "user_id": authed_uid,
+        }
     client_platform = (request.headers.get("X-Client-Platform") or "").strip().lower()
     if token and client_platform != "android-react-native":
         is_sec = is_cookie_secure(request)
@@ -424,10 +434,17 @@ def get_current_user_endpoint(
             "user": None,
         }
 
+    from agents.privacy_service import AI_DISCLOSURE_VERSION
+    has_ai_consent = auth_service.user_has_current_ai_disclosure_consent(user.get("user_id"), AI_DISCLOSURE_VERSION)
     return {
         "status": "authenticated",
         "authenticated": True,
         "user": user,
+        "ai_disclosure_consent": {
+            "accepted": bool(has_ai_consent),
+            "version": AI_DISCLOSURE_VERSION if has_ai_consent else None,
+            "user_id": user.get("user_id"),
+        },
     }
 
 
@@ -813,7 +830,7 @@ def get_privacy_policy_endpoint(
     Unauthenticated guests receive consent status strictly for their own verified guest session
     (requiring a valid X-Guest-Session-Token) and can never enumerate arbitrary user IDs.
     """
-    from agents.privacy_service import get_privacy_policy_bundle
+    from agents.privacy_service import AI_DISCLOSURE_VERSION, get_privacy_policy_bundle
     from agents import session_store
 
     bundle = get_privacy_policy_bundle()
@@ -821,8 +838,16 @@ def get_privacy_policy_endpoint(
     user = auth_service.get_user_by_session_token(token) if token else None
 
     latest_consent = None
+    ai_disclosure_consent = {"accepted": False, "version": None}
+    guest_session_valid = None
     if user:
         latest_consent = auth_service.get_latest_policy_consent(user_id=user["user_id"])
+        has_ai = auth_service.user_has_current_ai_disclosure_consent(user["user_id"], AI_DISCLOSURE_VERSION)
+        ai_disclosure_consent = {
+            "accepted": bool(has_ai),
+            "version": AI_DISCLOSURE_VERSION if has_ai else None,
+            "user_id": user["user_id"],
+        }
     else:
         hdr_sid = (request.headers.get("X-Guest-Session-Id") or "").strip() if hasattr(request, "headers") else ""
         guest_tok = (request.headers.get("X-Guest-Session-Token") or "").strip() if hasattr(request, "headers") else ""
@@ -830,16 +855,29 @@ def get_privacy_policy_endpoint(
         if not candidate_sid and subject_key and str(subject_key).strip().startswith("guest_session:"):
             candidate_sid = str(subject_key).strip()[len("guest_session:"):].strip()
         if candidate_sid and guest_tok and session_store.verify_guest_session_token(candidate_sid, guest_tok):
+            guest_session_valid = True
             latest_consent = auth_service.get_latest_policy_consent(
                 user_id=None,
                 subject_key=f"guest_session:{candidate_sid}",
             )
+            has_guest_ai = auth_service.guest_has_current_ai_disclosure_consent(candidate_sid, AI_DISCLOSURE_VERSION)
+            ai_disclosure_consent = {
+                "accepted": bool(has_guest_ai),
+                "version": AI_DISCLOSURE_VERSION if has_guest_ai else None,
+                "session_id": candidate_sid,
+            }
+        elif candidate_sid:
+            guest_session_valid = False
 
-    return {
+    out = {
         "status": "success",
         "privacy": bundle,
         "latest_consent": latest_consent,
+        "ai_disclosure_consent": ai_disclosure_consent,
     }
+    if guest_session_valid is not None:
+        out["guest_session_valid"] = guest_session_valid
+    return out
 
 
 @router.post("/guest-session")

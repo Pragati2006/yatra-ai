@@ -82,6 +82,7 @@ CITY_ALIASES = {
     "shimla": "Shimla",
     "dharamshala": "Dharamshala",
     "manali": "Manali",
+    "mandi": "Mandi",
     "dehradun": "Dehradun",
     "haridwar": "Haridwar",
     "rishikesh": "Rishikesh",

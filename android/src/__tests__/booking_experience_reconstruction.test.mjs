@@ -96,19 +96,36 @@ describe('Phase 8.8.31 — Complete Booking Experience Reconstruction Android Su
     assert.equal(perPerson, 7819);
   });
 
-  it('6. Authentication gate and My Bookings view are integrated', () => {
+  it('6. Centralized Authentication gate, OTP services, and My Bookings view are integrated', () => {
     const bookingScreenPath = path.join(root, 'android/src/screens/BookingScreen.jsx');
-    const content = fs.readFileSync(bookingScreenPath, 'utf8');
+    const authScreenPath = path.join(root, 'android/src/screens/AuthScreen.jsx');
+    const authContextPath = path.join(root, 'android/src/context/AuthContext.jsx');
+    const apiPath = path.join(root, 'android/src/services/api.js');
 
-    // Verify Auth Gate
-    assert.match(content, /Sign In Required for Confirmation|Authenticated User Account/);
-    assert.match(content, /requestOtp/);
-    assert.match(content, /verifyOtp/);
+    const bookingContent = fs.readFileSync(bookingScreenPath, 'utf8');
+    const authScreenContent = fs.readFileSync(authScreenPath, 'utf8');
+    const authContextContent = fs.readFileSync(authContextPath, 'utf8');
+    const apiContent = fs.readFileSync(apiPath, 'utf8');
 
-    // Verify My Bookings
-    assert.match(content, /My Bookings/);
-    assert.match(content, /getSavedBookings/);
-    assert.match(content, /saveBooking/);
+    // BookingScreen protects confirmation behind authenticated user check and delegates to AuthScreen
+    assert.match(bookingContent, /if \(!currentUser\)/);
+    assert.match(bookingContent, /Authentication Required/);
+    assert.match(bookingContent, /Sign In with Email OTP/);
+    assert.match(bookingContent, /navigation\.navigate\('Auth'/);
+    assert.match(bookingContent, /useAuth/);
+
+    // Centralized OTP request/verification lives in AuthScreen + api.js + AuthContext
+    assert.match(authScreenContent, /requestOtp/);
+    assert.match(authScreenContent, /verifyOtp/);
+    assert.match(authScreenContent, /signInWithUser/);
+    assert.match(apiContent, /export const requestOtp\s*=/);
+    assert.match(apiContent, /export const verifyOtp\s*=/);
+    assert.match(authContextContent, /export function useAuth\(/);
+
+    // My Bookings & persistence remain integrated in BookingScreen
+    assert.match(bookingContent, /My Bookings/);
+    assert.match(bookingContent, /getSavedBookings/);
+    assert.match(bookingContent, /saveBooking/);
   });
 
   it('7. Master Trishul/Lotus visual identity is unified across assets and components', () => {

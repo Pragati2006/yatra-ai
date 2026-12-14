@@ -7,6 +7,7 @@
  */
 
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { Buffer } from 'buffer';
 
 export const PRIVACY_POLICY_VERSION = '2026-12-05-v1';
 export const TERMS_VERSION = '2026-12-05-v1';
@@ -16,97 +17,323 @@ export const ACCOUNT_DELETION_PHRASE = 'DELETE MY ACCOUNT';
 const AI_ACK_KEY = '@yatra_ai_external_disclosure_ack_v1';
 const POLICY_ACK_KEY = '@yatra_privacy_policy_ack_v1';
 
-let inMemoryAiAck = null;
+export const UNINITIALIZED_GUEST_SCOPE = 'guest:__uninitialized__';
 
-export async function hasAcceptedCurrentAiDisclosure(expectedScopeKey = null) {
-  const matchesScope = (ack) => {
-    if (!ack || ack.accepted !== true || ack.version !== AI_DISCLOSURE_VERSION) return false;
-    if (expectedScopeKey && ack.scope_key !== expectedScopeKey) return false;
-    return true;
-  };
-  if (matchesScope(inMemoryAiAck)) {
-    return true;
+let inMemoryConsentStore = null;
+
+function emptyMobileConsentStore() {
+  return { schema: 2, active_scope_key: null, scopes: {} };
+}
+
+async function readMobileConsentStore() {
+  if (inMemoryConsentStore && inMemoryConsentStore.schema === 2) {
+    return {
+      schema: 2,
+      active_scope_key: inMemoryConsentStore.active_scope_key || null,
+      scopes: { ...(inMemoryConsentStore.scopes || {}) },
+    };
   }
   try {
     const raw = await AsyncStorage.getItem(AI_ACK_KEY);
-    if (!raw) return false;
+    if (!raw) {
+      inMemoryConsentStore = emptyMobileConsentStore();
+      return emptyMobileConsentStore();
+    }
     const parsed = JSON.parse(raw);
-    if (matchesScope(parsed)) {
-      inMemoryAiAck = parsed;
-      return true;
+    if (parsed && typeof parsed === 'object' && parsed.schema === 2 && parsed.scopes && typeof parsed.scopes === 'object') {
+      inMemoryConsentStore = {
+        schema: 2,
+        active_scope_key: parsed.active_scope_key || null,
+        scopes: { ...parsed.scopes },
+      };
+      return {
+        schema: 2,
+        active_scope_key: inMemoryConsentStore.active_scope_key,
+        scopes: { ...inMemoryConsentStore.scopes },
+      };
+    }
+    // Safe migration from single-slot format: keep ONLY explicitly scoped, current-version entries
+    const scopeKey = typeof parsed?.scope_key === 'string' && parsed.scope_key.trim() ? parsed.scope_key.trim() : null;
+    if (scopeKey && parsed?.accepted === true && parsed?.version === AI_DISCLOSURE_VERSION) {
+      const migrated = {
+        schema: 2,
+        active_scope_key: scopeKey,
+        scopes: { [scopeKey]: parsed },
+      };
+      inMemoryConsentStore = migrated;
+      return { schema: 2, active_scope_key: scopeKey, scopes: { [scopeKey]: parsed } };
     }
   } catch {
     // ignore storage read error
+  }
+  inMemoryConsentStore = emptyMobileConsentStore();
+  return emptyMobileConsentStore();
+}
+
+async function writeMobileConsentStore(store) {
+  const cleanScopes = store?.scopes && typeof store.scopes === 'object' ? { ...store.scopes } : {};
+  const next = {
+    schema: 2,
+    active_scope_key: store?.active_scope_key || null,
+    scopes: cleanScopes,
+  };
+  if (Object.keys(cleanScopes).length === 0) {
+    inMemoryConsentStore = emptyMobileConsentStore();
+    try {
+      await AsyncStorage.removeItem(AI_ACK_KEY);
+    } catch {
+      // ignore
+    }
+    return;
+  }
+  inMemoryConsentStore = next;
+  try {
+    await AsyncStorage.setItem(AI_ACK_KEY, JSON.stringify(next));
+  } catch {
+    // ignore storage write error
+  }
+}
+
+async function removeMobileConsentScope(scopeKey) {
+  if (!scopeKey) return;
+  const store = await readMobileConsentStore();
+  if (scopeKey in store.scopes) {
+    delete store.scopes[scopeKey];
+    if (store.active_scope_key === scopeKey) {
+      store.active_scope_key = null;
+    }
+    await writeMobileConsentStore(store);
+  }
+}
+
+function decodeConsentTokenPayload(token) {
+  if (!token || typeof token !== 'string' || !token.includes('.')) return null;
+  const b64Part = token.trim().split('.', 1)[0];
+  if (!b64Part) return null;
+  try {
+    const padded = b64Part.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - (b64Part.length % 4)) % 4);
+    const jsonStr = Buffer.from(padded, 'base64').toString('utf8');
+    const parsed = JSON.parse(jsonStr);
+    if (!parsed || typeof parsed !== 'object' || !parsed.ver || !parsed.exp) {
+      return null;
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+function isConsentTokenInvalidOrExpired(token, expectedScopeKey = null) {
+  const parsed = decodeConsentTokenPayload(token);
+  if (!parsed) return false;
+  if (parsed.ver !== AI_DISCLOSURE_VERSION) return true;
+  const expMs = Date.parse(String(parsed.exp));
+  if (!Number.isFinite(expMs) || Date.now() > expMs) return true;
+  if (expectedScopeKey && String(expectedScopeKey).startsWith('guest:')) {
+    const expectedSid = String(expectedScopeKey).slice('guest:'.length);
+    if (!parsed.sid || parsed.uid || parsed.sid !== expectedSid) return true;
+  } else if (expectedScopeKey && String(expectedScopeKey).startsWith('auth:')) {
+    const expectedUid = String(expectedScopeKey).slice('auth:'.length);
+    if (parsed.sid || !parsed.uid || parsed.uid !== expectedUid) return true;
   }
   return false;
 }
 
-export async function getMobileAiConsentToken(expectedScopeKey = null) {
-  const matchesToken = (ack) => {
-    if (!ack || ack.accepted !== true || ack.version !== AI_DISCLOSURE_VERSION || !ack.ai_consent_token) {
+export function buildAiConsentScope({ user = null, userId = null, sessionId = null } = {}) {
+  const uid = String(userId || user?.user_id || '').trim();
+  if (uid) return `auth:${uid}`;
+  const sid = String(sessionId || '').trim();
+  if (sid) return `guest:${sid}`;
+  return UNINITIALIZED_GUEST_SCOPE;
+}
+
+export function extractAiConsentRequiredError(err) {
+  if (!err || typeof err !== 'object') return null;
+  const status = err.status ?? err.response?.status ?? null;
+  const detail = err.detail ?? err.data?.detail ?? err.response?.data?.detail ?? null;
+  const errorCode =
+    err.errorCode ||
+    (detail && typeof detail === 'object' ? detail.error_code : null) ||
+    err.data?.error_code ||
+    null;
+
+  if (status !== 403 || errorCode !== 'AI_DISCLOSURE_CONSENT_REQUIRED') {
+    return null;
+  }
+  const message =
+    (detail && typeof detail === 'object' && typeof detail.message === 'string' && detail.message.trim()) ||
+    (typeof err.message === 'string' && err.message.trim() && !err.message.trim().startsWith('{') ? err.message.trim() : '') ||
+    'External AI processing disclosure (Groq) must be accepted before using AI-backed features.';
+  const requiredVersion =
+    (detail && typeof detail === 'object' && detail.required_version) || null;
+  return {
+    status: 403,
+    errorCode: 'AI_DISCLOSURE_CONSENT_REQUIRED',
+    requiredVersion,
+    message,
+    detail,
+  };
+}
+
+export async function clearInvalidMobileAiConsentRecord(expectedScopeKey = null) {
+  if (!expectedScopeKey) {
+    await writeMobileConsentStore(emptyMobileConsentStore());
+    return;
+  }
+  await removeMobileConsentScope(expectedScopeKey);
+}
+
+export async function clearAuthMobileAiConsentRecord(targetAuthScope = null) {
+  if (targetAuthScope) {
+    await removeMobileConsentScope(targetAuthScope);
+    return;
+  }
+  const store = await readMobileConsentStore();
+  let changed = false;
+  for (const key of Object.keys(store.scopes)) {
+    if (key === 'auth' || key.startsWith('auth:')) {
+      delete store.scopes[key];
+      changed = true;
+    }
+  }
+  if (store.active_scope_key && (store.active_scope_key === 'auth' || store.active_scope_key.startsWith('auth:'))) {
+    store.active_scope_key = null;
+    changed = true;
+  }
+  if (changed) {
+    await writeMobileConsentStore(store);
+  }
+}
+
+const UNSCOPED_LEGACY_KEY = '__unscoped_legacy__';
+
+export async function hasAcceptedCurrentAiDisclosure(expectedScopeKey = undefined) {
+  const store = await readMobileConsentStore();
+  if (expectedScopeKey === undefined) {
+    const legacyAck = store.scopes[UNSCOPED_LEGACY_KEY] || null;
+    if (!legacyAck || legacyAck.accepted !== true || legacyAck.version !== AI_DISCLOSURE_VERSION || legacyAck.scope_key !== null) {
+      if (legacyAck) await removeMobileConsentScope(UNSCOPED_LEGACY_KEY);
       return false;
     }
-    if (expectedScopeKey && ack.scope_key !== expectedScopeKey) return false;
-    return true;
-  };
-  if (matchesToken(inMemoryAiAck)) {
-    return inMemoryAiAck.ai_consent_token;
-  }
-  try {
-    const raw = await AsyncStorage.getItem(AI_ACK_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw);
-    if (matchesToken(parsed)) {
-      inMemoryAiAck = parsed;
-      return parsed.ai_consent_token;
+    if (legacyAck.ai_consent_token && isConsentTokenInvalidOrExpired(legacyAck.ai_consent_token, null)) {
+      await removeMobileConsentScope(UNSCOPED_LEGACY_KEY);
+      return false;
     }
-  } catch {
-    // ignore storage read error
+    return true;
   }
-  return null;
+  if (!expectedScopeKey || expectedScopeKey === UNINITIALIZED_GUEST_SCOPE) {
+    return false;
+  }
+  const ack = store.scopes[expectedScopeKey] || null;
+  if (!ack || ack.accepted !== true || ack.version !== AI_DISCLOSURE_VERSION || ack.scope_key !== expectedScopeKey) {
+    if (ack) await removeMobileConsentScope(expectedScopeKey);
+    return false;
+  }
+  if (String(expectedScopeKey).startsWith('guest:') && !ack.ai_consent_token) {
+    await removeMobileConsentScope(expectedScopeKey);
+    return false;
+  }
+  if (ack.ai_consent_token && isConsentTokenInvalidOrExpired(ack.ai_consent_token, expectedScopeKey)) {
+    await removeMobileConsentScope(expectedScopeKey);
+    return false;
+  }
+  return true;
+}
+
+export async function getMobileAiConsentToken(expectedScopeKey = undefined) {
+  const store = await readMobileConsentStore();
+  if (expectedScopeKey === undefined) {
+    const legacyAck = store.scopes[UNSCOPED_LEGACY_KEY] || null;
+    if (!legacyAck || legacyAck.accepted !== true || legacyAck.version !== AI_DISCLOSURE_VERSION || legacyAck.scope_key !== null || !legacyAck.ai_consent_token) {
+      return null;
+    }
+    if (isConsentTokenInvalidOrExpired(legacyAck.ai_consent_token, null)) {
+      await removeMobileConsentScope(UNSCOPED_LEGACY_KEY);
+      return null;
+    }
+    return legacyAck.ai_consent_token;
+  }
+  if (!expectedScopeKey || expectedScopeKey === UNINITIALIZED_GUEST_SCOPE) {
+    return null;
+  }
+  const ack = store.scopes[expectedScopeKey] || null;
+  if (!ack || ack.accepted !== true || ack.version !== AI_DISCLOSURE_VERSION || ack.scope_key !== expectedScopeKey || !ack.ai_consent_token) {
+    return null;
+  }
+  if (isConsentTokenInvalidOrExpired(ack.ai_consent_token, expectedScopeKey)) {
+    await removeMobileConsentScope(expectedScopeKey);
+    return null;
+  }
+  return ack.ai_consent_token;
 }
 
 export async function setMobileAiDisclosureAck(
   version = AI_DISCLOSURE_VERSION,
   consentToken = null,
-  { scopeKey = null } = {}
+  { scopeKey = null, backendVerified = false } = {}
 ) {
-  const sameScope = !scopeKey || inMemoryAiAck?.scope_key === scopeKey;
-  const existingToken =
-    inMemoryAiAck?.version === version && sameScope ? inMemoryAiAck?.ai_consent_token || null : null;
-  const resolvedScope =
-    scopeKey ||
-    (inMemoryAiAck?.version === version ? inMemoryAiAck?.scope_key || null : null);
+  if (scopeKey === UNINITIALIZED_GUEST_SCOPE) {
+    return null;
+  }
+  const store = await readMobileConsentStore();
+  if (!scopeKey) {
+    const existing = store.scopes[UNSCOPED_LEGACY_KEY];
+    const sameScope = Boolean(existing && existing.version === version && existing.scope_key === null);
+    const existingToken = sameScope ? existing?.ai_consent_token || null : null;
+    const payload = {
+      accepted: true,
+      version,
+      ai_consent_token: consentToken || existingToken || null,
+      scope_key: null,
+      accepted_at: new Date().toISOString(),
+    };
+    store.scopes[UNSCOPED_LEGACY_KEY] = payload;
+    await writeMobileConsentStore(store);
+    return payload;
+  }
+  if (scopeKey === 'auth' || String(scopeKey).startsWith('auth:')) {
+    for (const key of Object.keys(store.scopes)) {
+      if (key === 'guest' || key.startsWith('guest:')) {
+        delete store.scopes[key];
+      }
+    }
+  }
+  const existing = store.scopes[scopeKey];
+  const sameScope = Boolean(existing && existing.version === version && existing.scope_key === scopeKey);
+  const existingToken = sameScope ? existing?.ai_consent_token || null : null;
   const payload = {
     accepted: true,
     version,
     ai_consent_token: consentToken || existingToken || null,
-    scope_key: resolvedScope,
+    scope_key: scopeKey,
+    ...(backendVerified ? { backend_verified: true } : {}),
     accepted_at: new Date().toISOString(),
   };
-  inMemoryAiAck = payload;
-  try {
-    await AsyncStorage.setItem(AI_ACK_KEY, JSON.stringify(payload));
-  } catch {
-    // ignore storage write error
-  }
+  store.scopes[scopeKey] = payload;
+  store.active_scope_key = scopeKey;
+  await writeMobileConsentStore(store);
   return payload;
 }
 
-export async function clearGuestMobileAiConsentRecord() {
-  if (!inMemoryAiAck || !inMemoryAiAck.scope_key || String(inMemoryAiAck.scope_key).startsWith('guest')) {
-    inMemoryAiAck = null;
+export async function clearGuestMobileAiConsentRecord(targetGuestScope = null) {
+  if (targetGuestScope) {
+    await removeMobileConsentScope(targetGuestScope);
+    return;
   }
-  try {
-    const raw = await AsyncStorage.getItem(AI_ACK_KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw);
-      if (!parsed?.scope_key || String(parsed.scope_key).startsWith('guest')) {
-        await AsyncStorage.removeItem(AI_ACK_KEY);
-      }
+  const store = await readMobileConsentStore();
+  let changed = false;
+  for (const key of Object.keys(store.scopes)) {
+    if (key === 'guest' || key.startsWith('guest:')) {
+      delete store.scopes[key];
+      changed = true;
     }
-  } catch {
-    // ignore
+  }
+  if (store.active_scope_key && (store.active_scope_key === 'guest' || store.active_scope_key.startsWith('guest:'))) {
+    store.active_scope_key = null;
+    changed = true;
+  }
+  if (changed) {
+    await writeMobileConsentStore(store);
   }
 }
 
@@ -132,7 +359,7 @@ export async function setMobilePolicyConsentAck({
 }
 
 export async function clearMobileConsentRecords() {
-  inMemoryAiAck = null;
+  inMemoryConsentStore = emptyMobileConsentStore();
   try {
     await AsyncStorage.multiRemove([AI_ACK_KEY, POLICY_ACK_KEY]);
   } catch {

@@ -35,18 +35,22 @@ import {
   deleteItineraryById,
   acceptItineraryInvite,
   getAuthMe,
+  getMobileGuestSessionId,
   subscribeAuthInvalidation,
   generateGuestItinerary,
   generateAuthenticatedItinerary,
   getGuestItinerarySession,
   setGuestItinerarySession,
   recordPolicyConsent,
+  ensureGuestSession,
 } from '../services/api';
 import {
   AI_DISCLOSURE_VERSION,
   DEFAULT_PRIVACY_BUNDLE,
+  buildAiConsentScope,
+  clearInvalidMobileAiConsentRecord,
+  extractAiConsentRequiredError,
   hasAcceptedCurrentAiDisclosure,
-  setMobileAiDisclosureAck,
 } from '../utils/privacyConfig';
 import {
   validateGuestItineraryForm,
@@ -106,6 +110,8 @@ export default function ItinerariesScreen({ navigation }) {
   const [guestError, setGuestError] = useState(null);
   const [aiDisclosureVisible, setAiDisclosureVisible] = useState(false);
   const [aiAckChecked, setAiAckChecked] = useState(false);
+  const [aiDisclosureError, setAiDisclosureError] = useState('');
+  const [aiDisclosureBusy, setAiDisclosureBusy] = useState(false);
   const [pendingAiGenerate, setPendingAiGenerate] = useState(null);
   const isMountedRef = useRef(true);
 
@@ -217,7 +223,7 @@ export default function ItinerariesScreen({ navigation }) {
     });
   };
 
-  const handleGenerateGuest = async (overrideParams = null, { bypassAiAck = false } = {}) => {
+  const handleGenerateGuest = async (overrideParams = null, { bypassAiAck = false, overrideGuestSessionId = null } = {}) => {
     if (generatingGuest) return;
     setGuestError(null);
 
@@ -240,10 +246,23 @@ export default function ItinerariesScreen({ navigation }) {
       params = buildGuestItineraryRequest(validation.normalized);
     }
 
+    const guestIdentitySid =
+      overrideGuestSessionId ||
+      (typeof getMobileGuestSessionId === 'function' ? await getMobileGuestSessionId().catch(() => null) : null) ||
+      null;
+    if (guestIdentitySid && !params?.session_id) {
+      params = { ...params, session_id: guestIdentitySid };
+    }
+    const expectedScope = buildAiConsentScope({
+      user: null,
+      sessionId: guestIdentitySid,
+    });
+
     if (params?.use_ai && !bypassAiAck) {
-      const acked = await hasAcceptedCurrentAiDisclosure();
+      const acked = await hasAcceptedCurrentAiDisclosure(expectedScope);
       if (!acked) {
         setPendingAiGenerate({ kind: 'guest', params });
+        setAiDisclosureError('');
         setAiAckChecked(false);
         setAiDisclosureVisible(true);
         return;
@@ -260,6 +279,14 @@ export default function ItinerariesScreen({ navigation }) {
       handleOpenGuestDraft(generated, false);
     } catch (err) {
       if (!isMountedRef.current) return;
+      if (extractAiConsentRequiredError(err)) {
+        await clearInvalidMobileAiConsentRecord(expectedScope);
+        setPendingAiGenerate({ kind: 'guest', params });
+        setAiDisclosureError('');
+        setAiAckChecked(false);
+        setAiDisclosureVisible(true);
+        return;
+      }
       setGuestError(formatItineraryGenerationError(err));
     } finally {
       if (isMountedRef.current) {
@@ -268,19 +295,28 @@ export default function ItinerariesScreen({ navigation }) {
     }
   };
 
-  const handleCreate = async () => {
-    const modalValidation = validateCreateItineraryModal({
-      title: newTitle,
-      days: newDays,
-      pax: newPax,
-      startDate: newStartDate,
-    });
-    if (!modalValidation.valid) {
-      setCreateFieldErrors(modalValidation.errors);
-      return;
+  const handleCreate = async ({ bypassAiAck = false, explicitGenParams = null } = {}) => {
+    let cleanTitle = explicitGenParams?.title || '';
+    let dur = explicitGenParams?.duration_days || 4;
+    let pax = explicitGenParams?.travellers_count || 2;
+    let cleanStart = explicitGenParams?.start_date || '';
+    if (!explicitGenParams) {
+      const modalValidation = validateCreateItineraryModal({
+        title: newTitle,
+        days: newDays,
+        pax: newPax,
+        startDate: newStartDate,
+      });
+      if (!modalValidation.valid) {
+        setCreateFieldErrors(modalValidation.errors);
+        return;
+      }
+      setCreateFieldErrors({});
+      cleanTitle = modalValidation.normalized.title;
+      dur = modalValidation.normalized.duration_days;
+      pax = modalValidation.normalized.travellers_count;
+      cleanStart = modalValidation.normalized.start_date;
     }
-    setCreateFieldErrors({});
-    const { title: cleanTitle, duration_days: dur, travellers_count: pax, start_date: cleanStart } = modalValidation.normalized;
 
     if (!user) {
       setCreateVisible(false);
@@ -292,28 +328,48 @@ export default function ItinerariesScreen({ navigation }) {
         duration_days: Math.min(30, dur),
         travellers_count: pax,
         pace: guestPace,
-      });
+      }, { bypassAiAck });
       return;
+    }
+
+    const genParams = explicitGenParams || {
+      title: cleanTitle,
+      destination: guestDest.trim() || 'Shri Mata Vaishno Devi Shrine',
+      origin: guestOrigin.trim() || 'New Delhi',
+      start_date: cleanStart,
+      duration_days: Math.min(30, dur),
+      travellers_count: pax,
+      pace: guestPace || 'balanced',
+      ...(guestBudget && Number(guestBudget) >= 1000 ? { budget: Number(guestBudget) } : {}),
+      save: true,
+    };
+    const expectedAuthScope = buildAiConsentScope({ user });
+    if (genParams.use_ai && !bypassAiAck) {
+      const acked = await hasAcceptedCurrentAiDisclosure(expectedAuthScope);
+      if (!acked) {
+        setPendingAiGenerate({ kind: 'createAuth', params: genParams });
+        setAiDisclosureError('');
+        setAiAckChecked(false);
+        setAiDisclosureVisible(true);
+        return;
+      }
     }
 
     setCreatingTrip(true);
     try {
-      const genParams = {
-        title: cleanTitle,
-        destination: guestDest.trim() || 'Shri Mata Vaishno Devi Shrine',
-        origin: guestOrigin.trim() || 'New Delhi',
-        start_date: cleanStart,
-        duration_days: Math.min(30, dur),
-        travellers_count: pax,
-        pace: guestPace || 'balanced',
-        ...(guestBudget && Number(guestBudget) >= 1000 ? { budget: Number(guestBudget) } : {}),
-        save: true,
-      };
       let res = null;
       if (typeof generateAuthenticatedItinerary === 'function') {
         try {
           res = await generateAuthenticatedItinerary(genParams);
         } catch (genErr) {
+          if (extractAiConsentRequiredError(genErr)) {
+            await clearInvalidMobileAiConsentRecord(expectedAuthScope);
+            setPendingAiGenerate({ kind: 'createAuth', params: genParams });
+            setAiDisclosureError('');
+            setAiAckChecked(false);
+            setAiDisclosureVisible(true);
+            return;
+          }
           if (genErr?.status !== 404) throw genErr;
         }
       }
@@ -336,6 +392,14 @@ export default function ItinerariesScreen({ navigation }) {
       }
     } catch (err) {
       if (isMountedRef.current) {
+        if (extractAiConsentRequiredError(err)) {
+          await clearInvalidMobileAiConsentRecord(expectedAuthScope);
+          setPendingAiGenerate({ kind: 'createAuth', params: genParams });
+          setAiDisclosureError('');
+          setAiAckChecked(false);
+          setAiDisclosureVisible(true);
+          return;
+        }
         Alert.alert('Create Failed', err?.message || 'Unable to create itinerary.');
       }
     } finally {
@@ -881,43 +945,90 @@ export default function ItinerariesScreen({ navigation }) {
                 {DEFAULT_PRIVACY_BUNDLE.ai_disclosure.acknowledgment_label}
               </Text>
             </TouchableOpacity>
+            {aiDisclosureError ? (
+              <View style={{ backgroundColor: '#FEF2F2', borderWidth: 1, borderColor: '#FECACA', borderRadius: 8, padding: 8, marginBottom: 10 }}>
+                <Text style={{ color: '#991B1B', fontSize: 12, fontWeight: '600' }}>
+                  {aiDisclosureError}
+                </Text>
+              </View>
+            ) : null}
             <View style={{ flexDirection: 'row', justifyContent: 'flex-end', gap: 10 }}>
               <TouchableOpacity
+                disabled={aiDisclosureBusy}
                 onPress={() => {
                   setAiDisclosureVisible(false);
                   setPendingAiGenerate(null);
                   setAiAckChecked(false);
+                  setAiDisclosureError('');
                 }}
                 style={{ paddingVertical: 8, paddingHorizontal: 12, borderRadius: 8, borderWidth: 1, borderColor: '#D1D5DB' }}
               >
                 <Text style={{ fontWeight: '700', color: '#374151', fontSize: 12.5 }}>Cancel</Text>
               </TouchableOpacity>
               <TouchableOpacity
-                disabled={!aiAckChecked}
+                testID="android-itins-ai-disclosure-accept-btn"
+                disabled={!aiAckChecked || aiDisclosureBusy}
                 onPress={async () => {
-                  let consentToken = null;
+                  if (aiDisclosureBusy) return;
+                  setAiDisclosureError('');
+                  setAiDisclosureBusy(true);
+                  const isAuthAction = pendingAiGenerate?.kind === 'createAuth' && Boolean(user?.user_id);
+                  let boundSid = !isAuthAction && typeof getMobileGuestSessionId === 'function'
+                    ? await getMobileGuestSessionId().catch(() => null)
+                    : null;
                   try {
+                    if (!isAuthAction) {
+                      const gs = await ensureGuestSession(boundSid);
+                      if (gs?.session_id) {
+                        boundSid = gs.session_id;
+                      }
+                      if (!boundSid) {
+                        throw new Error('Unable to initialize a guest session for consent verification.');
+                      }
+                    }
                     const cRes = await recordPolicyConsent({
                       ai_disclosure_accepted: true,
                       ai_disclosure_version: AI_DISCLOSURE_VERSION,
+                      user_id: isAuthAction ? user?.user_id : undefined,
+                      session_id: !isAuthAction ? boundSid : undefined,
                       scope: 'external_ai_groq',
                     });
-                    consentToken = cRes?.consent?.ai_consent_token || null;
-                  } catch {
-                    // backend validates consent token when live
-                  }
-                  await setMobileAiDisclosureAck(AI_DISCLOSURE_VERSION, consentToken);
-                  const nextAction = pendingAiGenerate;
-                  setAiDisclosureVisible(false);
-                  setPendingAiGenerate(null);
-                  setAiAckChecked(false);
-                  if (nextAction?.kind === 'guest' && nextAction.params) {
-                    await handleGenerateGuest(nextAction.params, { bypassAiAck: true });
+                    if (!isAuthAction) {
+                      boundSid = cRes?.consent?.session_id || boundSid;
+                      if (!cRes?.consent?.ai_consent_token || !boundSid) {
+                        throw new Error('Guest AI disclosure consent did not return a valid session token.');
+                      }
+                    }
+                    const nextAction = pendingAiGenerate;
+                    setAiDisclosureVisible(false);
+                    setPendingAiGenerate(null);
+                    setAiAckChecked(false);
+                    setAiDisclosureError('');
+                    if (nextAction?.kind === 'guest' && nextAction.params) {
+                      await handleGenerateGuest(
+                        { ...nextAction.params, ...(!nextAction.params.session_id && boundSid ? { session_id: boundSid } : {}) },
+                        { bypassAiAck: true }
+                      );
+                    } else if (nextAction?.kind === 'createAuth' && nextAction.params) {
+                      await handleCreate({ bypassAiAck: true, explicitGenParams: nextAction.params });
+                    }
+                  } catch (persistErr) {
+                    const msg =
+                      (typeof persistErr?.detail?.message === 'string' && persistErr.detail.message.trim()) ||
+                      (typeof persistErr?.message === 'string' && persistErr.message.trim() && !persistErr.message.startsWith('HTTP Error')
+                        ? persistErr.message.trim()
+                        : '') ||
+                      'Could not save AI disclosure consent. Please check your connection and retry.';
+                    setAiDisclosureError(msg);
+                  } finally {
+                    setAiDisclosureBusy(false);
                   }
                 }}
-                style={{ paddingVertical: 8, paddingHorizontal: 14, borderRadius: 8, backgroundColor: aiAckChecked ? (colors.royalPlum || '#54152D') : '#D1D5DB' }}
+                style={{ paddingVertical: 8, paddingHorizontal: 14, borderRadius: 8, backgroundColor: aiAckChecked && !aiDisclosureBusy ? (colors.royalPlum || '#54152D') : '#D1D5DB' }}
               >
-                <Text style={{ fontWeight: '800', color: '#FFFFFF', fontSize: 12.5 }}>Accept &amp; Continue</Text>
+                <Text style={{ fontWeight: '800', color: '#FFFFFF', fontSize: 12.5 }}>
+                  {aiDisclosureBusy ? 'Saving...' : 'Accept & Continue'}
+                </Text>
               </TouchableOpacity>
             </View>
           </View>

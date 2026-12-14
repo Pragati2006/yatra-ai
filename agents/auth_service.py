@@ -2899,6 +2899,37 @@ class AuthService:
             ).fetchone()
             return bool(row and row[0] == target_ver)
 
+    def guest_has_current_ai_disclosure_consent(
+        self,
+        session_id: Optional[str],
+        expected_version: Optional[str] = None,
+    ) -> bool:
+        clean_sid = (session_id or "").strip() if isinstance(session_id, str) else ""
+        if not clean_sid:
+            return False
+        from agents.privacy_service import AI_DISCLOSURE_VERSION
+        target_ver = expected_version or AI_DISCLOSURE_VERSION
+        guest_sub = f"guest_session:{clean_sid}"
+        if self.is_mongodb():
+            from agents import mongo_store
+            coll = mongo_store._get_coll("policy_consents")
+            for d in coll.find({"subject_key": guest_sub, "user_id": None}).sort("accepted_at", -1):
+                if d.get("ai_disclosure_version"):
+                    return d.get("ai_disclosure_version") == target_ver
+            return False
+        with sqlite3.connect(self.db_path, timeout=10.0) as conn:
+            row = conn.cursor().execute(
+                """
+                SELECT ai_disclosure_version
+                FROM policy_consents
+                WHERE subject_key = ? AND user_id IS NULL AND ai_disclosure_version IS NOT NULL
+                ORDER BY accepted_at DESC
+                LIMIT 1
+                """,
+                (guest_sub,),
+            ).fetchone()
+            return bool(row and row[0] == target_ver)
+
     def _persisted_consent_matches(
         self,
         consent_id: str,
@@ -2995,11 +3026,15 @@ class AuthService:
             )
 
         uid = user.get("user_id") if user else None
-        effective_sid = (
-            (session_id or headers.get("X-Guest-Session-Id") or "").strip()
-            if (session_id or headers.get("X-Guest-Session-Id"))
+        # Prioritize explicit X-Guest-Session-Id identity header over chat conversation session_id
+        # so one stable guest identity can own multiple conversations/New Chats safely.
+        header_guest_sid = (
+            (headers.get("X-Guest-Session-Id") or "").strip()
+            if hasattr(headers, "get")
             else ""
-        ) or None
+        )
+        arg_sid = (session_id or "").strip() if isinstance(session_id, str) else ""
+        effective_sid = (header_guest_sid or arg_sid) or None
         guest_tok = (headers.get("X-Guest-Session-Token") or "").strip() or None
 
         if presented_tok:

@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { Compass, AlertCircle, X, ClipboardList, MessageSquare, Check, ArrowRight, MapPin, CheckCircle2, Info, Mountain, RotateCcw } from 'lucide-react';
+import { Compass, AlertCircle, AlertTriangle, X, ClipboardList, MessageSquare, Check, ArrowRight, MapPin, CheckCircle2, Info, Mountain, RotateCcw } from 'lucide-react';
 import TravelSearch from '../components/TravelSearch';
 import RecommendedYatra from '../components/RecommendedYatra';
 import TransportCard from '../components/TransportCard';
@@ -19,7 +19,19 @@ import {
   getAuthMe,
   saveBooking,
   setAuthToken,
+  setAuthUserContext,
+  ensureGuestSession,
+  getActiveGuestSessionId,
+  recordPolicyConsent,
 } from '../services/api';
+import {
+  AI_DISCLOSURE_VERSION,
+  DEFAULT_PRIVACY_BUNDLE,
+  buildAiConsentScope,
+  clearInvalidAiConsentRecord,
+  hasAcceptedCurrentAiDisclosure,
+} from '../utils/privacyConfig';
+import { extractAiConsentRequiredError } from '../utils/chatErrorRecovery';
 import {
   saveWebBookingDraft,
   getWebBookingDraft,
@@ -42,7 +54,15 @@ import {
 } from '../utils/bookingDates.js';
 import {
   normalizeChatBookingHandoff,
+  buildNonKatraTransportHandoffParams,
 } from '../utils/bookingHandoff.js';
+import {
+  KATRA_FIXED_DESTINATION,
+  isKatraPilgrimageDestination,
+} from '../utils/transportCatalog.js';
+
+const BOOKING_SESSION_STORAGE_KEY = 'yatra_booking_session_id';
+const BOOKING_PLAN_VERSION_STORAGE_KEY = 'yatra_booking_plan_version';
 
 const STEPS = [
   { id: 1, label: '1. Preferences' },
@@ -66,7 +86,25 @@ export default function YatraBooking({
   onReturnHome,
   currentUser: propUser = null,
   onRequireAuth: propOnRequireAuth = null,
+  onOpenTransportSearch = null,
 }) {
+  const extractRawIncomingDest = (payload) => {
+    if (!payload || typeof payload !== 'object') return '';
+    const bh = payload.booking_handoff || payload.bookingHandoff || {};
+    const req = payload.request || {};
+    const raw = bh.destination || req.destination || payload.destination || '';
+    return typeof raw === 'string' ? raw.trim() : '';
+  };
+
+  const detectInitialNonKatraHandoff = (payload) => {
+    const rawDest = extractRawIncomingDest(payload);
+    if (!rawDest || isKatraPilgrimageDestination(rawDest)) return null;
+    const norm = normalizeChatBookingHandoff(payload);
+    return {
+      destination: rawDest,
+      origin: norm.origin || '',
+    };
+  };
   const { t } = useLanguage();
   const translatedSteps = [
     { id: 1, label: t('booking.stepSearch', '1. Preferences') },
@@ -76,6 +114,11 @@ export default function YatraBooking({
   ];
   const [currentUser, setCurrentUser] = useState(null);
   const [showAuthModal, setShowAuthModal] = useState(false);
+  const [showAiDisclosureModal, setShowAiDisclosureModal] = useState(false);
+  const [aiDisclosureChecked, setAiDisclosureChecked] = useState(false);
+  const [aiDisclosureError, setAiDisclosureError] = useState('');
+  const [aiDisclosureBusy, setAiDisclosureBusy] = useState(false);
+  const [pendingAiBookingAction, setPendingAiBookingAction] = useState(null);
 
   const activeUser = propUser || currentUser;
 
@@ -85,6 +128,7 @@ export default function YatraBooking({
     getAuthMe()
       .then((res) => {
         if (isMounted && res.authenticated && res.user) {
+          setAuthUserContext(res.user.user_id || null);
           setCurrentUser(res.user);
         }
       })
@@ -93,13 +137,18 @@ export default function YatraBooking({
   }, [propUser]);
 
   // Planning Mode: null (Choice Screen) | 'form' (Guided Intake) | 'chat' (AI Companion)
+  const [nonKatraHandoff, setNonKatraHandoff] = useState(() =>
+    detectInitialNonKatraHandoff(initialSearchParams)
+  );
   const [planningMode, setPlanningMode] = useState(() => {
+    if (detectInitialNonKatraHandoff(initialSearchParams)) return 'form';
     if (initialSearchParams?.planningMode) return initialSearchParams.planningMode;
     if (initialSearchParams?.queryText) return 'form';
     if (initialSearchParams?.sessionId || initialSearchParams?.request || initialSearchParams?.itinerary || initialSearchParams?.options) return 'form';
     return null;
   });
   const [currentStep, setCurrentStep] = useState(() => {
+    if (detectInitialNonKatraHandoff(initialSearchParams)) return 1;
     if (initialSearchParams?.step) return initialSearchParams.step;
     if (initialSearchParams?.options && initialSearchParams.options.length > 0) return 2;
     return 1;
@@ -107,23 +156,39 @@ export default function YatraBooking({
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
 
-  // Session & Version Tracking
+  // Session & Version Tracking (strictly isolated from Chat yatra_session_id and guest consent identity)
   const [sessionId, setSessionId] = useState(() => {
-    return initialSearchParams?.sessionId || sessionStorage.getItem('yatra_session_id') || null;
+    try {
+      return initialSearchParams?.sessionId || sessionStorage.getItem(BOOKING_SESSION_STORAGE_KEY) || null;
+    } catch {
+      return initialSearchParams?.sessionId || null;
+    }
   });
   const [planVersion, setPlanVersion] = useState(() => {
-    return initialSearchParams?.planVersion || parseInt(sessionStorage.getItem('yatra_plan_version') || '1', 10);
+    try {
+      return initialSearchParams?.planVersion || parseInt(sessionStorage.getItem(BOOKING_PLAN_VERSION_STORAGE_KEY) || '1', 10);
+    } catch {
+      return initialSearchParams?.planVersion || 1;
+    }
   });
 
   useEffect(() => {
     if (sessionId) {
-      sessionStorage.setItem('yatra_session_id', sessionId);
+      try {
+        sessionStorage.setItem(BOOKING_SESSION_STORAGE_KEY, sessionId);
+      } catch {
+        // ignore storage errors
+      }
     }
   }, [sessionId]);
 
   useEffect(() => {
     if (planVersion) {
-      sessionStorage.setItem('yatra_plan_version', String(planVersion));
+      try {
+        sessionStorage.setItem(BOOKING_PLAN_VERSION_STORAGE_KEY, String(planVersion));
+      } catch {
+        // ignore storage errors
+      }
     }
   }, [planVersion]);
 
@@ -240,17 +305,43 @@ export default function YatraBooking({
     }
   };
 
-  const handleSearch = async (params) => {
+  const handleSearch = async (params, { bypassAiAck = false, overrideSessionId = null } = {}) => {
+    if (nonKatraHandoff?.destination) {
+      setErrorMsg(
+        `Guided Booking currently supports Shri Mata Vaishno Devi pilgrimages to Katra only. Click "Continue with Katra Pilgrimage" or open Transport Search for ${nonKatraHandoff.destination}.`
+      );
+      return;
+    }
+
+    const consentGuestSid = !activeUser ? (getActiveGuestSessionId() || null) : null;
+    const expectedScope = buildAiConsentScope({
+      user: activeUser,
+      sessionId: consentGuestSid,
+    });
+    const bookingSessionId = overrideSessionId || sessionId || null;
+    if (!bypassAiAck && !hasAcceptedCurrentAiDisclosure(expectedScope)) {
+      setPendingAiBookingAction({ kind: 'search', params });
+      setAiDisclosureError('');
+      setAiDisclosureChecked(false);
+      setShowAiDisclosureModal(true);
+      return;
+    }
+
     setLoading(true);
     setErrorMsg('');
     setPlanRevisionNotice('');
+
     if (params.hotelSelected !== undefined) setIncludeHotel(params.hotelSelected);
     if (params.transportSelected !== undefined) setIncludeTransport(params.transportSelected);
     if (params.ownVehicle !== undefined) setOwnVehicle(params.ownVehicle);
     if (Array.isArray(params.pilgrims) && params.pilgrims.length > 0) setPilgrims(params.pilgrims);
     if (params.primaryContact) setPrimaryContact(params.primaryContact);
+
     try {
-      const result = await searchYatra(params.queryText);
+      const searchPayload = bookingSessionId
+        ? { message: params.queryText, session_id: bookingSessionId }
+        : params.queryText;
+      const result = await searchYatra(searchPayload);
       const req = {
         origin: params.origin || (result.request?.origin || ''),
         pax: params.pax || 2,
@@ -258,7 +349,6 @@ export default function YatraBooking({
         mode: params.mode || 'any',
         category: params.category || 'Normal Darshan',
         duration_days: params.duration || 4,
-        hotel_nights: params.hotelNights ?? result.request?.hotel_nights ?? tripRequest?.hotel_nights ?? null,
         total_budget: params.total_budget || null,
         budget_type: params.budget_type || 'total',
         budget_per_person: params.budget_per_person || null,
@@ -271,6 +361,7 @@ export default function YatraBooking({
         pilgrims: params.pilgrims || pilgrims,
         primary_contact: params.primaryContact || primaryContact,
         ...result.request,
+        destination: KATRA_FIXED_DESTINATION,
         hotel_nights: params.hotelNights ?? result.request?.hotel_nights ?? tripRequest?.hotel_nights ?? null,
       };
       setTripRequest(req);
@@ -330,6 +421,15 @@ export default function YatraBooking({
       }
     } catch (err) {
       console.error('Yatra Search Error:', err);
+      const consentErr = extractAiConsentRequiredError(err);
+      if (consentErr) {
+        clearInvalidAiConsentRecord(expectedScope);
+        setPendingAiBookingAction({ kind: 'search', params });
+        setAiDisclosureError('');
+        setAiDisclosureChecked(false);
+        setShowAiDisclosureModal(true);
+        return;
+      }
       const isMisconfigured = err?.message && (
         err.message.includes('Production API URL') ||
         err.message.includes('Insecure backend URL') ||
@@ -352,13 +452,18 @@ export default function YatraBooking({
     setConfirmationData(null);
     setConfirming(false);
     setErrorMsg('');
+    setNonKatraHandoff(null);
     setPlanRevisionNotice('');
     setResumableDraftNotice(null);
     setCurrentStep(1);
     setSessionId(null);
     setPlanVersion(1);
-    sessionStorage.removeItem('yatra_session_id');
-    sessionStorage.removeItem('yatra_plan_version');
+    try {
+      sessionStorage.removeItem(BOOKING_SESSION_STORAGE_KEY);
+      sessionStorage.removeItem(BOOKING_PLAN_VERSION_STORAGE_KEY);
+    } catch {
+      // ignore storage errors
+    }
     setAvailableOptions([]);
     setSelectedOption(null);
     setTransportCategoryFilter('All');
@@ -394,10 +499,23 @@ export default function YatraBooking({
     setConfirmationData(null);
     setResumableDraftNotice(null);
     const norm = normalizeChatBookingHandoff(payload);
-    if (payload.planningMode) {
-      setPlanningMode(payload.planningMode);
-    } else if (payload.sessionId || norm.request || norm.itinerary || norm.options || payload.queryText || norm.selectedTransport) {
+    const rawIncomingDest = extractRawIncomingDest(payload);
+    const incomingNonKatra = rawIncomingDest && !isKatraPilgrimageDestination(rawIncomingDest);
+
+    if (incomingNonKatra) {
+      setNonKatraHandoff({
+        destination: rawIncomingDest,
+        origin: norm.origin || '',
+      });
       setPlanningMode('form');
+      setCurrentStep(1);
+    } else {
+      setNonKatraHandoff(null);
+      if (payload.planningMode) {
+        setPlanningMode(payload.planningMode);
+      } else if (payload.sessionId || norm.request || norm.itinerary || norm.options || payload.queryText || norm.selectedTransport) {
+        setPlanningMode('form');
+      }
     }
     if (norm.sessionId) {
       setSessionId(norm.sessionId);
@@ -405,22 +523,25 @@ export default function YatraBooking({
     if (norm.planVersion) {
       setPlanVersion(norm.planVersion);
     }
-    if (norm.itinerary) {
+    if (!incomingNonKatra && norm.itinerary) {
       setItineraryDays(norm.itinerary);
     }
-    if (payload.feasible_places) {
+    if (!incomingNonKatra && payload.feasible_places) {
       setFeasiblePlaces(payload.feasible_places);
     }
-    if (payload.infeasible_places) {
+    if (!incomingNonKatra && payload.infeasible_places) {
       setInfeasiblePlaces(payload.infeasible_places);
     }
     if (norm.sightseeingChoice) {
       setSightseeingChoice(norm.sightseeingChoice);
     }
     if (norm.request) {
-      setTripRequest(norm.request);
+      setTripRequest({
+        ...norm.request,
+        destination: incomingNonKatra ? norm.request.destination : KATRA_FIXED_DESTINATION,
+      });
     }
-    if (norm.options && Array.isArray(norm.options) && norm.options.length > 0) {
+    if (!incomingNonKatra && norm.options && Array.isArray(norm.options) && norm.options.length > 0) {
       setAvailableOptions(norm.options);
       if (norm.selected_option) {
         const matched = norm.options.find((o) => isOptionEqual(o, norm.selected_option));
@@ -428,9 +549,9 @@ export default function YatraBooking({
       } else {
         setSelectedOption(norm.options[0]);
       }
-    } else if (norm.selected_option) {
+    } else if (!incomingNonKatra && norm.selected_option) {
       setSelectedOption(norm.selected_option);
-    } else if (norm.selectedTransport) {
+    } else if (!incomingNonKatra && norm.selectedTransport) {
       const tr = norm.selectedTransport;
       const wrappedOption = tr.transport || tr.flight
         ? tr
@@ -451,14 +572,14 @@ export default function YatraBooking({
         setTripRequest((prev) => ({
           ...(prev || {}),
           origin: tr.originCity || tr.origin,
-          destination: tr.destinationCity || tr.destination || 'Katra',
+          destination: KATRA_FIXED_DESTINATION,
         }));
       }
     }
-    if (norm.selectedHotel) {
+    if (!incomingNonKatra && norm.selectedHotel) {
       setSelectedHotel(norm.selectedHotel);
     }
-    if (norm.budget_evaluation) {
+    if (!incomingNonKatra && norm.budget_evaluation) {
       setBudgetEvaluation(norm.budget_evaluation);
     }
     setIncludeHotel(norm.hotelSelected);
@@ -482,7 +603,9 @@ export default function YatraBooking({
     setMissingHandoffFields(norm.missingFields || []);
     setHandoffAmbiguities(norm.ambiguities || []);
 
-    if (payload.step) {
+    if (incomingNonKatra) {
+      setCurrentStep(1);
+    } else if (payload.step) {
       setCurrentStep(payload.step);
     } else if (!norm.clarificationRequired && norm.origin && norm.startDate && ((norm.options && norm.options.length > 0) || (norm.itinerary && norm.itinerary.length > 0))) {
       setCurrentStep(2);
@@ -523,20 +646,32 @@ export default function YatraBooking({
     const draft = getWebBookingDraft(scopeKey);
     if (draft) {
       skipNextWebDraftSaveRef.current = true;
+      const draftRawDest = String(draft.tripRequest?.destination || '').trim();
+      const draftNonKatra = draftRawDest && !isKatraPilgrimageDestination(draftRawDest);
+      if (draft.sessionId && !initialSearchParams?.sessionId) {
+        setSessionId(draft.sessionId);
+      }
       if (draft.planningMode) setPlanningMode(draft.planningMode);
-      if (draft.tripRequest) setTripRequest(draft.tripRequest);
-      if (draft.selectedOption) setSelectedOption(draft.selectedOption);
-      if (Array.isArray(draft.availableOptions)) setAvailableOptions(draft.availableOptions);
-      if (draft.selectedHotel) setSelectedHotel(draft.selectedHotel);
+      if (draft.tripRequest) {
+        setTripRequest(draftNonKatra ? draft.tripRequest : { ...draft.tripRequest, destination: KATRA_FIXED_DESTINATION });
+      }
+      if (draftNonKatra) {
+        setNonKatraHandoff({ destination: draftRawDest, origin: draft.tripRequest?.origin || '' });
+        setCurrentStep(1);
+      } else {
+        if (draft.selectedOption) setSelectedOption(draft.selectedOption);
+        if (Array.isArray(draft.availableOptions)) setAvailableOptions(draft.availableOptions);
+        if (draft.selectedHotel) setSelectedHotel(draft.selectedHotel);
+        if (Array.isArray(draft.itineraryDays)) setItineraryDays(draft.itineraryDays);
+        if (draft.currentStep && Number(draft.currentStep) > 1 && Number(draft.currentStep) < 4) {
+          setCurrentStep(draft.currentStep);
+        }
+      }
       if (Array.isArray(draft.pilgrims) && draft.pilgrims.length > 0) setPilgrims(draft.pilgrims);
       if (draft.primaryContact) setPrimaryContact(draft.primaryContact);
       if (draft.includeHotel !== undefined) setIncludeHotel(Boolean(draft.includeHotel));
       if (draft.includeTransport !== undefined) setIncludeTransport(Boolean(draft.includeTransport));
       if (draft.ownVehicle !== undefined) setOwnVehicle(Boolean(draft.ownVehicle));
-      if (Array.isArray(draft.itineraryDays)) setItineraryDays(draft.itineraryDays);
-      if (draft.currentStep && Number(draft.currentStep) > 1 && Number(draft.currentStep) < 4) {
-        setCurrentStep(draft.currentStep);
-      }
       const draftCheck = evaluateDraftTravelDate(draft.tripRequest?.start_date);
       if (draftCheck.isStalePast) {
         setPlanRevisionNotice(draftCheck.notice);
@@ -566,6 +701,7 @@ export default function YatraBooking({
     const scopeKey = activeUser?.user_id || activeUser?.email || null;
     saveWebBookingDraft(
       {
+        sessionId: sessionId || null,
         planningMode,
         currentStep,
         tripRequest,
@@ -919,7 +1055,7 @@ export default function YatraBooking({
               receipt: {
                 ...(data.receipt || {}),
                 origin: tripRequest?.origin || '',
-                destination: tripRequest?.destination || 'Katra (Shri Mata Vaishno Devi)',
+                destination: KATRA_FIXED_DESTINATION,
                 itinerary: itineraryDays && itineraryDays.length > 0 ? { days: itineraryDays } : undefined,
               },
             });
@@ -961,7 +1097,7 @@ export default function YatraBooking({
     }
   };
 
-  const handleDatesChanged = async ({ startDate, endDate, durationDays, impact }) => {
+  const handleDatesChanged = async ({ startDate, endDate, durationDays, impact, bypassAiAck = false, overrideSessionId = null }) => {
     if (!impact?.changed || dateRequeryInFlightRef.current) return;
 
     const updatedReq = {
@@ -990,13 +1126,30 @@ export default function YatraBooking({
       return;
     }
 
+    const consentGuestSid = !activeUser ? (getActiveGuestSessionId() || null) : null;
+    const expectedScope = buildAiConsentScope({
+      user: activeUser,
+      sessionId: consentGuestSid,
+    });
+    const bookingSessionId = overrideSessionId || sessionId || null;
+    if (!bypassAiAck && !hasAcceptedCurrentAiDisclosure(expectedScope)) {
+      setPendingAiBookingAction({
+        kind: 'dateRequery',
+        args: { startDate, endDate, durationDays, impact },
+      });
+      setAiDisclosureError('');
+      setAiDisclosureChecked(false);
+      setShowAiDisclosureModal(true);
+      return;
+    }
+
     dateRequeryInFlightRef.current = true;
     setLoading(true);
     try {
       const dur = updatedReq.duration_days || 4;
       const paxCount = updatedReq.pax || pilgrims.length || 2;
       const queryText = `Plan a ${dur} day Vaishno Devi trip from ${updatedReq.origin} for ${paxCount} people starting on ${startDate}`;
-      const result = await searchYatra(queryText);
+      const result = await searchYatra(bookingSessionId ? { message: queryText, session_id: bookingSessionId } : queryText);
       const nextPlan = result?.plan || {};
       const nextOpts = Array.isArray(nextPlan.options) ? nextPlan.options : [];
       if (nextOpts.length > 0) {
@@ -1009,6 +1162,9 @@ export default function YatraBooking({
       if (Array.isArray(nextPlan.itinerary) && nextPlan.itinerary.length > 0) {
         setItineraryDays(nextPlan.itinerary);
       }
+      if (result?.session_id && result.session_id !== sessionId) {
+        setSessionId(result.session_id);
+      }
       if (result?.plan_version) {
         setPlanVersion(result.plan_version);
       }
@@ -1017,7 +1173,18 @@ export default function YatraBooking({
           ? `Schedules refreshed for ${startDate} (${dur} days). Please review your selected transport and Darshan guidance.`
           : `Date updated to ${startDate}. Please select a valid transport schedule for your new travel date.`
       );
-    } catch {
+    } catch (dateErr) {
+      if (extractAiConsentRequiredError(dateErr)) {
+        clearInvalidAiConsentRecord(expectedScope);
+        setPendingAiBookingAction({
+          kind: 'dateRequery',
+          args: { startDate, endDate, durationDays, impact },
+        });
+        setAiDisclosureError('');
+        setAiDisclosureChecked(false);
+        setShowAiDisclosureModal(true);
+        return;
+      }
       if (impact.scheduleInvalidated) {
         setSelectedOption(null);
       }
@@ -1654,8 +1821,29 @@ export default function YatraBooking({
               <TravelSearch
                 onSearch={handleSearch}
                 loading={loading}
+                nonKatraHandoff={nonKatraHandoff}
+                onAcceptKatraHandoff={() => {
+                  setNonKatraHandoff(null);
+                  setErrorMsg('');
+                  setTripRequest((prev) => ({
+                    ...(prev || {}),
+                    destination: KATRA_FIXED_DESTINATION,
+                  }));
+                }}
+                onOpenTransportForHandoff={(handoffInfo) => {
+                  if (onOpenTransportSearch) {
+                    onOpenTransportSearch(
+                      buildNonKatraTransportHandoffParams({
+                        handoff: handoffInfo,
+                        origin: tripRequest?.origin,
+                        travelDate: tripRequest?.start_date,
+                      })
+                    );
+                  }
+                }}
                 initialValues={{
                   origin: tripRequest?.origin || '',
+                  destination: KATRA_FIXED_DESTINATION,
                   pax: tripRequest?.pax || pilgrims.length || 2,
                   startDate: tripRequest?.start_date || getLocalTodayIsoDate(),
                   returnDate: tripRequest?.return_date || '',
@@ -2093,7 +2281,7 @@ export default function YatraBooking({
                       email: activeUser?.email,
                       pax_count: tripRequest?.pax || formattedPilgrims.length || 1,
                       origin: tripRequest?.origin || '',
-                      destination: tripRequest?.destination || 'Katra (Shri Mata Vaishno Devi)',
+                      destination: KATRA_FIXED_DESTINATION,
                       slot_date: selectedOption?.slot?.slot_date || tripRequest?.start_date || getLocalTodayIsoDate(),
                       return_date: tripRequest?.return_date,
                       duration: tripRequest?.duration_days,
@@ -2169,11 +2357,139 @@ export default function YatraBooking({
         isOpen={showAuthModal}
         onClose={() => setShowAuthModal(false)}
         onAuthSuccess={(user, token) => {
+          setAuthUserContext(user?.user_id || null);
           setCurrentUser(user);
-          if (token) setAuthToken(token);
+          if (token) setAuthToken(token, user?.user_id || null);
           setShowAuthModal(false);
         }}
       />
+
+      {/* External AI (Groq) Disclosure Modal for AI-Backed Booking Search */}
+      {showAiDisclosureModal && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          data-testid="booking-ai-disclosure-modal"
+          style={{ position: 'fixed', inset: 0, zIndex: 1050, background: 'rgba(30, 8, 12, 0.6)', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '1rem' }}
+        >
+          <div style={{ background: '#FFFFFF', borderRadius: '16px', border: '1.5px solid #E5D2AD', maxWidth: '500px', width: '100%', padding: '1.25rem 1.4rem', color: '#2A2020' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '0.6rem' }}>
+              <AlertTriangle size={20} color="#B45309" />
+              <h3 style={{ margin: 0, fontSize: '1.05rem', fontWeight: 800, color: '#58111A' }}>
+                {DEFAULT_PRIVACY_BUNDLE.ai_disclosure.title}
+              </h3>
+            </div>
+            <p style={{ fontSize: '0.84rem', lineHeight: 1.5, marginTop: 0 }}>
+              {DEFAULT_PRIVACY_BUNDLE.ai_disclosure.summary}
+            </p>
+            <ul style={{ fontSize: '0.8rem', paddingLeft: '1.15rem', marginBottom: '0.85rem' }}>
+              {DEFAULT_PRIVACY_BUNDLE.ai_disclosure.what_is_sent.map((item, idx) => (
+                <li key={idx} style={{ marginBottom: '4px' }}>{item}</li>
+              ))}
+              {DEFAULT_PRIVACY_BUNDLE.ai_disclosure.user_guidance.map((item, idx) => (
+                <li key={`bg-${idx}`} style={{ marginBottom: '4px' }}>{item}</li>
+              ))}
+            </ul>
+            <label
+              htmlFor="bookingAiDisclosureCheck"
+              style={{ display: 'flex', alignItems: 'flex-start', gap: '8px', background: '#F8F4EC', border: '1px solid #E5D2AD', borderRadius: '10px', padding: '0.65rem', fontSize: '0.79rem', marginBottom: '1rem', cursor: 'pointer' }}
+            >
+              <input
+                id="bookingAiDisclosureCheck"
+                data-testid="booking-ai-disclosure-checkbox"
+                type="checkbox"
+                checked={aiDisclosureChecked}
+                onChange={(e) => setAiDisclosureChecked(e.target.checked)}
+                style={{ marginTop: '2px', width: '16px', height: '16px', flexShrink: 0 }}
+              />
+              <span>{DEFAULT_PRIVACY_BUNDLE.ai_disclosure.acknowledgment_label}</span>
+            </label>
+            {aiDisclosureError && (
+              <div
+                role="alert"
+                data-testid="booking-ai-disclosure-error"
+                style={{ background: '#FEF2F2', border: '1px solid #FECACA', color: '#991B1B', borderRadius: '8px', padding: '0.55rem 0.75rem', fontSize: '0.78rem', fontWeight: 600, marginBottom: '0.85rem' }}
+              >
+                {aiDisclosureError}
+              </div>
+            )}
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px' }}>
+              <button
+                type="button"
+                data-testid="booking-ai-disclosure-cancel-btn"
+                disabled={aiDisclosureBusy}
+                onClick={() => {
+                  setShowAiDisclosureModal(false);
+                  setPendingAiBookingAction(null);
+                  setAiDisclosureChecked(false);
+                  setAiDisclosureError('');
+                }}
+                style={{ background: '#FFFFFF', border: '1px solid #D1D5DB', borderRadius: '8px', padding: '6px 14px', fontWeight: 700, cursor: aiDisclosureBusy ? 'not-allowed' : 'pointer' }}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                data-testid="booking-ai-disclosure-accept-btn"
+                disabled={!aiDisclosureChecked || aiDisclosureBusy}
+                onClick={async () => {
+                  if (aiDisclosureBusy) return;
+                  setAiDisclosureError('');
+                  setAiDisclosureBusy(true);
+                  let boundSid = !activeUser ? (getActiveGuestSessionId() || null) : null;
+                  try {
+                    if (!activeUser) {
+                      const gs = await ensureGuestSession(boundSid);
+                      if (gs?.session_id) {
+                        boundSid = gs.session_id;
+                      }
+                      if (!boundSid) {
+                        throw new Error('Unable to initialize a guest session for consent verification.');
+                      }
+                    }
+                    const cRes = await recordPolicyConsent({
+                      ai_disclosure_accepted: true,
+                      ai_disclosure_version: AI_DISCLOSURE_VERSION,
+                      user_id: activeUser?.user_id || undefined,
+                      session_id: !activeUser ? boundSid : undefined,
+                      scope: 'external_ai_groq',
+                    });
+                    if (!activeUser) {
+                      boundSid = cRes?.consent?.session_id || boundSid;
+                      if (!cRes?.consent?.ai_consent_token || !boundSid) {
+                        throw new Error('Guest AI disclosure consent did not return a valid session token.');
+                      }
+                    }
+                    const action = pendingAiBookingAction;
+                    setShowAiDisclosureModal(false);
+                    setPendingAiBookingAction(null);
+                    setAiDisclosureChecked(false);
+                    setAiDisclosureError('');
+                    if (action?.kind === 'search' && action.params) {
+                      await handleSearch(action.params, { bypassAiAck: true });
+                    } else if (action?.kind === 'dateRequery' && action.args) {
+                      await handleDatesChanged({ ...action.args, bypassAiAck: true });
+                    }
+                  } catch (persistErr) {
+                    const msg =
+                      (typeof persistErr?.detail?.message === 'string' && persistErr.detail.message.trim()) ||
+                      (typeof persistErr?.message === 'string' && persistErr.message.trim() && !persistErr.message.startsWith('Request failed')
+                        ? persistErr.message.trim()
+                        : '') ||
+                      'Could not save AI disclosure consent. Please check your connection and retry.';
+                    setAiDisclosureError(msg);
+                  } finally {
+                    setAiDisclosureBusy(false);
+                  }
+                }}
+                style={{ background: aiDisclosureChecked && !aiDisclosureBusy ? '#58111A' : '#D1D5DB', color: '#FFFFFF', border: 'none', borderRadius: '8px', padding: '6px 16px', fontWeight: 800, cursor: aiDisclosureChecked && !aiDisclosureBusy ? 'pointer' : 'not-allowed' }}
+              >
+                {aiDisclosureBusy ? 'Saving...' : 'Accept & Continue'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

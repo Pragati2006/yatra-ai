@@ -14,7 +14,14 @@ import {
   sendChatMessage,
   saveConversation,
   getChatHistory,
+  getMobileAuthUserId,
+  getMobileGuestSessionId,
 } from './api.js';
+import {
+  buildAiConsentScope,
+  clearInvalidMobileAiConsentRecord,
+  extractAiConsentRequiredError,
+} from '../utils/privacyConfig.js';
 import {
   saveLocalChatMessages,
   saveLocalGuestConversation,
@@ -39,6 +46,7 @@ class ChatManager {
     this.messages = [INITIAL_WELCOME_MESSAGE];
     this.isGenerating = false;
     this.activeTripRequest = null;
+    this.consentRequired = null;
     this.listeners = new Set();
     this.activePromise = null;
   }
@@ -52,7 +60,13 @@ class ChatManager {
       messages: [...this.messages],
       isGenerating: this.isGenerating,
       activeTripRequest: this.activeTripRequest,
+      consentRequired: this.consentRequired,
     };
+  }
+
+  clearConsentRequired() {
+    this.consentRequired = null;
+    this.notify();
   }
 
   /**
@@ -92,6 +106,7 @@ class ChatManager {
     this.messages = [INITIAL_WELCOME_MESSAGE];
     this.isGenerating = false;
     this.activeTripRequest = null;
+    this.consentRequired = null;
     this.notify();
   }
 
@@ -465,6 +480,28 @@ class ChatManager {
       }
     } catch (err) {
       if (this.activeSessionId === currentSession) {
+        const consentErr = extractAiConsentRequiredError(err);
+        if (consentErr) {
+          const authUid = typeof getMobileAuthUserId === 'function' ? getMobileAuthUserId() : null;
+          const guestIdentitySid = !authUid ? await getMobileGuestSessionId().catch(() => null) : null;
+          const invalidScope = buildAiConsentScope({
+            userId: authUid,
+            sessionId: !authUid ? (guestIdentitySid || currentSession) : null,
+          });
+          await clearInvalidMobileAiConsentRecord(invalidScope).catch(() => {});
+          this.messages = this.messages.filter((m) => m.id !== userMessage.id);
+          this.isGenerating = false;
+          this.consentRequired = {
+            prompt: cleanText,
+            sessionId: currentSession,
+            message: consentErr.message,
+            requiredVersion: consentErr.requiredVersion || null,
+            timestamp: Date.now(),
+          };
+          this.notify();
+          return { consentRequired: true, consentError: consentErr };
+        }
+
         const isNetworkIssue =
           err.name === 'AbortError' ||
           (err.message &&

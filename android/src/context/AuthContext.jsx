@@ -2,7 +2,9 @@ import React, { createContext, useCallback, useContext, useEffect, useRef, useSt
 import {
   getAuthMe,
   getStoredAuthToken,
+  hydrateAuthAiConsent,
   logoutUser,
+  setMobileAuthUserId,
   subscribeAuthInvalidation,
 } from '../services/api';
 import {
@@ -75,6 +77,7 @@ export function AuthProvider({ children }) {
   const inflightRef = useRef(null);
 
   const applyUnauthenticated = useCallback(async () => {
+    await setMobileAuthUserId(null);
     await removeStoredUser();
     if (mountedRef.current) {
       setUser(null);
@@ -117,7 +120,9 @@ export function AuthProvider({ children }) {
           const me = await getAuthMe();
           if (me?.authenticated && me?.user) {
             const normalized = normalizeAuthUser(me.user, cached);
+            await setMobileAuthUserId(normalized?.user_id || null);
             await setStoredUser(normalized);
+            await hydrateAuthAiConsent(me.user, me.ai_disclosure_consent);
             if (mountedRef.current) {
               setHasToken(true);
               setUser(normalized);
@@ -171,10 +176,14 @@ export function AuthProvider({ children }) {
     };
   }, [refreshAuth]);
 
-  const signInWithUser = useCallback(async (rawUser) => {
+  const signInWithUser = useCallback(async (rawUser, aiConsentStatus = null) => {
     const normalized = normalizeAuthUser(rawUser);
     if (normalized) {
+      await setMobileAuthUserId(normalized.user_id || null);
       await setStoredUser(normalized);
+      if (normalized.user_id) {
+        await hydrateAuthAiConsent(normalized, aiConsentStatus);
+      }
     }
     if (mountedRef.current) {
       setHasToken(Boolean(normalized));

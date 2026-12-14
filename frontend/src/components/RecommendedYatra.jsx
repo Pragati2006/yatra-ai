@@ -654,7 +654,7 @@ export default function RecommendedYatra({
                     <Car size={12} /> OWN VEHICLE / SELF-DRIVE
                   </span>
                   <div style={{ fontWeight: 800, fontSize: '0.96rem', color: 'var(--burgundy)', marginTop: '4px' }}>
-                    {origin || 'Origin'} → Katra Base (Personal Vehicle)
+                    {origin || 'Origin'} → Katra (Personal Vehicle)
                   </div>
                   <div style={{ fontSize: '0.78rem', color: 'var(--text-muted)', marginTop: '2px' }}>
                     No public carrier booked · Parking available at Katra Shrine lots (₹0 ticket fare).
@@ -907,7 +907,7 @@ export default function RecommendedYatra({
         }}
       >
         <div style={{ fontFamily: 'var(--font-serif)', fontSize: '1.15rem', fontWeight: 800, color: 'var(--burgundy)', marginBottom: '6px' }}>
-          Ready for Final Review & Confirmation
+          Ready for Final Review &amp; Confirmation
         </div>
         <p style={{ fontSize: '0.84rem', color: 'var(--text-muted)', marginBottom: '1rem' }}>
           Nothing is booked or charged until you confirm and authenticate on the next screen.
@@ -1160,7 +1160,7 @@ export default function RecommendedYatra({
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px' }}>
               <div>
                 <h3 style={{ margin: 0, color: 'var(--burgundy)', fontSize: '1.15rem' }}>Change Intercity Transport</h3>
-                <div style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>Compare alternative transport modes for {origin || 'your route'} → Katra.</div>
+                <div style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>Compare alternative transport modes for {origin || 'your route'} → {tripDestination}.</div>
               </div>
               <button type="button" onClick={() => setShowTransportSelector(false)} aria-label="Close transport selector" style={{ background: 'none', border: 'none', cursor: 'pointer', padding: '4px' }}>
                 <X size={18} />
